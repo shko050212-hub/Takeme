@@ -962,13 +962,39 @@ export class ApprovalService {
       });
       await this.overrideRepo.save(override);
 
-      // 당일 결석이면 student boardStatus 즉시 갱신, 반대로 탑승 승인이면 WAITING으로 복구
+      // 당일 결석이면 student boardStatus 즉시 갱신, 반대로 탑승 승인이면 WAITING으로 복구 및 일일 탑승 플래그 반영
+      let rawObj = student.raw;
+      if (typeof rawObj === 'string') {
+        try { rawObj = JSON.parse(rawObj); } catch(e) { rawObj = {}; }
+      }
+      if (!rawObj || typeof rawObj !== 'object') rawObj = {};
+
       if (req.type === ChangeRequestType.ABSENCE && targetDate === kstDateString()) {
         student.boardStatus = 'ABSENT';
         await this.studentRepo.save(student);
-      } else if (targetDate === kstDateString() && student.boardStatus === 'ABSENT') {
-        student.boardStatus = 'WAITING';
+      } else if (targetDate === kstDateString()) {
+        if (student.boardStatus === 'ABSENT' || overrideType === OverrideType.ONE_TIME_BOARDING) {
+          student.boardStatus = 'WAITING';
+        }
+        if (overrideType === OverrideType.ONE_TIME_BOARDING || overrideType === OverrideType.CHANGE_LOCATION) {
+          student.isNotRiding = false;
+          rawObj.isTemporaryRide = true;
+          rawObj.temporaryRideDate = targetDate;
+          rawObj.isTemporaryLocation = true;
+          if (req.newAddress || req.address) {
+            rawObj['일일탑승지'] = req.newAddress || req.address;
+            rawObj['하차지'] = req.newAddress || req.address;
+          }
+          student.raw = rawObj;
+        }
         await this.studentRepo.save(student);
+
+        if (resolvedVehicleId) {
+          await this.studentRepo.query(
+            `UPDATE student_schedules SET "assignedVehicleId" = $1 WHERE "studentId" = $2`,
+            [resolvedVehicleId, student.id]
+          ).catch(() => {});
+        }
       }
 
       // 위치 변동은 승인한 그 날짜에만 적용한다 (위의 ScheduleOverride).

@@ -1585,7 +1585,13 @@ export class RoutingService {
       const isPickup = Boolean(override && (override.overrideType === OverrideType.PICKUP || override.overrideType === OverrideType.INDIVIDUAL_DISMISSAL));
       const isNoShuttle = Boolean(override && override.overrideType === OverrideType.NO_SHUTTLE);
 
-      const isNotRiding = isOneTimeBoarding ? false : Boolean(st.isNotRiding || isAbsence || isNoShuttle || parsedRaw['미탑승'] || parsedRaw['차량미탑승']);
+      const isRideOverride = Boolean(
+        override && (
+          override.overrideType === OverrideType.ONE_TIME_BOARDING || 
+          override.overrideType === OverrideType.CHANGE_LOCATION
+        )
+      );
+      const isNotRiding = isRideOverride ? false : Boolean(st.isNotRiding || isAbsence || isNoShuttle || parsedRaw['미탑승'] || parsedRaw['차량미탑승']);
       const needsAddress = !isNotRiding && (!st.address || st.latitude === null || st.latitude === undefined || isNaN(st.latitude) || !st.longitude || isNaN(st.longitude) || !!parsedRaw['주소입력필요']);
 
       const isOneTimeRide = Boolean(
@@ -1597,22 +1603,36 @@ export class RoutingService {
       );
 
       let effectiveBusId = st.assignedVehicle ? st.assignedVehicle.id : null;
+      let effectiveDepartureBusId = st.assignedDepartureVehicle ? st.assignedDepartureVehicle.id : (isOneTimeBoarding ? effectiveBusId : null);
       if (isAbsence || isNoShuttle) {
         // 결석 또는 셔틀 미이용 시 해당 호차 탑승자 명단에서 완전 제외
         effectiveBusId = null;
+        effectiveDepartureBusId = null;
       } else if (override && (override.overrideType === OverrideType.ONE_TIME_BOARDING || override.overrideType === OverrideType.CHANGE_LOCATION) && override.newVehicleId) {
         // 타 차량으로 변경 승인된 경우: 대상 차량으로 배정 변경 (기존 호차에서 빠지고 새 호차로 배정)
         effectiveBusId = override.newVehicleId;
+        if (!override.direction || override.direction === 'ALL' || override.direction === 'AFTERNOON') {
+          effectiveDepartureBusId = override.newVehicleId;
+        }
       }
 
       const effectiveVehicle = effectiveBusId
         ? vehicles.find(v => v.id === effectiveBusId)
         : null;
+      const effectiveDepVehicle = effectiveDepartureBusId
+        ? vehicles.find(v => v.id === effectiveDepartureBusId)
+        : null;
 
       const dailyBoardingLocation = override?.newAddress || st.boardingLocation || '';
-      const dailyDropoffLocation = st.dropoffLocation || parsedRaw['하차지'] || parsedRaw['하원지'] || '';
+      const dailyDropoffLocation = (override && (!override.direction || override.direction === 'ALL' || override.direction === 'AFTERNOON') && override.newAddress)
+        ? override.newAddress
+        : (st.dropoffLocation || parsedRaw['하차지'] || parsedRaw['하원지'] || dailyBoardingLocation);
       const studentLat = (override && override.latitude) ? Number(override.latitude) : st.latitude;
       const studentLng = (override && override.longitude) ? Number(override.longitude) : st.longitude;
+
+      const effectiveBoardingType = isOneTimeBoarding || isOneTimeRide
+        ? 'BOTH'
+        : (parsedRaw['탑승구분'] || (isNotRiding ? 'NONE' : (st.assignedDepartureVehicle && !st.assignedVehicle ? 'AFTERNOON_ONLY' : (!st.assignedDepartureVehicle && st.assignedVehicle ? 'MORNING_ONLY' : 'BOTH'))));
 
       return {
         id: st.id,
@@ -1629,7 +1649,7 @@ export class RoutingService {
         lat: studentLat,
         lng: studentLng,
         isNotRiding,
-        boardingType: parsedRaw['탑승구분'] || (isNotRiding ? 'NONE' : (st.assignedDepartureVehicle && !st.assignedVehicle ? 'AFTERNOON_ONLY' : (!st.assignedDepartureVehicle && st.assignedVehicle ? 'MORNING_ONLY' : 'BOTH'))),
+        boardingType: effectiveBoardingType,
         isOneTimeRide,
         overrideType: override?.overrideType || (pendingReq ? pendingReq.type : null),
         overrideReason: override?.reason || null,
@@ -1639,8 +1659,8 @@ export class RoutingService {
         oneTimeType: override?.overrideType || (pendingReq ? pendingReq.type : (parsedRaw.isTemporaryLocation ? 'CHANGE_LOCATION' : (isOneTimeBoarding ? 'ONE_TIME_BOARDING' : null))),
         addressNeedsInput: needsAddress,
         assignedBusId: effectiveBusId,
-        assignedDepartureBusId: st.assignedDepartureVehicle ? st.assignedDepartureVehicle.id : (isOneTimeBoarding ? effectiveBusId : null),
-        assignedDepartureBusName: st.assignedDepartureVehicle ? st.assignedDepartureVehicle.busNumber : (isOneTimeBoarding && effectiveVehicle ? effectiveVehicle.busNumber : (parsedRaw['하원차량'] || '')),
+        assignedDepartureBusId: effectiveDepartureBusId,
+        assignedDepartureBusName: effectiveDepVehicle ? effectiveDepVehicle.busNumber : (st.assignedDepartureVehicle ? st.assignedDepartureVehicle.busNumber : (isOneTimeBoarding && effectiveVehicle ? effectiveVehicle.busNumber : (parsedRaw['하원차량'] || ''))),
         color: effectiveVehicle ? (effectiveVehicle.colorHex || '#64748b') : '#64748b',
         allergies: st.allergies || parsedRaw['알레르기'] || parsedRaw['알러지'] || '',
         raw: {

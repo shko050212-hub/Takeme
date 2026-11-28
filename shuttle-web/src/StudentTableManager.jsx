@@ -480,8 +480,15 @@ export default function StudentTableManager({
                     </td>
 
                     {/* 주소 / 탑승지 */}
-                    <td className="py-2.5 px-3 text-slate-600 truncate max-w-[200px]" title={st.boardingLocation || st.address}>
-                      {st.boardingLocation || st.address || '-'}
+                    <td className="py-2.5 px-3 text-slate-600 truncate max-w-[200px]" title={st.dailyBoardingLocation || st.boardingLocation || st.address}>
+                      {(st.isOneTimeRide || st.dailyBoardingLocation) ? (
+                        <div className="flex items-center gap-1.5 truncate">
+                          <span className="px-1.5 py-0.2 bg-rose-500 text-white rounded text-[10px] font-black shrink-0">1회</span>
+                          <span className="text-rose-700 font-extrabold truncate">{st.dailyBoardingLocation || st.boardingLocation || st.address}</span>
+                        </div>
+                      ) : (
+                        st.boardingLocation || st.address || '-'
+                      )}
                     </td>
 
                     {/* 상태 */}

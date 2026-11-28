@@ -249,7 +249,7 @@ export const getStudentExtraBusInfo = (st, buses = [], students = [], operationM
     st.approvalStatus !== 'APPROVED'
   );
 
-  if (isPureNotRiding || isApprovalPending) {
+  if (isPureNotRiding || isApprovalPending || isOneTimeStudent) {
     return { 
       needsExtraBus: false, 
       isPureNotRiding, 
@@ -5900,8 +5900,8 @@ const parseKindergartenExcelSheet = (sheet) => {
                                     )}
                                   </div>
                                   <div className="flex items-center gap-1.5 shrink-0">
-                                    <span className="text-rose-700 font-medium text-xs truncate max-w-[110px]" title={st.address || st.boardingLocation}>
-                                      {st.boardingLocation || st.address || '위치 미등록'}
+                                    <span className="text-rose-700 font-bold text-xs truncate max-w-[130px]" title={st.dailyBoardingLocation || st.boardingLocation || st.address}>
+                                      {st.dailyBoardingLocation || st.boardingLocation || st.address || '위치 미등록'}
                                     </span>
                                     <button
                                       type="button"
@@ -6066,6 +6066,11 @@ const parseKindergartenExcelSheet = (sheet) => {
                     ) : null}
 
                     {/* Urgent Status Badges Only */}
+                    {(st.isOneTimeRide || st.dailyBoardingLocation) && (
+                      <span className="text-[11px] bg-rose-500 text-white font-black px-1.5 py-0.5 rounded shadow-2xs shrink-0 flex items-center gap-0.5" title={`일일 탑승지: ${st.dailyBoardingLocation || st.boardingLocation || ''}`}>
+                        <span>★ 일일</span>
+                      </span>
+                    )}
                     {st.boardStatus === 'ABSENT' && (
                       <span className="text-[11px] bg-red-50 text-red-600 font-bold px-1.5 py-0.5 rounded border border-red-200 shrink-0">
                         결석
@@ -6139,7 +6144,12 @@ const parseKindergartenExcelSheet = (sheet) => {
                 )}
 
                 {/* Compact Row 2: Address (간결한 1줄) */}
-                {needsAddress ? (
+                {(st.isOneTimeRide || st.dailyBoardingLocation) ? (
+                  <div className="mt-1 text-[13px] text-rose-700 font-extrabold flex items-center gap-1.5 truncate pl-4" title={`일일 탑승지: ${st.dailyBoardingLocation || st.boardingLocation || st.address}`}>
+                    <span className="px-1.5 py-0.2 bg-rose-100 text-rose-800 text-[10px] font-black rounded border border-rose-300 shrink-0">일일 탑승지</span>
+                    <span className="truncate">{st.dailyBoardingLocation || st.boardingLocation || st.address}</span>
+                  </div>
+                ) : needsAddress ? (
                   <div className="mt-1 text-[13px] text-rose-600 font-bold flex items-center justify-between">
                     <span>도로명 주소 입력 필요</span>
                     <button
@@ -6214,9 +6224,25 @@ const parseKindergartenExcelSheet = (sheet) => {
                           <span className="font-bold text-slate-900">{formatTeacherName(st.raw['담임명'])}</span>
                         </div>
                       )}
+                      {(st.isOneTimeRide || st.dailyBoardingLocation) && (
+                        <div className="col-span-2 bg-rose-50 border border-rose-300 rounded-xl p-2.5 text-rose-950 font-bold text-xs space-y-1 shadow-2xs">
+                          <div className="flex items-center gap-1.5 font-black text-rose-700">
+                            <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse"></span>
+                            <span>[일일 통학 정보] 당일 탑승 확정</span>
+                          </div>
+                          <div className="text-slate-800">
+                            <b>일일 탑승지:</b> <span className="text-blue-700 font-extrabold">{st.dailyBoardingLocation || st.boardingLocation || st.address}</span>
+                          </div>
+                          {st.dailyDropoffLocation && (
+                            <div className="text-slate-800">
+                              <b>일일 하차지:</b> <span className="text-emerald-700 font-extrabold">{st.dailyDropoffLocation}</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
                       {(st.boardingLocation || st.raw?.['등원지']) && (
                         <div className="col-span-2 truncate">
-                          <span className="text-slate-500 font-medium">등원지: </span>
+                          <span className="text-slate-500 font-medium">정규 등원지: </span>
                           <span className="font-bold text-slate-900">{st.raw?.['등원지'] || st.boardingLocation}</span>
                         </div>
                       )}
@@ -8292,15 +8318,6 @@ const parseKindergartenExcelSheet = (sheet) => {
                     선택
                   </div>
                 </div>
-              ` : needsExtraBus ? `
-                <div style="position: relative; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center;">
-                  <span style="position: absolute; inset: -3px; border-radius: 50%; background: #ea580c; opacity: 0.4; animation: ping 1.5s cubic-bezier(0, 0, 0.2, 1) infinite;"></span>
-                  <div style="position: relative; background: #ea580c; width: 22px; height: 22px; border-radius: 50%; border: 2.5px solid white; box-shadow: 0 3px 10px rgba(234,88,12,0.8); display: flex; align-items: center; justify-content: center; color: white; font-size: 13px; font-weight: 900; line-height: 1;">
-                    !
-                  </div>
-                </div>
-              ` : isPureNotRiding ? `
-                <div style="background-color: ${NOT_RIDING_COLOR}; width: 14px; height: 14px; border-radius: 50%; border: 2px solid white; box-shadow: 0 2px 4px rgba(0,0,0,0.35);" title="${isOutside6kmNotRiding ? '구역 외 미탑승 원아' : '미탑승 원아'}"></div>
               ` : isOneTimeStudent ? `
                 <div style="position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 900;">
                   <div style="position: absolute; top: -18px; background: #e11d48; color: white; padding: 1.5px 6px; border-radius: 6px; font-size: 10px; font-weight: 900; white-space: nowrap; box-shadow: 0 2px 6px rgba(225,29,72,0.5); border: 1px solid #fecdd3;">
@@ -8313,6 +8330,15 @@ const parseKindergartenExcelSheet = (sheet) => {
                     </div>
                   </div>
                 </div>
+              ` : needsExtraBus ? `
+                <div style="position: relative; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center;">
+                  <span style="position: absolute; inset: -3px; border-radius: 50%; background: #ea580c; opacity: 0.4; animation: ping 1.5s cubic-bezier(0, 0, 0.2, 1) infinite;"></span>
+                  <div style="position: relative; background: #ea580c; width: 22px; height: 22px; border-radius: 50%; border: 2.5px solid white; box-shadow: 0 3px 10px rgba(234,88,12,0.8); display: flex; align-items: center; justify-content: center; color: white; font-size: 13px; font-weight: 900; line-height: 1;">
+                    !
+                  </div>
+                </div>
+              ` : isPureNotRiding ? `
+                <div style="background-color: ${NOT_RIDING_COLOR}; width: 14px; height: 14px; border-radius: 50%; border: 2px solid white; box-shadow: 0 2px 4px rgba(0,0,0,0.35);" title="${isOutside6kmNotRiding ? '구역 외 미탑승 원아' : '미탑승 원아'}"></div>
               ` : `
                 <div style="background-color: ${stColor}; width: 14px; height: 14px; border-radius: 50%; border: 2px solid white; box-shadow: 0 2px 4px rgba(0,0,0,0.4);" title="${isHomonym ? `[동명이인: ${homonym.label}] ${st.name}` : st.name}"></div>
               `,
@@ -8512,7 +8538,7 @@ const parseKindergartenExcelSheet = (sheet) => {
                     const daySched = dayKey && weekly ? weekly[dayKey] : null;
                     const curLoc = daySched 
                       ? (operationMode === 'AFTERNOON' ? (daySched.outLocation || daySched.inLocation) : (daySched.inLocation || daySched.outLocation))
-                      : (operationMode === 'AFTERNOON' ? (st.dropoffLocation || st.boardingLocation) : st.boardingLocation);
+                      : (operationMode === 'AFTERNOON' ? (st.dailyDropoffLocation || st.dropoffLocation || st.dailyBoardingLocation || st.boardingLocation) : (st.dailyBoardingLocation || st.boardingLocation));
                     const curTime = daySched
                       ? (operationMode === 'AFTERNOON' ? daySched.outTime : daySched.inTime)
                       : (operationMode === 'AFTERNOON' ? st.dropoffTime : st.boardingTime);

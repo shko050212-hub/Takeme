@@ -378,21 +378,25 @@ export class TeacherService implements OnModuleInit {
     // 오늘 낮 12시 KST 기준 시각 (등원/하원 구분점)
     const todayNoonKst = new Date(nowKst);
     todayNoonKst.setUTCHours(3, 0, 0, 0); // UTC 03:00 = KST 12:00
+    // 만약 현재 시각이 낮 12시 이전인데 하원 모드로 실행/테스트 중인 경우, 최근 4시간 이내 탑승/하차 기록을 유효 기준으로 처리
+    const effectiveAfternoonCutoff = (new Date() >= todayNoonKst)
+      ? todayNoonKst
+      : new Date(Date.now() - 4 * 3600 * 1000);
 
     const calcStatus = (s: Student) => {
       if (s.boardStatus === 'ABSENT') return 'ABSENT';
 
       if (!isMorning) {
         // 하원 운행 모드:
-        // 오늘 12시(KST) 이후에 실제로 탑승한 기록이 있으면 탑승 상태 유지
+        // 오늘 12시(KST) 이후(또는 12시 전 테스트 시 최근 4시간 이내)에 실제로 탑승한 기록이 있으면 탑승 상태 유지
         const boardedAt = s.actualBoardTime ? new Date(s.actualBoardTime) : null;
-        const isBoardedAfternoon = boardedAt && boardedAt >= todayNoonKst;
+        const isBoardedAfternoon = boardedAt && boardedAt >= effectiveAfternoonCutoff;
 
         let rawObj: any = s.raw;
         if (typeof rawObj === 'string') { try { rawObj = JSON.parse(rawObj); } catch { rawObj = {}; } }
         const lastDrop = rawObj?.['최근 인수'];
         const dropAt = lastDrop?.at ? new Date(lastDrop.at) : null;
-        const isDroppedAfternoon = dropAt && dropAt >= todayNoonKst && lastDrop?.type !== 'ACADEMY';
+        const isDroppedAfternoon = dropAt && dropAt >= effectiveAfternoonCutoff && lastDrop?.type !== 'ACADEMY';
 
         if (isDroppedAfternoon && s.boardStatus === 'DROPPED') {
           return 'DROPPED';
@@ -860,7 +864,9 @@ export class TeacherService implements OnModuleInit {
     else if (status === 'DROPPED') statusKr = '하차 완료';
     else if (status === 'ABSENT') statusKr = '미탑승/결석';
 
-    const message = `[통학 라이브] ${studentName} 원아가 ${vehicle ? vehicle.busNumber + '호차에 ' : ''}${statusKr}되었습니다. (${timeStr})`;
+    const busNum = vehicle?.busNumber || '';
+    const busLabel = busNum ? (busNum.includes('호차') ? busNum : `${busNum}호차`) : '통학차량';
+    const message = `[통학 라이브] ${studentName} 원아가 ${busLabel}에 ${statusKr}되었습니다. (${timeStr})`;
 
     if (parent) {
       try {
@@ -880,7 +886,7 @@ export class TeacherService implements OnModuleInit {
         this.chatService.sendSystemNotificationToUser(
           parent.id,
           '셔틀 탑승 안내',
-          `${studentName} 원아가 ${vehicle ? vehicle.busNumber + '호차에 ' : ''}탑승 완료했습니다.`,
+          `${studentName} 원아가 ${busLabel}에 탑승 완료했습니다.`,
           { type: 'shuttle' },
         ).catch(() => {});
       }
@@ -888,7 +894,7 @@ export class TeacherService implements OnModuleInit {
         this.chatService.sendSystemNotificationToUser(
           parent.id,
           '셔틀 하차 안내',
-          `${studentName} 원아가 ${vehicle ? vehicle.busNumber + '호차에서 ' : ''}안전하게 내렸습니다.${handoverTo ? ` (인수: ${handoverTo})` : ''}`,
+          `${studentName} 원아가 ${busLabel}에서 안전하게 내렸습니다.${handoverTo ? ` (인수: ${handoverTo})` : ''}`,
           { type: 'shuttle' },
         ).catch(() => {});
       }
@@ -927,7 +933,9 @@ export class TeacherService implements OnModuleInit {
     // 백그라운드 비동기 처리: 알림 생성, 운행 일지, 학부모 실시간 알림을 백그라운드로 처리하여 HTTP 응답 즉시 반환
     setImmediate(async () => {
       try {
-        let msg = `${vehicle?.busNumber || '통학'}호차 ${studentName} 원생 ${new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})} 탑승 완료`;
+        const busNum = vehicle?.busNumber || '';
+        const busLabel = busNum ? (busNum.includes('호차') ? busNum : `${busNum}호차`) : '통학차량';
+        let msg = `${busLabel} ${studentName} 원생 ${new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})} 탑승 완료`;
         if (reason) {
           msg += ` (수동 탑승 사유: ${reason})`;
         }
@@ -1023,6 +1031,9 @@ export class TeacherService implements OnModuleInit {
 
       const todayNoonKst = new Date(nowKst);
       todayNoonKst.setUTCHours(3, 0, 0, 0); // UTC 03:00 = KST 12:00
+      const effectiveAfternoonCutoff = (new Date() >= todayNoonKst)
+        ? todayNoonKst
+        : new Date(Date.now() - 4 * 3600 * 1000);
 
       // 결석한 학생 제외한 탑승 대상 학생들
       const activeStudents = todayStudents.filter(s => s.boardStatus !== 'ABSENT');
@@ -1037,10 +1048,10 @@ export class TeacherService implements OnModuleInit {
         waitingStudents = activeStudents.filter(s => s.boardStatus === 'WAITING');
         boardedStudents = activeStudents.filter(s => s.boardStatus === 'BOARDED');
       } else {
-        // 하원 운행: 오늘 12시(KST) 이후 실제 탑승 처리된 아이들을 탑승 완료로 간주
+        // 하원 운행: 오늘 12시(KST) 이후(또는 12시 전 테스트 시 최근 4시간 이내) 실제 탑승 처리된 아이들을 탑승 완료로 간주
         boardedStudents = activeStudents.filter(s => {
           const bTime = s.actualBoardTime ? new Date(s.actualBoardTime) : null;
-          return s.boardStatus === 'BOARDED' && (!bTime || bTime >= todayNoonKst);
+          return s.boardStatus === 'BOARDED' && (!bTime || bTime >= effectiveAfternoonCutoff);
         });
         waitingStudents = activeStudents.filter(s => !boardedStudents.some(b => b.id === s.id));
       }

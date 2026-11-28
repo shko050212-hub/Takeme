@@ -1983,6 +1983,8 @@ export class ChatService implements OnModuleInit {
           rawObj.originalBoardingLocation = student.boardingLocation || null;
         }
         rawObj['하차지'] = finalBoardingLocation;
+        rawObj['일일탑승지'] = finalBoardingLocation;
+        rawObj.isTemporaryLocation = true;
       } else {
         // Regular ride: clear temporary ride flags
         rawObj.isTemporaryRide = false;
