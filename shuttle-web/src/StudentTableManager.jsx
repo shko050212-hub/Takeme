@@ -391,7 +391,15 @@ export default function StudentTableManager({
 
                     {/* 이름 */}
                     <td className="py-2.5 px-3">
-                      <div className="font-bold text-slate-800">{st.name}</div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-bold text-slate-800">{st.name}</span>
+                        {(st.boardStatus === 'ABSENT' || st.attendanceStatus === 'ABSENT' || st.raw?.['결석']) && (
+                          <span className="px-1.5 py-0.2 bg-red-100 text-red-700 border border-red-200 rounded text-[10px] font-black shrink-0">결석</span>
+                        )}
+                        {(st.attendanceStatus === 'LATE' || st.isLateness) && (
+                          <span className="px-1.5 py-0.2 bg-amber-100 text-amber-700 border border-amber-200 rounded text-[10px] font-black shrink-0">지각</span>
+                        )}
+                      </div>
                       {st.realName && st.realName !== st.name && (
                         <div className="text-[10px] text-slate-400">({st.realName})</div>
                       )}

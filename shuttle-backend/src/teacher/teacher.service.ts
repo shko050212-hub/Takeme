@@ -2275,6 +2275,59 @@ export class TeacherService implements OnModuleInit {
 
       await this.attendanceRepository.save(att);
 
+      // 원아 객체 상태(boardStatus) 및 raw 데이터 동기화, 결석 시 ScheduleOverride 자동 연동
+      try {
+        let rawObj: any = {};
+        try {
+          rawObj = typeof student.raw === 'string' ? JSON.parse(student.raw) : (student.raw || {});
+        } catch (_) {
+          rawObj = {};
+        }
+
+        if (newStatus === AttendanceStatus.ABSENT) {
+          student.boardStatus = 'ABSENT';
+          rawObj['결석'] = true;
+          rawObj.attendanceStatus = 'ABSENT';
+          rawObj.attendanceMemo = item.memo || '';
+          student.raw = JSON.stringify(rawObj);
+          await this.studentRepository.save(student);
+
+          let override = await this.scheduleOverrideRepository.findOne({
+            where: {
+              student: { id: student.id },
+              startDate: date,
+              overrideType: OverrideType.ABSENCE,
+            },
+          });
+          if (!override) {
+            override = this.scheduleOverrideRepository.create({
+              student,
+              startDate: date,
+              endDate: date,
+              overrideType: OverrideType.ABSENCE,
+              reason: item.memo || `${assignedClass} 담임교사 출결 결석 처리`,
+            });
+            await this.scheduleOverrideRepository.save(override);
+          }
+        } else {
+          if (student.boardStatus === 'ABSENT' || rawObj['결석']) {
+            student.boardStatus = 'WAITING';
+            delete rawObj['결석'];
+            await this.scheduleOverrideRepository.delete({
+              student: { id: student.id },
+              startDate: date,
+              overrideType: OverrideType.ABSENCE,
+            }).catch(() => {});
+          }
+          rawObj.attendanceStatus = newStatus;
+          if (item.memo) rawObj.attendanceMemo = item.memo;
+          student.raw = JSON.stringify(rawObj);
+          await this.studentRepository.save(student);
+        }
+      } catch (stErr) {
+        console.error('[submitHomeroomAttendance] student sync error:', stErr);
+      }
+
       // 상태가 신규 등록되었거나 변경되었을 때 학부모에게 실시간 알림 발송
       if (student.parentUser?.id && oldStatus !== newStatus) {
         const childName = student.adminDisplayName || student.name;
@@ -2355,11 +2408,15 @@ export class TeacherService implements OnModuleInit {
 
     const savedSubmission = await this.submissionRepository.save(submission);
 
+    const teacherDisplayName = user.name ? formatTeacherName(user.name) : '담임선생님';
+    const alertTitle = `[출결 보고] ${assignedClass} 출석부 제출 (${teacherDisplayName})`;
+    const alertMessage = `${assignedClass} (${teacherDisplayName}) 출석부가 관리자에게 제출되었습니다. (출석 ${presentCount}명, 결석 ${absentCount}명${lateCount > 0 ? `, 지각 ${lateCount}명` : ''} / 전체 ${totalCount}명)`;
+
     const socketPayload = {
       academyId,
       className: assignedClass,
       date,
-      teacherName: user.name ? formatTeacherName(user.name) : '담임선생님',
+      teacherName: teacherDisplayName,
       teacherEmail: user.email,
       submittedAt: savedSubmission.submittedAt,
       totalCount,
@@ -2368,7 +2425,38 @@ export class TeacherService implements OnModuleInit {
       lateCount,
       earlyLeaveCount,
     };
-    this.locationGateway.broadcastAttendanceSubmitted(academyId, socketPayload);
+
+    const directorAlertPayload = {
+      id: savedSubmission.id || Date.now(),
+      category: 'ATTENDANCE_REPORT',
+      title: alertTitle,
+      message: alertMessage,
+      timestamp: new Date().toISOString(),
+      data: socketPayload,
+    };
+
+    // 원장님 알림 DB 저장
+    try {
+      const directorUsers = await this.userRepository.find({
+        where: [
+          { academy: { id: academyId }, role: UserRole.ACADEMY_ADMIN },
+          { academyId: academyId, role: UserRole.ACADEMY_ADMIN },
+        ],
+      });
+      for (const dUser of directorUsers) {
+        const noti = this.notificationRepository.create({
+          recipient: dUser,
+          recipientRole: 'ACADEMY_ADMIN',
+          message: `${alertTitle} ${alertMessage}`,
+          type: 'ATTENDANCE',
+        });
+        await this.notificationRepository.save(noti);
+      }
+    } catch (notiErr) {
+      console.error('[submitHomeroomAttendance] director notification error:', notiErr);
+    }
+
+    this.locationGateway.broadcastAttendanceSubmitted(academyId, socketPayload, directorAlertPayload);
 
     return {
       success: true,

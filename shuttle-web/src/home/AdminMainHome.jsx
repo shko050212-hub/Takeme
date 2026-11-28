@@ -138,7 +138,7 @@ export default function AdminMainHome({
 
     // From registered students data
     students.forEach(st => {
-      const isAbsence = Boolean(st.boardStatus === 'ABSENT' || st.raw?.['결석']);
+      const isAbsence = Boolean(st.boardStatus === 'ABSENT' || st.attendanceStatus === 'ABSENT' || st.raw?.['결석'] || st.raw?.attendanceStatus === 'ABSENT');
       const isOneTime = Boolean(
         st.isOneTimeRide ||
         st.oneTimeType ||

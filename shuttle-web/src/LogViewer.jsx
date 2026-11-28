@@ -476,8 +476,37 @@ export default function LogViewer({
 
   // Partition overrides into categories
   const absencesOnDate = useMemo(() => {
-    return selectedDateOverrides.filter(o => o.overrideType === 'ABSENCE');
-  }, [selectedDateOverrides]);
+    const list = selectedDateOverrides.filter(o => o.overrideType === 'ABSENCE');
+    const existingStIds = new Set(list.map(o => o.student?.id).filter(Boolean));
+    if (selectedDateStr === toDateStr(new Date())) {
+      (students || []).forEach(st => {
+        const isAbsent = Boolean(st.boardStatus === 'ABSENT' || st.attendanceStatus === 'ABSENT' || st.raw?.['결석']);
+        if (isAbsent && !existingStIds.has(st.id)) {
+          if (selectedClass && selectedClass !== 'ALL' && st.className !== selectedClass) return;
+          if (searchKeyword && searchKeyword.trim()) {
+            const q = searchKeyword.trim().toLowerCase();
+            const nameMatch = (st.name || '').toLowerCase().includes(q);
+            const classMatch = (st.className || '').toLowerCase().includes(q);
+            if (!nameMatch && !classMatch) return;
+          }
+          list.push({
+            id: `att-abs-${st.id}`,
+            overrideType: 'ABSENCE',
+            startDate: selectedDateStr,
+            endDate: selectedDateStr,
+            reason: st.attendanceMemo || st.teacherMemo || '담임교사 일일 출결 결석 처리',
+            student: {
+              id: st.id,
+              name: st.adminDisplayName || st.name,
+              className: st.className,
+              phone: st.parentPhone || st.phone || '',
+            },
+          });
+        }
+      });
+    }
+    return list;
+  }, [selectedDateOverrides, selectedDateStr, students, selectedClass, searchKeyword]);
 
   const locationChangesOnDate = useMemo(() => {
     return selectedDateOverrides.filter(o => o.overrideType === 'CHANGE_LOCATION');

@@ -253,6 +253,7 @@ export class TeacherController {
   }
 
   @Get('academy/attendance-today')
+  @Roles('DRIVER', 'TEACHER', 'ACADEMY_ADMIN', 'DIRECTOR', 'SUPER_ADMIN')
   async getAcademyAttendanceToday(
     @Query('academyId') academyId: string,
     @Query('date') date?: string,

@@ -259,9 +259,17 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
    * Broadcast attendance submission ONLY to academy room: academy_{id}
    * (server.emit 전체 전송 금지)
    */
-  broadcastAttendanceSubmitted(academyId: number, data: any) {
+  broadcastAttendanceSubmitted(academyId: number, data: any, directorAlert?: any) {
     if (!this.server || !academyId) return;
     this.server.to(academyStaffRoom(academyId)).emit('attendanceSubmitted', data);
+    this.server.to(academyAdminRoom(academyId)).emit('attendanceSubmitted', data);
+    this.server.to(`academy_${academyId}`).emit('attendanceSubmitted', data);
+    this.server.to(academyStaffRoom(academyId)).emit('studentStatusChanged', data);
+    this.server.to(`academy_${academyId}`).emit('studentStatusChanged', data);
+    if (directorAlert) {
+      this.server.to(academyAdminRoom(academyId)).emit('directorAlert', directorAlert);
+      this.server.to(`academy_${academyId}`).emit('directorAlert', directorAlert);
+    }
   }
 
   /**

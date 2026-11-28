@@ -2014,7 +2014,20 @@ export default function Dashboard({ initialEducationLevel } = {}) {
       }
     });
 
-    socket.on('attendanceSubmitted', () => {
+    socket.on('attendanceSubmitted', (data) => {
+      const className = data?.className || '반';
+      const teacherName = data?.teacherName || '담임교사';
+      const present = data?.presentCount || 0;
+      const absent = data?.absentCount || 0;
+      const total = data?.totalCount || 0;
+      handleIncomingDirectorAlert({
+        id: Date.now(),
+        category: 'ATTENDANCE_REPORT',
+        title: `[출결 보고] ${className} 출석부 제출 (${teacherName})`,
+        message: `${className} (${teacherName}) 출석부가 제출되었습니다. (출석 ${present}명, 결석 ${absent}명 / 전체 ${total}명)`,
+        timestamp: new Date().toISOString(),
+        data,
+      });
       loadInitialState();
     });
 

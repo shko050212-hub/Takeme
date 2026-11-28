@@ -84,7 +84,12 @@ export default function DocumentManager({
     const targetAcademyId = academyId || currentUser?.academyId || 1;
     setIsLoadingAttendance(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/teacher/academy/attendance-today?academyId=${targetAcademyId}&date=${targetDate}`);
+      const token = localStorage.getItem('takeme_token') || localStorage.getItem('token') || '';
+      const headers = {};
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const res = await fetch(`${API_BASE_URL}/teacher/academy/attendance-today?academyId=${targetAcademyId}&date=${targetDate}`, {
+        headers,
+      });
       if (res.ok) {
         const data = await res.json();
         setAttendances(Array.isArray(data) ? data : []);

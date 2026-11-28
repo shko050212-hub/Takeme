@@ -1567,6 +1567,23 @@ export class RoutingService {
       if (p.studentId) pendingMap.set(Number(p.studentId), p);
     }
 
+    // Query today's attendances (담임교사 출결 현황 조회)
+    let todayAttendances: Attendance[] = [];
+    if (studentIds.length > 0) {
+      todayAttendances = await this.attendanceRepository.createQueryBuilder('att')
+        .leftJoinAndSelect('att.student', 'student')
+        .where('att.studentId IN (:...ids) AND att.date = :date', { ids: studentIds, date: todayStr })
+        .getMany().catch(() => []);
+    }
+    const attendanceMap = new Map<number, Attendance>();
+    for (const a of todayAttendances) {
+      if (a.student?.id) attendanceMap.set(a.student.id, a);
+    }
+
+    const todaySubmissions = await this.submissionRepository.find({
+      where: { academy: { id: academy.id }, date: todayStr },
+    }).catch(() => []);
+
     let formattedStudents = dbStudents.map(st => {
       let parsedRaw: any = {};
       try {
@@ -1578,12 +1595,28 @@ export class RoutingService {
 
       const override = overrideMap.get(st.id);
       const pendingReq = pendingMap.get(st.id);
+      const todayAtt = attendanceMap.get(st.id);
+      const attStatus = todayAtt ? todayAtt.status : (parsedRaw.attendanceStatus || null);
+      const attMemo = todayAtt ? todayAtt.memo : (parsedRaw.attendanceMemo || '');
+      const isAttendanceAbsent = attStatus === AttendanceStatus.ABSENT;
+      const isAttendanceLate = attStatus === AttendanceStatus.LATE;
+
       // 승인 완료된 override 건만 실제 노선 및 탑승지에 적용 (PENDING 상태는 승인 전까지 노선에 선반영하지 않음)
       const isOneTimeBoarding = Boolean(override && override.overrideType === OverrideType.ONE_TIME_BOARDING);
-      const isAbsence = Boolean(override && override.overrideType === OverrideType.ABSENCE);
-      const isLateness = Boolean(override && override.overrideType === OverrideType.LATENESS);
+      const isAbsence = Boolean(
+        isAttendanceAbsent ||
+        (override && override.overrideType === OverrideType.ABSENCE) ||
+        st.boardStatus === 'ABSENT' ||
+        parsedRaw['결석']
+      );
+      const isLateness = Boolean(
+        isAttendanceLate ||
+        (override && override.overrideType === OverrideType.LATENESS)
+      );
       const isPickup = Boolean(override && (override.overrideType === OverrideType.PICKUP || override.overrideType === OverrideType.INDIVIDUAL_DISMISSAL));
       const isNoShuttle = Boolean(override && override.overrideType === OverrideType.NO_SHUTTLE);
+
+      let effectiveBoardStatus = isAbsence ? 'ABSENT' : (st.boardStatus || 'WAITING');
 
       const isRideOverride = Boolean(
         override && (
@@ -1676,7 +1709,9 @@ export class RoutingService {
         isLocked: !!(st.parentUser?.isLocked || st.studentUser?.isLocked),
         approvalStatus: pendingReq ? 'PENDING' : st.approvalStatus,
         teacherMemo: st.teacherMemo || '',
-        boardStatus: st.boardStatus || 'WAITING'
+        boardStatus: effectiveBoardStatus,
+        attendanceStatus: attStatus,
+        attendanceMemo: attMemo,
       };
     });
 
@@ -1724,7 +1759,7 @@ export class RoutingService {
       }
     }
 
-    return { academy, buses: formattedVehicles, students: formattedStudents };
+    return { academy, buses: formattedVehicles, students: formattedStudents, attendanceSubmissions: todaySubmissions };
   }
 
   async generateAuthCode(academyId?: number, userId?: number) {
