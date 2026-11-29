@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { API_BASE_URL } from '../config';
 
+const getTodayKST = () => new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().split('T')[0];
+
 export default function StudentAttendanceViewer({
   academyId,
   currentUser,
@@ -14,7 +16,7 @@ export default function StudentAttendanceViewer({
 }) {
   const [attendances, setAttendances] = useState([]);
   const [realtimeBoardStatus, setRealtimeBoardStatus] = useState({});
-  const [attendanceDate, setAttendanceDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [attendanceDate, setAttendanceDate] = useState(() => getTodayKST());
   const [attendanceClassFilter, setAttendanceClassFilter] = useState('ALL');
   const [attendanceSearchKeyword, setAttendanceSearchKeyword] = useState('');
   const [isLoadingAttendance, setIsLoadingAttendance] = useState(false);
@@ -105,8 +107,8 @@ export default function StudentAttendanceViewer({
     const isBoarded = bStatus === 'BOARDED' || bStatus === 'DROPPED';
     const isDropped = bStatus === 'DROPPED';
     const att = attMap.get(Number(st.id)) || attMap.get(st.id);
-    const isAttended = att?.status === 'PRESENT' || st.raw?.attendanceStatus === 'PRESENT';
     const isAbs = att?.status === 'ABSENT' || bStatus === 'ABSENT';
+    const isAttended = !isAbs && (att?.status === 'PRESENT' || (!att && st.raw?.attendanceStatus === 'PRESENT'));
 
     if (isBoarded) totalBoarded++;
     if (isDropped) totalDropped++;
@@ -117,10 +119,10 @@ export default function StudentAttendanceViewer({
   // Helper to get location estimation (코드 꼬임 방지: 결석 > 출석 > 지각 > 조퇴 > 차량하차 > 차량탑승 > 직접등원 > 탑승대기)
   const getEstimatedLocation = (st, att) => {
     const bStatus = getStudentBoardStatus(st);
-    const isAttended = att?.status === 'PRESENT' || st.raw?.attendanceStatus === 'PRESENT';
     const isAbs = att?.status === 'ABSENT' || bStatus === 'ABSENT';
-    const isLate = att?.status === 'LATE';
-    const isEarlyLeave = att?.status === 'EARLY_LEAVE';
+    const isAttended = !isAbs && (att?.status === 'PRESENT' || (!att && st.raw?.attendanceStatus === 'PRESENT'));
+    const isLate = !isAbs && att?.status === 'LATE';
+    const isEarlyLeave = !isAbs && att?.status === 'EARLY_LEAVE';
     const isBoarded = bStatus === 'BOARDED';
     const isDropped = bStatus === 'DROPPED';
     const isSelfPickup = Boolean(st.isNotRiding || bStatus === 'SELF_PICKUP');
@@ -175,7 +177,7 @@ export default function StudentAttendanceViewer({
             />
             <button
               type="button"
-              onClick={() => setAttendanceDate(new Date().toISOString().split('T')[0])}
+              onClick={() => setAttendanceDate(getTodayKST())}
               className="px-2 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold rounded-lg transition-colors cursor-pointer"
             >
               오늘
@@ -345,7 +347,8 @@ export default function StudentAttendanceViewer({
                       const bStatus = getStudentBoardStatus(st);
                       const isBoarded = bStatus === 'BOARDED' || bStatus === 'DROPPED';
                       const isDropped = bStatus === 'DROPPED';
-                      const isAttended = att?.status === 'PRESENT' || st.raw?.attendanceStatus === 'PRESENT';
+                      const isAbs = att?.status === 'ABSENT' || bStatus === 'ABSENT';
+                      const isAttended = !isAbs && (att?.status === 'PRESENT' || (!att && st.raw?.attendanceStatus === 'PRESENT'));
                       const isSelfPickup = Boolean(st.isNotRiding || bStatus === 'SELF_PICKUP');
                       const est = getEstimatedLocation(st, att);
 
@@ -409,13 +412,13 @@ export default function StudentAttendanceViewer({
 
                           {/* 출석 (담임교사) */}
                           <td className="py-2.5 px-3 text-center whitespace-nowrap">
-                            {isAttended ? (
-                              <span className="inline-block px-2 py-0.5 text-[10px] font-black rounded-md bg-teal-100 text-teal-800 border border-teal-300">
-                                ✓ 출석완료
-                              </span>
-                            ) : att?.status === 'ABSENT' ? (
+                            {att?.status === 'ABSENT' || bStatus === 'ABSENT' ? (
                               <span className="inline-block px-2 py-0.5 text-[10px] font-black rounded-md bg-rose-100 text-rose-700 border border-rose-200">
                                 결석
+                              </span>
+                            ) : isAttended ? (
+                              <span className="inline-block px-2 py-0.5 text-[10px] font-black rounded-md bg-teal-100 text-teal-800 border border-teal-300">
+                                ✓ 출석완료
                               </span>
                             ) : att?.status === 'LATE' ? (
                               <span className="inline-block px-2 py-0.5 text-[10px] font-black rounded-md bg-purple-100 text-purple-800 border border-purple-200">

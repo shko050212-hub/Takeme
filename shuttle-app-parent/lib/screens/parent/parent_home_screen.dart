@@ -1812,97 +1812,110 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
                 _buildRideStepper(),
                 const SizedBox(height: 14),
 
-                // 5. 실시간 카카오 지도 (지도 뷰 - 모달 열림 시 pointer 차단 및 2점 마커 완벽 전달)
-                IgnorePointer(
-                  ignoring: _isModalOpen,
-                  child: Container(
-                    height: 270,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(20),
-                      boxShadow: [
-                        BoxShadow(
-                          color: const Color(0xFF0F172A).withValues(alpha: 0.06),
-                          blurRadius: 10,
-                          offset: const Offset(0, 2),
+                // 5. 실시간 지도 (지도 뷰 - 모달 열림 시 pointer 차단 및 경유지 전달)
+                Builder(
+                  builder: (context) {
+                    final myStop = (_routeData?.stops ?? []).cast<RouteStop?>().firstWhere((s) => s?.isMyChild == true, orElse: () => null);
+                    final isGohome = _activeTab == 'gohome';
+                    final mapStopDestination = myStop?.address ?? (isGohome ? (_todaySchedule?['dropoffLocation'] ?? _childInfo?.dropoffLocation ?? _childInfo?.boardingLocation) : (_todaySchedule?['boardingLocation'] ?? _todaySchedule?['address'] ?? _childInfo?.boardingLocation)) ?? _childInfo?.address;
+
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        IgnorePointer(
+                          ignoring: _isModalOpen,
+                          child: Container(
+                            height: 270,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(20),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: const Color(0xFF0F172A).withValues(alpha: 0.06),
+                                  blurRadius: 10,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                            child: KakaoMapView(
+                              isGohome: isGohome,
+                              stops: _routeData?.stops ?? [],
+                              routePoints: _routeData?.routePoints ?? [],
+                              actualRoadPath: _roadPath,
+                              progressIndex: _roadProgress,
+                              busLat: _busLat,
+                              busLng: _busLng,
+                              academyLat: _routeData?.academyLat,
+                              academyLng: _routeData?.academyLng,
+                              academyName: _routeData?.academyName ?? _childInfo?.academyName,
+                              myChildName: _childInfo?.name,
+                              myChildAddress: mapStopDestination,
+                              myChildLat: _childInfo?.latitude,
+                              myChildLng: _childInfo?.longitude,
+                              isInteractive: !_isModalOpen,
+                              isOperating: _isOperating == true,
+                              myChildBoardStatus: _childInfo?.boardStatus,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+
+                        // 6. 탑승지 및 담당 교사 인포 카드 (지도 기반 목적지 표시)
+                        Container(
+                          padding: const EdgeInsets.all(16),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(color: const Color(0xFFE2E8F0)),
+                            boxShadow: [
+                              BoxShadow(
+                                color: const Color(0xFF0F172A).withValues(alpha: 0.04),
+                                blurRadius: 8,
+                                offset: const Offset(0, 2),
+                              ),
+                            ],
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 44,
+                                height: 44,
+                                decoration: BoxDecoration(
+                                  color: isGohome ? const Color(0xFFECFDF5) : const Color(0xFFEFF6FF),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Icon(
+                                  isGohome ? Icons.flag_rounded : Icons.location_on,
+                                  color: isGohome ? const Color(0xFF10B981) : const Color(0xFF2563EB),
+                                  size: 24,
+                                ),
+                              ),
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      isGohome
+                                          ? '${_todaySchedule?['dateStr'] ?? DateFormat('yyyy년 M월 d일').format(DateTime.now())} · 하원 도착'
+                                          : '${_todaySchedule?['dateStr'] ?? DateFormat('yyyy년 M월 d일').format(DateTime.now())} · 등원 탑승',
+                                      style: const TextStyle(fontSize: 12, color: Color(0xFF64748B), fontWeight: FontWeight.w600),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      isGohome
+                                          ? '${mapStopDestination ?? "마곡나루역 1번 출구 앞"} (하원 정류장)'
+                                          : (mapStopDestination ?? "마곡나루역 1번 출구 앞"),
+                                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: Color(0xFF1E293B)),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ],
-                    ),
-                    child: KakaoMapView(
-                      isGohome: _activeTab == 'gohome',
-                      stops: _routeData?.stops ?? [],
-                      routePoints: _routeData?.routePoints ?? [],
-                      actualRoadPath: _roadPath,
-                      progressIndex: _roadProgress,
-                      busLat: _busLat,
-                      busLng: _busLng,
-                      academyLat: _routeData?.academyLat,
-                      academyLng: _routeData?.academyLng,
-                      academyName: _routeData?.academyName ?? _childInfo?.academyName,
-                      myChildName: _childInfo?.name,
-                      myChildAddress: _todaySchedule?['address'] ?? _childInfo?.boardingLocation ?? _childInfo?.address,
-                      myChildLat: _childInfo?.latitude,
-                      myChildLng: _childInfo?.longitude,
-                      isInteractive: !_isModalOpen,
-                      isOperating: _isOperating == true,
-                      myChildBoardStatus: _childInfo?.boardStatus,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 14),
-
-                // 6. 탑승지 및 담당 교사 인포 카드
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: const Color(0xFFE2E8F0)),
-                    boxShadow: [
-                      BoxShadow(
-                        color: const Color(0xFF0F172A).withValues(alpha: 0.04),
-                        blurRadius: 8,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 44,
-                        height: 44,
-                        decoration: BoxDecoration(
-                          color: _activeTab == 'gohome' ? const Color(0xFFECFDF5) : const Color(0xFFEFF6FF),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Icon(
-                          _activeTab == 'gohome' ? Icons.flag_rounded : Icons.location_on,
-                          color: _activeTab == 'gohome' ? const Color(0xFF10B981) : const Color(0xFF2563EB),
-                          size: 24,
-                        ),
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              _activeTab == 'gohome'
-                                  ? '${_todaySchedule?['dateStr'] ?? DateFormat('yyyy년 M월 d일').format(DateTime.now())} · 하원 도착'
-                                  : '${_todaySchedule?['dateStr'] ?? DateFormat('yyyy년 M월 d일').format(DateTime.now())} · 등원 탑승',
-                              style: const TextStyle(fontSize: 12, color: Color(0xFF64748B), fontWeight: FontWeight.w600),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              _activeTab == 'gohome'
-                                  ? '${_childInfo?.boardingLocation ?? _childInfo?.address ?? "마곡나루역 1번 출구 앞"} (하원 정류장)'
-                                  : (_todaySchedule?['address'] ?? '${_childInfo?.boardingLocation ?? _childInfo?.address ?? "마곡나루역 1번 출구 앞"}'),
-                              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: Color(0xFF1E293B)),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
+                    );
+                  },
                 ),
                 const SizedBox(height: 14),
 

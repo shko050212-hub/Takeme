@@ -807,11 +807,15 @@ export class ParentService {
     
     const normalSchedule = student.schedules?.find(s => s.dayOfWeek === todayDayStr);
 
+    const morningStop = student.boardingLocation || normalSchedule?.address || student.address || '탑승지 미지정';
+    const afternoonStop = student.dropoffLocation || student.boardingLocation || normalSchedule?.address || student.address || '하차지 미지정';
+
     let result = {
       isChanged: false,
       dateStr: today.toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric' }),
-      address: normalSchedule?.address || student.boardingLocation || student.address || '탑승지 미지정',
-      boardingLocation: student.boardingLocation || normalSchedule?.address || student.address || '탑승지 미지정',
+      address: morningStop,
+      boardingLocation: morningStop,
+      dropoffLocation: afternoonStop,
       vehicleName: student.assignedVehicle?.busNumber || '차량 미배정',
       teacherName: student.assignedVehicle?.teacherName || '',
       teacherPhone: student.assignedVehicle?.teacherPhone || '',
@@ -823,6 +827,8 @@ export class ParentService {
     if (hasNewerPending && pendingReq && pendingReq.newAddress) {
       result.isChanged = true;
       result.address = pendingReq.newAddress;
+      result.boardingLocation = pendingReq.newAddress;
+      result.dropoffLocation = pendingReq.newAddress;
       if (pendingReq.busNumber) {
         result.vehicleName = pendingReq.busNumber;
         result.teacherName = pendingReq.teacherName || '';
@@ -831,6 +837,8 @@ export class ParentService {
     } else if (override && override.newAddress) {
       result.isChanged = true;
       result.address = override.newAddress;
+      result.boardingLocation = override.newAddress;
+      result.dropoffLocation = override.newAddress;
       
       if (override.newVehicleId) {
         const newVehicle = await this.vehicleRepository.findOne({ where: { id: override.newVehicleId } });
@@ -843,6 +851,8 @@ export class ParentService {
     } else if (pendingReq && pendingReq.newAddress) {
       result.isChanged = true;
       result.address = pendingReq.newAddress;
+      result.boardingLocation = pendingReq.newAddress;
+      result.dropoffLocation = pendingReq.newAddress;
       if (pendingReq.busNumber) {
         result.vehicleName = pendingReq.busNumber;
         result.teacherName = pendingReq.teacherName || '';
