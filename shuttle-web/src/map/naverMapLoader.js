@@ -1,7 +1,7 @@
 // 네이버 지도(JavaScript API v3) 불러오기.
 //
-// 인증키(Client ID): 환경변수 VITE_NAVER_MAP_CLIENT_ID 또는 기본 키(w5mmkij4lq) 사용
-const CLIENT_ID = (import.meta.env.VITE_NAVER_MAP_CLIENT_ID || 'w5mmkij4lq').trim();
+// 인증키(Client ID): 환경변수 VITE_NAVER_MAP_CLIENT_ID 또는 기본 키(rkujgmpp4p) 사용
+const CLIENT_ID = (import.meta.env.VITE_NAVER_MAP_CLIENT_ID || 'rkujgmpp4p').trim();
 const AUTH_FAIL_KEY = 'naverMapAuthFailed';
 
 export function isNaverMapEnabled() {
@@ -98,7 +98,7 @@ export function loadNaverMap(timeoutMs = 6000) {
 
     const s = document.createElement('script');
     s.type = 'text/javascript';
-    s.src = `https://oapi.map.naver.com/openapi/v3/maps.js?ncpClientId=${encodeURIComponent(CLIENT_ID)}&submodules=geocoder,gl`;
+    s.src = `https://oapi.map.naver.com/openapi/v3/maps.js?ncpKeyId=${encodeURIComponent(CLIENT_ID)}&submodules=geocoder,gl`;
     s.async = true;
     s.onload = () => {
       clearTimeout(timer);
