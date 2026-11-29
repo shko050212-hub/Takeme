@@ -106,6 +106,7 @@ class SocketService {
     int? remainingSeconds,
     int? remainingMeters,
     String? nextStopName,
+    int? nextStopStudentId,
     int? nextStopEtaSeconds,
     int? speedKmh,
   }) {
@@ -116,6 +117,7 @@ class SocketService {
       'remainingSeconds': ?remainingSeconds,
       'remainingMeters': ?remainingMeters,
       'nextStopName': ?nextStopName,
+      'nextStopStudentId': ?nextStopStudentId,
       'nextStopEtaSeconds': ?nextStopEtaSeconds,
       'speedKmh': ?speedKmh,
       'clientTimestamp': DateTime.now().toIso8601String(),

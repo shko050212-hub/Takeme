@@ -708,6 +708,7 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       remainingSeconds?: number;
       remainingMeters?: number;
       nextStopName?: string;
+      nextStopStudentId?: number;
       nextStopEtaSeconds?: number;
       speedKmh?: number;
     },
@@ -750,11 +751,18 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       timestamp: new Date().toISOString(),
     };
 
-    // 최신 버스 위치 캐시 업데이트
-    this.latestVehicleLocations.set(vehicleId, payload);
+    // 차량 방에는 학부모도 있으므로 다음 정류장의 원아 '이름'은 빼고 원아 번호만 보낸다 (학부모 앱은 내 아이 번호와 비교)
+    const publicPayload = {
+      ...payload,
+      nextStopName: null,
+      nextStopStudentId: Number(data?.nextStopStudentId) || null,
+    };
+
+    // 최신 버스 위치 캐시 업데이트 (방에 새로 들어오는 사람에게 보내는 값이라 이름 없는 쪽을 저장)
+    this.latestVehicleLocations.set(vehicleId, publicPayload);
 
     // 차량 방(그 차를 타는 원아의 학부모·기사·교사)과 기관 교직원 방에만 보낸다. 다른 차량 학부모에게는 가지 않는다.
-    this.server.to(room).emit('locationUpdated', payload);
+    this.server.to(room).emit('locationUpdated', publicPayload);
     if (academyId) {
       this.server.to(academyStaffRoom(academyId)).emit('locationUpdated', payload);
       this.server.to(academyStaffRoom(academyId)).emit('vehicleOperatingStatus', {
