@@ -16,6 +16,7 @@ import BoardSidebar from './board/BoardSidebar';
 import { API_BASE_URL } from './config';
 import TeacherDashboard from './TeacherDashboard';
 import ClassManager from './classes/ClassManager';
+import StudentAttendanceViewer from './documents/StudentAttendanceViewer';
 import AuthViewer from './auth/AuthViewer';
 import ApprovalRequestManager from './ApprovalRequestManager';
 import HelpManualCard from './settings/HelpManualCard';
@@ -398,19 +399,33 @@ export const getBusRiderDetails = (bus, studentList = [], operationMode = 'ALL',
 function MapBoundsFit({ buses, academy }) {
   const map = useMap();
   useEffect(() => {
-    const allPoints = [];
-    if (academy && !isNaN(academy.lat) && !isNaN(academy.lng)) {
-      allPoints.push([academy.lat, academy.lng]);
-    }
-    buses.forEach(bus => {
-      if (bus.points) {
-        bus.points.forEach(pt => allPoints.push(pt));
+    try {
+      const allPoints = [];
+      const acLat = Number(academy?.lat);
+      const acLng = Number(academy?.lng);
+      if (Number.isFinite(acLat) && Number.isFinite(acLng) && (acLat !== 0 || acLng !== 0)) {
+        allPoints.push([acLat, acLng]);
       }
-    });
-    
-    if (allPoints.length > 0) {
-      const bounds = L.latLngBounds(allPoints);
-      map.fitBounds(bounds, { padding: [50, 50], maxZoom: 16 });
+      (buses || []).forEach(bus => {
+        if (Array.isArray(bus?.points)) {
+          bus.points.forEach(pt => {
+            const pLat = Number(Array.isArray(pt) ? pt[0] : pt?.lat);
+            const pLng = Number(Array.isArray(pt) ? pt[1] : pt?.lng);
+            if (Number.isFinite(pLat) && Number.isFinite(pLng) && (pLat !== 0 || pLng !== 0)) {
+              allPoints.push([pLat, pLng]);
+            }
+          });
+        }
+      });
+      
+      if (allPoints.length > 0) {
+        const bounds = L.latLngBounds(allPoints);
+        if (bounds && typeof bounds.isValid === 'function' && bounds.isValid()) {
+          map.fitBounds(bounds, { padding: [50, 50], maxZoom: 16 });
+        }
+      }
+    } catch (e) {
+      console.warn('[map] MapBoundsFit error:', e);
     }
   }, [buses, academy, map]);
   return null;
@@ -419,10 +434,16 @@ function MapBoundsFit({ buses, academy }) {
 function MapCenterOnStudent({ selectedStudentLocation }) {
   const map = useMap();
   useEffect(() => {
-    if (selectedStudentLocation && selectedStudentLocation.lat && selectedStudentLocation.lng) {
-      map.flyTo([selectedStudentLocation.lat, selectedStudentLocation.lng], 17, {
-        duration: 1.2,
-      });
+    try {
+      const sLat = Number(selectedStudentLocation?.lat);
+      const sLng = Number(selectedStudentLocation?.lng);
+      if (Number.isFinite(sLat) && Number.isFinite(sLng) && (sLat !== 0 || sLng !== 0)) {
+        map.flyTo([sLat, sLng], 17, {
+          duration: 1.2,
+        });
+      }
+    } catch (e) {
+      console.warn('[map] MapCenterOnStudent error:', e);
     }
   }, [selectedStudentLocation, map]);
   return null;
@@ -434,10 +455,14 @@ function MapFocusHandler({ focusTarget }) {
   useEffect(() => {
     if (!focusTarget) return;
     try {
-      if (focusTarget.bounds && focusTarget.bounds.isValid && focusTarget.bounds.isValid()) {
+      if (focusTarget.bounds && typeof focusTarget.bounds.isValid === 'function' && focusTarget.bounds.isValid()) {
         map.fitBounds(focusTarget.bounds, { padding: [60, 60], maxZoom: 16 });
-      } else if (focusTarget.center && Array.isArray(focusTarget.center)) {
-        map.flyTo(focusTarget.center, focusTarget.zoom || 16, { duration: 1.2 });
+      } else if (focusTarget.center) {
+        const cLat = Number(Array.isArray(focusTarget.center) ? focusTarget.center[0] : focusTarget.center?.lat);
+        const cLng = Number(Array.isArray(focusTarget.center) ? focusTarget.center[1] : focusTarget.center?.lng);
+        if (Number.isFinite(cLat) && Number.isFinite(cLng)) {
+          map.flyTo([cLat, cLng], focusTarget.zoom || 16, { duration: 1.2 });
+        }
       }
     } catch (e) {
       console.error('Map focus error:', e);
@@ -628,6 +653,7 @@ export default function Dashboard({ initialEducationLevel } = {}) {
   const [isDocumentsClosing, setIsDocumentsClosing] = useState(false);
   const [isBoardClosing, setIsBoardClosing] = useState(false);
   const [isClassesClosing, setIsClassesClosing] = useState(false);
+  const [isAttendanceClosing, setIsAttendanceClosing] = useState(false);
   const [hasUnsavedClassChanges, setHasUnsavedClassChanges] = useState(false);
   const [isAuthClosing, setIsAuthClosing] = useState(false);
   const [isApprovalsClosing, setIsApprovalsClosing] = useState(false);
@@ -950,6 +976,12 @@ export default function Dashboard({ initialEducationLevel } = {}) {
         setIsClassesClosing(false);
         setActiveTab(targetTab);
       }, 300);
+    } else if (activeTab === 'attendance' && targetTab !== 'attendance') {
+      setIsAttendanceClosing(true);
+      setTimeout(() => {
+        setIsAttendanceClosing(false);
+        setActiveTab(targetTab);
+      }, 300);
     } else if (activeTab === 'auth' && targetTab !== 'auth') {
       setIsAuthClosing(true);
       setTimeout(() => {
@@ -1198,7 +1230,7 @@ export default function Dashboard({ initialEducationLevel } = {}) {
       setHighlightedStudentId(st.id);
       setHighlightedStudentLocation({ lat: sLat, lng: sLng, student: st, timestamp: Date.now() });
       // 만약 지도를 덮는 전면 뷰어/모달 탭이 열려있다면 원아 정보 탭으로 안전하게 복귀
-      if (['log', 'messages', 'documents', 'board', 'classes', 'auth', 'approvals'].includes(activeTab)) {
+      if (['log', 'messages', 'documents', 'board', 'classes', 'auth', 'approvals', 'attendance'].includes(activeTab)) {
         handleTabChange('students');
       }
     } else {
@@ -5061,7 +5093,7 @@ const parseKindergartenExcelSheet = (sheet) => {
         </button>
         <button 
           onClick={() => handleTabChange('students')} 
-          className={`w-[96px] py-3 px-1 rounded-2xl transition-all shrink-0 cursor-pointer flex flex-col items-center justify-center gap-2 ${activeTab === 'students' || activeTab === 'classes' ? `bg-white ${terms.themeText} shadow-md scale-105 font-black` : 'text-white/90 hover:bg-white/15 hover:text-white font-semibold'}`} 
+          className={`w-[96px] py-3 px-1 rounded-2xl transition-all shrink-0 cursor-pointer flex flex-col items-center justify-center gap-2 ${activeTab === 'students' || activeTab === 'classes' || activeTab === 'attendance' ? `bg-white ${terms.themeText} shadow-md scale-105 font-black` : 'text-white/90 hover:bg-white/15 hover:text-white font-semibold'}`} 
           title={`${terms.students} 및 ${terms.class} 관리`}
         >
           {/* 학생 아이콘 */}
@@ -6302,12 +6334,12 @@ const parseKindergartenExcelSheet = (sheet) => {
                 </div>
               </div>
 
-              {/* 원아 명단 <-> 반 관리 전환 탭 */}
+              {/* 원아 명단 <-> 반 관리 <-> 출결부 전환 탭 */}
               <div className="flex p-1 bg-slate-100 rounded-xl mb-3 border border-slate-200/80 shrink-0 select-none shadow-2xs">
                 <button
                   type="button"
                   onClick={() => handleTabChange('students')}
-                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                  className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-black transition-all cursor-pointer ${
                     activeTab === 'students'
                       ? 'bg-white text-blue-600 shadow-xs border border-slate-200'
                       : 'text-slate-500 hover:text-slate-800'
@@ -6318,13 +6350,24 @@ const parseKindergartenExcelSheet = (sheet) => {
                 <button
                   type="button"
                   onClick={() => handleTabChange('classes')}
-                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                  className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-black transition-all cursor-pointer ${
                     activeTab === 'classes'
                       ? 'bg-white text-blue-600 shadow-xs border border-slate-200'
                       : 'text-slate-500 hover:text-slate-800'
                   }`}
                 >
                   🏫 {terms.class} 관리
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleTabChange('attendance')}
+                  className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                    activeTab === 'attendance'
+                      ? 'bg-white text-blue-600 shadow-xs border border-slate-200'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  📋 {terms.student} 출결부
                 </button>
               </div>
 
@@ -6577,31 +6620,42 @@ const parseKindergartenExcelSheet = (sheet) => {
               </p>
             </div>
 
-            {/* 원아 명단 <-> 반 관리 전환 탭 */}
-              <div className="flex p-1 bg-slate-100 rounded-xl mb-3 border border-slate-200/80 shrink-0 select-none shadow-2xs">
-                <button
-                  type="button"
-                  onClick={() => handleTabChange('students')}
-                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                    activeTab === 'students'
-                      ? 'bg-white text-blue-600 shadow-xs border border-slate-200'
-                      : 'text-slate-500 hover:text-slate-800'
-                  }`}
-                >
-                  👶 {terms.student} 명단
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleTabChange('classes')}
-                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                    activeTab === 'classes'
-                      ? 'bg-white text-blue-600 shadow-xs border border-slate-200'
-                      : 'text-slate-500 hover:text-slate-800'
-                  }`}
-                >
-                  🏫 {terms.class} 관리
-                </button>
-              </div>
+            {/* 원아 명단 <-> 반 관리 <-> 출결부 전환 탭 */}
+            <div className="flex p-1 bg-slate-100 rounded-xl mb-3 border border-slate-200/80 shrink-0 select-none shadow-2xs">
+              <button
+                type="button"
+                onClick={() => handleTabChange('students')}
+                className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                  activeTab === 'students'
+                    ? 'bg-white text-blue-600 shadow-xs border border-slate-200'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                👶 {terms.student} 명단
+              </button>
+              <button
+                type="button"
+                onClick={() => handleTabChange('classes')}
+                className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                  activeTab === 'classes'
+                    ? 'bg-white text-blue-600 shadow-xs border border-slate-200'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                🏫 {terms.class} 관리
+              </button>
+              <button
+                type="button"
+                onClick={() => handleTabChange('attendance')}
+                className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                  activeTab === 'attendance'
+                    ? 'bg-white text-blue-600 shadow-xs border border-slate-200'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                📋 {terms.student} 출결부
+              </button>
+            </div>
 
               <div className="bg-blue-50 border border-blue-200 rounded-2xl p-4 mb-4 text-xs space-y-2">
               <div className="flex justify-between font-bold">
@@ -6628,6 +6682,94 @@ const parseKindergartenExcelSheet = (sheet) => {
                   const count = students.filter(st => (st.raw?.['반명'] || st.raw?.['반'] || '').trim() === cls.trim()).length;
                   const teacher = teachers.find(t => t.assignedClass && t.assignedClass.trim() === cls.trim());
 
+                  return (
+                    <div key={cls} className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1 hover:border-slate-300 transition-colors">
+                      <div className="flex items-center justify-between font-bold text-xs text-slate-900">
+                        <span>{cls}</span>
+                        <span className="bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full text-xs font-black">{count}명</span>
+                      </div>
+                      <div className="text-xs text-slate-500 flex justify-between">
+                        <span>담당 교사:</span>
+                        <span className="font-semibold text-slate-700">{teacher ? formatTeacherName(teacher.name) : '미배정'}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'attendance' && (
+          <div className="p-6 h-full flex flex-col break-keep">
+            <div className="mb-4 shrink-0">
+              <div className="flex items-center gap-2">
+                <h2 className="text-xl font-extrabold text-slate-900 tracking-tight">{terms.student} 실시간 출결부</h2>
+                <span className={`text-xs px-2.5 py-1 rounded-lg font-black shadow-xs flex items-center gap-1 border ${terms.themeBadge}`}>
+                  <span>{terms.icon}</span>
+                  <span>{activeEducationLevel}</span>
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 font-medium mt-1">
+                담임교사의 교실 출석 체크와 통학차량 탑승·하차 상태를 통합 실시간 모니터링합니다.
+              </p>
+            </div>
+
+            {/* 원아 명단 <-> 반 관리 <-> 출결부 전환 탭 */}
+            <div className="flex p-1 bg-slate-100 rounded-xl mb-3 border border-slate-200/80 shrink-0 select-none shadow-2xs">
+              <button
+                type="button"
+                onClick={() => handleTabChange('students')}
+                className="flex-1 py-1.5 px-2 rounded-lg text-xs font-black transition-all cursor-pointer text-slate-500 hover:text-slate-800"
+              >
+                👶 {terms.student} 명단
+              </button>
+              <button
+                type="button"
+                onClick={() => handleTabChange('classes')}
+                className="flex-1 py-1.5 px-2 rounded-lg text-xs font-black transition-all cursor-pointer text-slate-500 hover:text-slate-800"
+              >
+                🏫 {terms.class} 관리
+              </button>
+              <button
+                type="button"
+                onClick={() => handleTabChange('attendance')}
+                className="flex-1 py-1.5 px-2 rounded-lg text-xs font-black transition-all cursor-pointer bg-white text-blue-600 shadow-xs border border-slate-200"
+              >
+                📋 {terms.student} 출결부
+              </button>
+            </div>
+
+            <div className="bg-gradient-to-br from-blue-50 to-indigo-50/60 border border-blue-200 rounded-2xl p-4 mb-4 text-xs space-y-2.5 shadow-2xs">
+              <div className="flex justify-between items-center font-bold">
+                <span className="text-blue-900">출결부 동기화 상태:</span>
+                <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-emerald-700 bg-emerald-100/80 px-2 py-0.5 rounded-full border border-emerald-200">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                  실시간 수신 중
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-600">등록된 {terms.student}:</span>
+                <span className="font-bold text-slate-800">{students.length}명</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-600">개설된 {terms.class}:</span>
+                <span className="font-bold text-slate-800">{availableClasses.length}개 반</span>
+              </div>
+              <p className="text-[11px] text-slate-500 mt-1 border-t border-blue-100 pt-2 leading-relaxed">
+                담임교사가 교사용 앱에서 출석부를 제출하면 원장실 화면에 실시간 자동 반영됩니다.
+              </p>
+            </div>
+
+            <div className="flex-1 flex flex-col overflow-hidden">
+              <div className="flex items-center justify-between mb-2">
+                <h3 className="text-sm font-extrabold text-slate-800">개설된 반별 출결 바로가기</h3>
+                <span className="text-xs font-bold text-slate-400">총 {availableClasses.length}개 반</span>
+              </div>
+              <div className="flex-1 overflow-y-auto space-y-2 pr-1">
+                {availableClasses.map(cls => {
+                  const count = students.filter(st => (st.raw?.['반명'] || st.raw?.['반'] || '').trim() === cls.trim()).length;
+                  const teacher = teachers.find(t => t.assignedClass && t.assignedClass.trim() === cls.trim());
                   return (
                     <div key={cls} className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1 hover:border-slate-300 transition-colors">
                       <div className="flex items-center justify-between font-bold text-xs text-slate-900">
@@ -7629,8 +7771,22 @@ const parseKindergartenExcelSheet = (sheet) => {
             setCustomClasses={setCustomClasses}
             onRefreshData={refreshAllData}
             isClosing={isClassesClosing}
-            onClose={() => handleTabChange('status')}
+            onClose={() => handleTabChange('students')}
             onDirtyChange={setHasUnsavedClassChanges}
+          />
+        )}
+
+        {activeTab === 'attendance' && (
+          <StudentAttendanceViewer
+            academyId={selectedAcademyId}
+            currentUser={currentUser}
+            students={students}
+            activeEducationLevel={activeEducationLevel}
+            socket={socketRef.current}
+            isOverlay={true}
+            isClosing={isAttendanceClosing}
+            onClose={() => handleTabChange('students')}
+            onNavigateTab={handleTabChange}
           />
         )}
 
@@ -7911,10 +8067,10 @@ const parseKindergartenExcelSheet = (sheet) => {
         </svg>
 
         <MapContainer 
-          center={academy && !isNaN(academy.lat) && !isNaN(academy.lng) ? [academy.lat, academy.lng] : [37.5650, 126.9750]} 
+          center={academy && Number.isFinite(Number(academy.lat)) && Number.isFinite(Number(academy.lng)) && (Number(academy.lat) !== 0 || Number(academy.lng) !== 0) ? [Number(academy.lat), Number(academy.lng)] : [37.5650, 126.9750]} 
           zoom={14} 
           className="w-full h-full"
-          key={academy && !isNaN(academy.lat) && !isNaN(academy.lng) ? `${academy.lat}-${academy.lng}` : 'default-map'} // Re-center map when academy updates
+          key={academy && Number.isFinite(Number(academy.lat)) && Number.isFinite(Number(academy.lng)) ? `${academy.lat}-${academy.lng}` : 'default-map'} // Re-center map when academy updates
         >
           <TileLayer
             attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
@@ -7927,8 +8083,8 @@ const parseKindergartenExcelSheet = (sheet) => {
           <MapFocusHandler focusTarget={mapFocusTarget} />
 
           {/* Draw Academy Marker */}
-          {academy && !isNaN(academy.lat) && !isNaN(academy.lng) && (
-            <Marker position={[academy.lat, academy.lng]} icon={academyIcon}>
+          {academy && Number.isFinite(Number(academy.lat)) && Number.isFinite(Number(academy.lng)) && (Number(academy.lat) !== 0 || Number(academy.lng) !== 0) && (
+            <Marker position={[Number(academy.lat), Number(academy.lng)]} icon={academyIcon}>
               <Popup>
                 <div className="font-bold text-lg text-center text-blue-700">{academy.name}</div>
                 <div className="text-xs text-slate-500 mt-1">{academy.address}</div>
@@ -7937,7 +8093,7 @@ const parseKindergartenExcelSheet = (sheet) => {
           )}
 
           {/* Draw Academy Operating Radius Circle (실선 원, 지도 클릭 시 팝업 미노출 / 범례에서만 설정) */}
-          {academy && !isNaN(academy.lat) && !isNaN(academy.lng) && (
+          {academy && Number.isFinite(Number(academy.lat)) && Number.isFinite(Number(academy.lng)) && (Number(academy.lat) !== 0 || Number(academy.lng) !== 0) && (
             <Circle
               key={`academy-circle-${academyRadiusKm}`}
               center={[Number(academy.lat), Number(academy.lng)]}
@@ -8001,6 +8157,9 @@ const parseKindergartenExcelSheet = (sheet) => {
             });
 
             return visiblePickupPoints.map(p => {
+            const pLat = Number(p.latitude);
+            const pLng = Number(p.longitude);
+            if (!Number.isFinite(pLat) || !Number.isFinite(pLng) || (pLat === 0 && pLng === 0)) return null;
             const ptIcon = L.divIcon({
               className: 'pickup-marker',
               html: `<div style="display:flex;align-items:center;justify-content:center;width:24px;height:24px;background:#f97316;color:white;border-radius:50%;font-weight:bold;font-size:12px;box-shadow:0 2px 4px rgba(0,0,0,0.3);">BUS</div>`,
@@ -8008,7 +8167,7 @@ const parseKindergartenExcelSheet = (sheet) => {
               iconAnchor: [12, 24]
             });
             return (
-              <Marker key={`pickup-${p.id}`} position={[p.latitude, p.longitude]} icon={ptIcon}>
+              <Marker key={`pickup-${p.id}`} position={[pLat, pLng]} icon={ptIcon}>
                 <Popup>
                   <div className="text-left p-1 w-48 max-h-56 overflow-y-auto">
                     <div className="font-bold text-sm text-slate-800 border-b pb-1 mb-1">{p.name}</div>
@@ -8219,7 +8378,11 @@ const parseKindergartenExcelSheet = (sheet) => {
               }
             }
             
-            if (!showStudent || !displayLat || !displayLng) return null;
+            const numDisplayLat = Number(displayLat);
+            const numDisplayLng = Number(displayLng);
+            if (!showStudent || !Number.isFinite(numDisplayLat) || !Number.isFinite(numDisplayLng) || (numDisplayLat === 0 && numDisplayLng === 0)) return null;
+            displayLat = numDisplayLat;
+            displayLng = numDisplayLng;
 
             // 증차 필요/원아 탑승 상태 헬퍼 (지도 마커 및 사이드바/원아관리 100% 동기화)
             const extraBusInfo = getStudentExtraBusInfo(st, buses, students, operationMode, selectedDay, academy, academyRadiusKm);
@@ -8557,6 +8720,9 @@ const parseKindergartenExcelSheet = (sheet) => {
             const bus = buses.find(b => b.id.toString() === vid.toString());
             if (!bus || (selectedBusId && bus.id !== selectedBusId)) return null;
             if (operatingBuses[bus.id] === false) return null; // Immediately remove if stopped!
+            const bLat = Number(loc?.lat);
+            const bLng = Number(loc?.lng);
+            if (!Number.isFinite(bLat) || !Number.isFinite(bLng) || (bLat === 0 && bLng === 0)) return null;
             const busIcon = L.divIcon({
               className: 'custom-bus-marker',
               html: `<div style="position: relative; display: flex; align-items: center; justify-content: center;">
@@ -8567,7 +8733,7 @@ const parseKindergartenExcelSheet = (sheet) => {
               iconAnchor: [17, 17]
             });
             return (
-              <Marker key={`realtime-bus-${vid}`} position={[loc.lat, loc.lng]} icon={busIcon}>
+              <Marker key={`realtime-bus-${vid}`} position={[bLat, bLng]} icon={busIcon}>
                 <Popup className="font-bold">
                   <div className="text-center p-1">
                     <div className="font-extrabold text-blue-800 text-sm">{bus.name}</div>
@@ -8583,8 +8749,11 @@ const parseKindergartenExcelSheet = (sheet) => {
           {buses.map(bus => {
             if (!operatingBuses[bus.id] || busLocations[bus.id]) return null;
             if (selectedBusId && bus.id !== selectedBusId) return null;
-            const initialPt = (bus.points && bus.points[0]) || (academy && !isNaN(academy.lat) ? [academy.lat, academy.lng] : null);
+            const initialPt = (bus.points && bus.points[0]) || (academy && Number.isFinite(Number(academy.lat)) && Number.isFinite(Number(academy.lng)) ? [Number(academy.lat), Number(academy.lng)] : null);
             if (!initialPt) return null;
+            const initLat = Number(Array.isArray(initialPt) ? initialPt[0] : initialPt?.lat);
+            const initLng = Number(Array.isArray(initialPt) ? initialPt[1] : initialPt?.lng);
+            if (!Number.isFinite(initLat) || !Number.isFinite(initLng) || (initLat === 0 && initLng === 0)) return null;
             const startingIcon = L.divIcon({
               className: 'custom-bus-marker-starting',
               html: `<div style="position: relative; display: flex; align-items: center; justify-content: center;">
@@ -8595,7 +8764,7 @@ const parseKindergartenExcelSheet = (sheet) => {
               iconAnchor: [16, 16]
             });
             return (
-              <Marker key={`starting-bus-${bus.id}`} position={initialPt} icon={startingIcon}>
+              <Marker key={`starting-bus-${bus.id}`} position={[initLat, initLng]} icon={startingIcon}>
                 <Popup className="font-bold">
                   <div className="text-center p-1">
                     <div className="font-extrabold text-blue-800 text-sm">{bus.name}</div>
