@@ -529,9 +529,13 @@ export class ParentService {
       .filter(s => s.latitude && s.longitude && s.boardStatus !== 'ABSENT' && !excludedStudentIds.has(s.id))
       .map(s => {
         const isMyChild = s.id === student!.id;
-        const displayName = isMyChild 
-          ? `${s.adminDisplayName || s.name} (우리 아이 ${isGohome ? '하차지' : '탑승지'})` 
-          : (s.adminDisplayName || s.name);
+        // 다른 원아의 이름은 학부모에게 보내지 않는다. 내 아이만 이름을, 다른 정류장은 주소(없으면 '다른 탑승지')만 보여 준다.
+        const otherStopText = (isGohome
+          ? (s.dropoffLocation || s.boardingLocation || s.address)
+          : (s.boardingLocation || s.address)) || '다른 탑승지';
+        const displayName = isMyChild
+          ? `${s.adminDisplayName || s.name} (우리 아이 ${isGohome ? '하차지' : '탑승지'})`
+          : otherStopText;
         
         // 정류장 예정 시각: 원장 웹에 입력된 값만 보낸다(없으면 null). 지어낸 기본 시각은 지연 안내를 틀리게 만든다.
         const rawT: any = s.raw || {};
@@ -546,7 +550,7 @@ export class ParentService {
         return {
           id: s.id,
           name: displayName,
-          rawName: s.name,
+          rawName: isMyChild ? s.name : undefined,
           isMyChild,
           address: stopAddress,
           latitude: parseFloat(s.latitude as any),

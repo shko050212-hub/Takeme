@@ -212,7 +212,7 @@ class _KakaoMapViewState extends State<KakaoMapView> {
           lng: s.longitude,
           label: '${i + 1}',
           isMine: false,
-          popup: s.name,
+          popup: s.address ?? s.name, // 다른 원아 이름 대신 주소만
         ));
       }
     }
@@ -649,7 +649,7 @@ class _KakaoMapViewState extends State<KakaoMapView> {
                 iconAnchor: [13, 13]
               });
               L.marker([s.lat, s.lng], { icon: numIcon, zIndexOffset: 500 })
-                .bindPopup('<b>' + (s.name || ('경유지 ' + (idx + 1))) + '</b>' + (s.address ? '<br/>' + s.address : '')).addTo(dataLayer);
+                .bindPopup('<b>' + (s.address || s.name || ('경유지 ' + (idx + 1))) + '</b>').addTo(dataLayer);
               pts.push([s.lat, s.lng]);
             }
           });

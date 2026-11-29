@@ -1593,6 +1593,7 @@ class DriverNavigator extends ChangeNotifier {
         remainingSeconds: remSec,
         remainingMeters: remainingM.round(),
         nextStopName: nextStop?.name,
+        nextStopStudentId: nextStop?.studentId,
         nextStopEtaSeconds: nextEtaSec,
         speedKmh: speedKmh,
       );
