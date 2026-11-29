@@ -200,6 +200,8 @@ function makeAdapter(map) {
   };
 }
 
+const STYLE_ID = (import.meta.env.VITE_NAVER_MAP_STYLE_ID || '156919ba-87de-4b88-bc22-2ff9f81327f3').trim();
+
 // ─────────────────────────── 지도 ───────────────────────────
 
 function NaverMapContainer({ center, zoom = 14, className, style, children, scrollWheelZoom, dragging, doubleClickZoom, zoomControl }) {
@@ -211,7 +213,8 @@ function NaverMapContainer({ center, zoom = 14, className, style, children, scro
     try {
       const m = nm();
       if (!m?.Map) return undefined;
-      const map = new m.Map(divRef.current, {
+
+      const baseOptions = {
         center: valid(center) ? toLatLng(center) : (m.LatLng ? new m.LatLng(37.565, 126.975) : null),
         zoom,
         scrollWheel: scrollWheelZoom !== false,
@@ -223,7 +226,24 @@ function NaverMapContainer({ center, zoom = 14, className, style, children, scro
         mapDataControl: false,
         scaleControl: false,
         logoControlOptions: m.Position ? { position: m.Position.BOTTOM_LEFT } : undefined,
-      });
+      };
+
+      let map;
+      if (STYLE_ID) {
+        try {
+          map = new m.Map(divRef.current, {
+            ...baseOptions,
+            gl: true,
+            customStyleId: STYLE_ID,
+          });
+        } catch (glErr) {
+          console.warn('[map] Naver GL custom style init failed, falling back to standard Naver map:', glErr);
+          map = new m.Map(divRef.current, baseOptions);
+        }
+      } else {
+        map = new m.Map(divRef.current, baseOptions);
+      }
+
       setCtx({ map, adapter: makeAdapter(map) });
       return () => {
         setCtx(null);

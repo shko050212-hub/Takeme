@@ -98,7 +98,7 @@ export function loadNaverMap(timeoutMs = 6000) {
 
     const s = document.createElement('script');
     s.type = 'text/javascript';
-    s.src = `https://oapi.map.naver.com/openapi/v3/maps.js?ncpClientId=${encodeURIComponent(CLIENT_ID)}&submodules=geocoder`;
+    s.src = `https://oapi.map.naver.com/openapi/v3/maps.js?ncpClientId=${encodeURIComponent(CLIENT_ID)}&submodules=geocoder,gl`;
     s.async = true;
     s.onload = () => {
       clearTimeout(timer);

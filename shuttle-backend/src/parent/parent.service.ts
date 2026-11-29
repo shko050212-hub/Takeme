@@ -810,7 +810,8 @@ export class ParentService {
     let result = {
       isChanged: false,
       dateStr: today.toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric' }),
-      address: normalSchedule?.address || student.address || '탑승지 미지정',
+      address: normalSchedule?.address || student.boardingLocation || student.address || '탑승지 미지정',
+      boardingLocation: student.boardingLocation || normalSchedule?.address || student.address || '탑승지 미지정',
       vehicleName: student.assignedVehicle?.busNumber || '차량 미배정',
       teacherName: student.assignedVehicle?.teacherName || '',
       teacherPhone: student.assignedVehicle?.teacherPhone || '',

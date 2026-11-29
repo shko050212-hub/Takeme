@@ -13,6 +13,7 @@ export default function StudentAttendanceViewer({
   onNavigateTab,
 }) {
   const [attendances, setAttendances] = useState([]);
+  const [realtimeBoardStatus, setRealtimeBoardStatus] = useState({});
   const [attendanceDate, setAttendanceDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [attendanceClassFilter, setAttendanceClassFilter] = useState('ALL');
   const [attendanceSearchKeyword, setAttendanceSearchKeyword] = useState('');
@@ -47,11 +48,27 @@ export default function StudentAttendanceViewer({
     const handleAttendanceSubmitted = () => {
       loadAttendance(attendanceDate);
     };
+    const handleBoardStatusChanged = (data) => {
+      if (data?.studentId && data?.boardStatus) {
+        setRealtimeBoardStatus(prev => ({
+          ...prev,
+          [Number(data.studentId)]: data.boardStatus
+        }));
+      }
+    };
     socket.on('attendanceSubmitted', handleAttendanceSubmitted);
+    socket.on('childBoardStatusChanged', handleBoardStatusChanged);
+    socket.on('studentStatusUpdated', handleBoardStatusChanged);
     return () => {
       socket.off('attendanceSubmitted', handleAttendanceSubmitted);
+      socket.off('childBoardStatusChanged', handleBoardStatusChanged);
+      socket.off('studentStatusUpdated', handleBoardStatusChanged);
     };
   }, [socket, attendanceDate]);
+
+  const getStudentBoardStatus = (st) => {
+    return realtimeBoardStatus[Number(st.id)] || st.boardStatus || 'WAITING';
+  };
 
   // 1. Map attendances by studentId
   const attMap = new Map();
@@ -84,11 +101,12 @@ export default function StudentAttendanceViewer({
   let totalAbsent = 0;
 
   students.forEach(st => {
-    const isBoarded = st.boardStatus === 'BOARDED' || st.boardStatus === 'DROPPED';
-    const isDropped = st.boardStatus === 'DROPPED';
+    const bStatus = getStudentBoardStatus(st);
+    const isBoarded = bStatus === 'BOARDED' || bStatus === 'DROPPED';
+    const isDropped = bStatus === 'DROPPED';
     const att = attMap.get(Number(st.id)) || attMap.get(st.id);
     const isAttended = att?.status === 'PRESENT' || st.raw?.attendanceStatus === 'PRESENT';
-    const isAbs = att?.status === 'ABSENT' || st.boardStatus === 'ABSENT';
+    const isAbs = att?.status === 'ABSENT' || bStatus === 'ABSENT';
 
     if (isBoarded) totalBoarded++;
     if (isDropped) totalDropped++;
@@ -96,19 +114,28 @@ export default function StudentAttendanceViewer({
     if (isAbs) totalAbsent++;
   });
 
-  // Helper to get location estimation
+  // Helper to get location estimation (코드 꼬임 방지: 결석 > 출석 > 지각 > 조퇴 > 차량하차 > 차량탑승 > 직접등원 > 탑승대기)
   const getEstimatedLocation = (st, att) => {
+    const bStatus = getStudentBoardStatus(st);
     const isAttended = att?.status === 'PRESENT' || st.raw?.attendanceStatus === 'PRESENT';
-    const isAbs = att?.status === 'ABSENT' || st.boardStatus === 'ABSENT';
-    const isBoarded = st.boardStatus === 'BOARDED';
-    const isDropped = st.boardStatus === 'DROPPED';
-    const isSelfPickup = Boolean(st.isNotRiding || st.boardStatus === 'SELF_PICKUP');
+    const isAbs = att?.status === 'ABSENT' || bStatus === 'ABSENT';
+    const isLate = att?.status === 'LATE';
+    const isEarlyLeave = att?.status === 'EARLY_LEAVE';
+    const isBoarded = bStatus === 'BOARDED';
+    const isDropped = bStatus === 'DROPPED';
+    const isSelfPickup = Boolean(st.isNotRiding || bStatus === 'SELF_PICKUP');
 
     if (isAbs) {
       return { label: '결석 (가정 요양)', color: 'bg-rose-50 text-rose-700 border-rose-200' };
     }
     if (isAttended) {
       return { label: '원내 출석 (교실 활동)', color: 'bg-emerald-50 text-emerald-800 border-emerald-300' };
+    }
+    if (isLate) {
+      return { label: '원내 지각 (교실 활동)', color: 'bg-purple-50 text-purple-800 border-purple-200' };
+    }
+    if (isEarlyLeave) {
+      return { label: '조퇴 (귀가 완료)', color: 'bg-amber-50 text-amber-800 border-amber-300' };
     }
     if (isDropped) {
       return { label: '원 도착 완료 (입실 중)', color: 'bg-cyan-50 text-cyan-800 border-cyan-300' };
@@ -265,8 +292,11 @@ export default function StudentAttendanceViewer({
             .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko'));
           if (classStudents.length === 0) return null;
 
-          const classBoarded = classStudents.filter(s => s.boardStatus === 'BOARDED' || s.boardStatus === 'DROPPED').length;
-          const classDropped = classStudents.filter(s => s.boardStatus === 'DROPPED').length;
+          const classBoarded = classStudents.filter(s => {
+            const b = getStudentBoardStatus(s);
+            return b === 'BOARDED' || b === 'DROPPED';
+          }).length;
+          const classDropped = classStudents.filter(s => getStudentBoardStatus(s) === 'DROPPED').length;
           const classAttended = classStudents.filter(s => {
             const att = attMap.get(Number(s.id)) || attMap.get(s.id);
             return att?.status === 'PRESENT' || s.raw?.attendanceStatus === 'PRESENT';
@@ -307,17 +337,16 @@ export default function StudentAttendanceViewer({
                       <th className="py-2.5 px-3 whitespace-nowrap text-center">하차 (차량)</th>
                       <th className="py-2.5 px-3 whitespace-nowrap text-center">출석 (담임)</th>
                       <th className="py-2.5 px-3.5 whitespace-nowrap">현재 예상 위치</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">정차지/노선</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 font-medium">
                     {classStudents.map((st) => {
                       const att = attMap.get(Number(st.id)) || attMap.get(st.id);
-                      const isBoarded = st.boardStatus === 'BOARDED' || st.boardStatus === 'DROPPED';
-                      const isDropped = st.boardStatus === 'DROPPED';
+                      const bStatus = getStudentBoardStatus(st);
+                      const isBoarded = bStatus === 'BOARDED' || bStatus === 'DROPPED';
+                      const isDropped = bStatus === 'DROPPED';
                       const isAttended = att?.status === 'PRESENT' || st.raw?.attendanceStatus === 'PRESENT';
-                      const isAbs = att?.status === 'ABSENT' || st.boardStatus === 'ABSENT';
-                      const isSelfPickup = Boolean(st.isNotRiding || st.boardStatus === 'SELF_PICKUP');
+                      const isSelfPickup = Boolean(st.isNotRiding || bStatus === 'SELF_PICKUP');
                       const est = getEstimatedLocation(st, att);
 
                       return (
@@ -338,7 +367,7 @@ export default function StudentAttendanceViewer({
                               <span className="inline-block px-2 py-0.5 text-[10px] font-bold rounded-md bg-slate-100 text-slate-600 border border-slate-200">
                                 직접등원
                               </span>
-                            ) : isAbs ? (
+                            ) : bStatus === 'ABSENT' ? (
                               <span className="inline-block px-2 py-0.5 text-[10px] font-black rounded-md bg-rose-100 text-rose-700 border border-rose-200">
                                 미탑승(결석)
                               </span>
@@ -359,7 +388,7 @@ export default function StudentAttendanceViewer({
                               <span className="inline-block px-2 py-0.5 text-[10px] font-bold rounded-md bg-slate-100 text-slate-600 border border-slate-200">
                                 -
                               </span>
-                            ) : isAbs ? (
+                            ) : bStatus === 'ABSENT' ? (
                               <span className="inline-block px-2 py-0.5 text-[10px] font-bold rounded-md bg-slate-100 text-slate-500 border border-slate-200">
                                 -
                               </span>
@@ -384,13 +413,17 @@ export default function StudentAttendanceViewer({
                               <span className="inline-block px-2 py-0.5 text-[10px] font-black rounded-md bg-teal-100 text-teal-800 border border-teal-300">
                                 ✓ 출석완료
                               </span>
-                            ) : isAbs ? (
+                            ) : att?.status === 'ABSENT' ? (
                               <span className="inline-block px-2 py-0.5 text-[10px] font-black rounded-md bg-rose-100 text-rose-700 border border-rose-200">
                                 결석
                               </span>
                             ) : att?.status === 'LATE' ? (
                               <span className="inline-block px-2 py-0.5 text-[10px] font-black rounded-md bg-purple-100 text-purple-800 border border-purple-200">
                                 지각
+                              </span>
+                            ) : att?.status === 'EARLY_LEAVE' ? (
+                              <span className="inline-block px-2 py-0.5 text-[10px] font-black rounded-md bg-amber-100 text-amber-800 border border-amber-200">
+                                조퇴
                               </span>
                             ) : (
                               <span className="inline-block px-2 py-0.5 text-[10px] font-bold rounded-md bg-slate-100 text-slate-500 border border-slate-200">
@@ -405,11 +438,6 @@ export default function StudentAttendanceViewer({
                               <span className="w-1.5 h-1.5 rounded-full bg-current"></span>
                               <span>{est.label}</span>
                             </span>
-                          </td>
-
-                          {/* 정차지 / 노선 */}
-                          <td className="py-2.5 px-3 text-slate-500 text-[11px] truncate max-w-[150px]">
-                            {st.boardingLocation || st.address || '미지정'}
                           </td>
                         </tr>
                       );
