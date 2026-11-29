@@ -1,4 +1,5 @@
 import { Injectable, BadRequestException, ConflictException, ForbiddenException, NotFoundException, Inject, forwardRef, Optional, OnModuleInit } from '@nestjs/common';
+import { studentStopAction, isMorningKst } from '../utils/student-stop-action.util';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, LessThanOrEqual, MoreThanOrEqual, In, Between } from 'typeorm';
 import { Student } from '../entities/student.entity';
@@ -891,6 +892,15 @@ export class TeacherService implements OnModuleInit {
           `${studentName} 원아가 ${vehicle ? vehicle.busNumber + '호차에서 ' : ''}안전하게 내렸습니다.${handoverTo ? ` (인수: ${handoverTo})` : ''}`,
           { type: 'shuttle' },
         ).catch(() => {});
+      }
+    }
+
+    if (this.locationGateway && vehicle?.id) {
+      const action = studentStopAction(status, isMorningKst());
+      if (action !== 'NONE') {
+        this.locationGateway
+          .notifyStopAction(vehicle.id, { studentId: student.id, status, action })
+          .catch(() => {});
       }
     }
 

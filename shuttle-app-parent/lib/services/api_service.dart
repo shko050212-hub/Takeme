@@ -669,6 +669,23 @@ class ApiService {
     }
   }
 
+  /// 자녀 연결 해제: 원아 기록은 그대로 두고 내 계정과의 연결만 끊는다
+  Future<Map<String, dynamic>> unlinkChild(int studentId) async {
+    try {
+      final res = await postWithAuth(
+        Uri.parse('${AppConfig.apiHost}/parent/child-info/unlink'),
+        jsonEncode({'studentId': studentId}),
+      );
+      final data = res.bodyBytes.isEmpty ? <String, dynamic>{} : _decodeBody(res);
+      final ok = res.statusCode == 200 || res.statusCode == 201;
+      final map = data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+      final msg = map['message'];
+      return {...map, 'success': ok, 'message': msg is List ? msg.join(', ') : msg};
+    } catch (e) {
+      return {'success': false, 'message': friendlyError(e)};
+    }
+  }
+
   Future<Map<String, dynamic>> changeParentPassword(String currentPassword, String newPassword) async {
     final email = currentUser?.email;
     if (email == null) return {'success': false, 'message': '로그인이 필요합니다.'};

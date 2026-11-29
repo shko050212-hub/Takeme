@@ -147,10 +147,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('연결된 원아 정보가 없습니다.')));
         return;
       }
-      // 선택된 아이가 있으면 그 아이, 없으면 첫 번째 아이
-      final selectedId = _childInfo?.id;
-      final info = list.firstWhere((e) => e['studentId'] == selectedId, orElse: () => list.first);
-      await Navigator.push(context, MaterialPageRoute(builder: (_) => ChildInfoScreen(info: info)));
+      // 자녀가 한 명이면 바로, 여러 명이면 누구 정보를 고칠지 먼저 고른다
+      Map<String, dynamic>? info;
+      if (list.length == 1) {
+        info = list.first;
+      } else {
+        info = await showModalBottomSheet<Map<String, dynamic>>(
+          context: context,
+          builder: (ctx) => SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+                  child: Text('정보를 수정할 자녀 선택 (${list.length}명)',
+                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                ),
+                for (final e in list)
+                  ListTile(
+                    leading: const Icon(Icons.child_care),
+                    title: Text('${e['name'] ?? '자녀'}'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.pop(ctx, e),
+                  ),
+              ],
+            ),
+          ),
+        );
+      }
+      final picked = info;
+      if (picked == null || !mounted) return;
+      await Navigator.push(context, MaterialPageRoute(builder: (_) => ChildInfoScreen(info: picked)));
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('원아 정보를 불러오지 못했습니다. ${friendlyError(e)}')));

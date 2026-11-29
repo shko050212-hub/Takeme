@@ -13,6 +13,7 @@ import '../services/socket_service.dart';
 import '../widgets/nav_map_view.dart';
 import 'direction_lock.dart';
 import 'geo.dart';
+import 'place_count.dart';
 import 'stop_order.dart';
 
 /// 경로 모드. 서버 /directions 가 카카오 길찾기에 실제로 보내는 기준:
@@ -42,6 +43,7 @@ class NavStop {
   final bool isOneTimeBoarding; // 하루 탑승
   final bool isOverride; // 탑승지/일정 변경
   final String? overrideType;
+  final int? studentId; // 원아 id: 지도교사 처리(탑승·하차·결석)와 정류장을 맞출 때 쓴다
   bool passed = false;
   /// 들르지 않고 지나침(계획 순서와 다름). passed 도 true 다
   bool skipped = false;
@@ -56,6 +58,7 @@ class NavStop {
     this.isOneTimeBoarding = false,
     this.isOverride = false,
     this.overrideType,
+    this.studentId,
   }) : stopMemo = (stopMemo != null && stopMemo.trim().isNotEmpty)
             ? stopMemo.trim()
             : '$name 정문 앞, 오른쪽에 정차';
@@ -231,6 +234,9 @@ class DriverNavigator extends ChangeNotifier {
 
   /// 남은 정류장 수 (다음 정류장 포함)
   int get remainingStopCount => activeStops.where((s) => !s.passed).length;
+
+  /// 남은 '곳' 수: 30m 안에 붙은 정류장은 한 곳으로 센다 (한 아파트에서 여러 명이 타도 한 곳)
+  int get remainingPlaceCount => countPlaces([for (final s in activeStops) if (!s.passed) s.point]);
 
   /// 가장 최근에 도착한 정류장 (건너뛴 정류장 제외)
   NavStop? get currentStop {
@@ -552,6 +558,7 @@ class DriverNavigator extends ChangeNotifier {
               isOneTimeBoarding: s.isOneTimeBoarding,
               isOverride: s.isOverride,
               overrideType: s.overrideType,
+              studentId: s.studentId,
             );
             stop.passed = passedNames.contains(s.name);
             stop.saidApproach = approachedNames.contains(s.name);
@@ -620,6 +627,7 @@ class DriverNavigator extends ChangeNotifier {
                   s.name,
                   GeoPoint(s.latitude, s.longitude),
                   stopMemo: s.stopMemo ?? s.address,
+                  studentId: s.studentId,
                 )));
         }
         if (vehicleId != null) SocketService().joinVehicleRoom(vehicleId!);
@@ -651,6 +659,15 @@ class DriverNavigator extends ChangeNotifier {
       }
     });
 
+    // 4) 지도교사가 원아를 탑승·하차·결석·취소 처리하면 정류장을 조용히(알림·음성 없이) 맞춘다
+    SocketService().onStudentStatusUpdated(_onStudentStopAction);
+
+    // 5) 연결이 끊겼다 돌아오면 그동안 놓친 변경을 반영하려고 경로를 다시 받아 온다
+    SocketService().onReconnected(() {
+      if (testMode) return;
+      refreshRouteFromServer();
+    });
+
     // 3) 학부모 결석 신청 / 원장 탑승지 변경 시 경로 자동 갱신
     SocketService().onRouteUpdated((data) {
       final now = DateTime.now();
@@ -661,6 +678,45 @@ class DriverNavigator extends ChangeNotifier {
         customSpeakText: driving ? '경로가 변경되었습니다. 바뀐 경로로 다시 안내합니다.' : null,
       );
     });
+  }
+
+  /// 서버가 알려 준 지도교사 처리 결과를 정류장에 반영한다. 알림·음성은 없다.
+  /// - COMPLETE: 등원은 탑승, 하원은 하차 → 그 원아의 정류장을 끝낸 것으로 본다
+  /// - REMOVE: 결석·미탑승 → 갈 필요 없으니 목록에서 뺀다 (서버 목록을 다시 받는다)
+  /// - RESTORE: 탑승 취소 등 → 끝낸 정류장을 되살리거나 빠진 정류장을 다시 넣는다
+  /// 원아는 이름이 아니라 id 로 찾는다 (이름이 같은 원아가 있어도 틀리지 않게).
+  void _onStudentStopAction(Map<String, dynamic> data) {
+    if (testMode) return;
+    final vId = int.tryParse('${data['vehicleId'] ?? ''}');
+    if (vehicleId != null && vId != null && vId != vehicleId) return;
+    final sid = int.tryParse('${data['studentId'] ?? ''}');
+    if (sid == null) return;
+    final idx = stops.indexWhere((s) => s.studentId == sid);
+    switch ('${data['action'] ?? ''}') {
+      case 'COMPLETE':
+        if (idx < 0 || stops[idx].passed) return;
+        final s = stops[idx];
+        final wasNext = identical(nextStop, s);
+        s.passed = true;
+        s.arrivedAt ??= DateTime.now();
+        map.markStopPassed(idx);
+        notifyListeners();
+        // 다음 정류장이 아닌 곳이 끝났다면 가는 길이 달라지므로 길만 조용히 다시 찾는다
+        if (driving && !wasNext) _reroute(reason: 'teacher-action', fit: false);
+        break;
+      case 'REMOVE':
+        refreshRouteFromServer();
+        break;
+      case 'RESTORE':
+        if (idx >= 0) {
+          stops[idx]
+            ..passed = false
+            ..skipped = false
+            ..arrivedAt = null;
+        }
+        refreshRouteFromServer();
+        break;
+    }
   }
 
   /// 특정 정류장을 통과(완료) 처리하거나 다음 정류장으로 전진 (수동 또는 차량선생님 신호 연동)

@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../utils/class_name.dart';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -384,6 +385,29 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
       if (mounted) {
         setState(() => _isLoading = false);
       }
+    }
+  }
+
+  /// 지금 선택된 자녀의 정보(성별·나이·주소·보호자·비상연락망·알레르기)를 고치는 화면을 연다.
+  /// 저장하고 돌아오면 홈 정보를 다시 불러온다.
+  Future<void> _editSelectedChildInfo() async {
+    try {
+      final list = await ApiService().getChildInfoList();
+      if (!mounted) return;
+      if (list.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('연결된 원아 정보가 없습니다.')));
+        return;
+      }
+      final selectedId = _childInfo?.id;
+      final info = list.firstWhere((e) => e['studentId'] == selectedId, orElse: () => list.first);
+      final saved = await Navigator.push<bool>(
+        context,
+        MaterialPageRoute(builder: (_) => ChildInfoScreen(info: info)),
+      );
+      if (saved == true && mounted) _loadAllData();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('원아 정보를 불러오지 못했습니다. ${friendlyError(e)}')));
     }
   }
 
@@ -1023,7 +1047,23 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
 
   // 다자녀 스위처 칩 바
   Widget _buildMultiChildSelector() {
-    if (_children.isEmpty) return const SizedBox.shrink();
+    if (_children.isEmpty) {
+      // 자녀 연결을 해제했거나 아직 연결 전이면, 빈 화면 대신 이유를 알려 준다
+      if (_isLoading || _loadError != null) return const SizedBox.shrink();
+      return Container(
+        width: double.infinity,
+        margin: const EdgeInsets.only(bottom: 14),
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: const Color(0xFFFEF3C7),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: const Text(
+          '연결된 자녀가 없어요.\n원장님께 자녀 연결을 요청해 주세요.',
+          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: Color(0xFF92400E), height: 1.4),
+        ),
+      );
+    }
 
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
@@ -1033,9 +1073,33 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
           if (_children.length > 1) ...[
             Padding(
               padding: const EdgeInsets.only(left: 2, bottom: 6),
-              child: Text(
-                '자녀 선택 (${_children.length}명)',
-                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF64748B)),
+              child: Row(
+                children: [
+                  Text(
+                    '자녀 선택 (${_children.length}명)',
+                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF64748B)),
+                  ),
+                  const Spacer(),
+                  // 선택된 자녀의 정보를 바로 고칠 수 있게
+                  InkWell(
+                    onTap: _editSelectedChildInfo,
+                    borderRadius: BorderRadius.circular(8),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.edit_outlined, size: 13, color: Color(0xFF2563EB)),
+                          const SizedBox(width: 3),
+                          Text(
+                            '${_childInfo?.name ?? '자녀'} 정보 수정',
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF2563EB)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
             SizedBox(
@@ -1071,11 +1135,6 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
                       child: Row(
                         children: [
                           Text(
-                            idx % 2 == 0 ? '👦' : '👧',
-                            style: const TextStyle(fontSize: 13),
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
                             child.name,
                             style: TextStyle(
                               fontSize: 13,
@@ -1083,10 +1142,10 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
                               color: isSelected ? Colors.white : const Color(0xFF475569),
                             ),
                           ),
-                          if (child.className != null) ...[
+                          if (assignedClassName(child.className) != null) ...[
                             const SizedBox(width: 4),
                             Text(
-                              '(${child.className})',
+                              '(${assignedClassName(child.className)})',
                               style: TextStyle(
                                 fontSize: 11,
                                 color: isSelected ? const Color(0xFF94A3B8) : const Color(0xFF94A3B8),
@@ -1869,7 +1928,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    '${_childInfo!.name} 원아${_childInfo!.className != null ? ' (${_childInfo!.className})' : ''}',
+                                    '${_childInfo!.name} 원아${assignedClassName(_childInfo!.className) != null ? ' (${assignedClassName(_childInfo!.className)})' : ''}',
                                     style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: Color(0xFF0F172A)),
                                   ),
                                   const SizedBox(height: 2),

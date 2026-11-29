@@ -177,6 +177,11 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     }
   }
 
+  /** 지도교사가 원아를 처리했을 때 기사·지도교사 앱의 정류장 목록을 맞추라고 알린다(알림창 없이 내부 신호만). */
+  async notifyStopAction(vehicleId: number, payload: { studentId: number; status: string; action: string }) {
+    await this.emitToVehicleStaff(vehicleId, 'studentStatusUpdated', { vehicleId, ...payload });
+  }
+
   async handleConnection(client: Socket) {
     const token =
       (client.handshake.auth?.token as string | undefined) ||

@@ -982,7 +982,6 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> with WidgetsBinding
           ),
         ),
         if (_nav.driving) ...[
-          _stopProgressPanel(),
           _bottomBar(),
         ]
         else if (_nav.routePreviewing)
@@ -1678,98 +1677,26 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> with WidgetsBinding
     );
   }
 
-  Future<void> _confirmAdvanceStop(String stopName) async {
+  /// 다음 정류장을 직접 완료 처리 (남은 곳 글자를 길게 눌렀을 때). 원아 이름은 보이지 않는다.
+  Future<void> _confirmSkipNextStop() async {
+    if (_nav.nextStop == null) return;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text('정류장 도착/완료 처리', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
-        content: Text('\'$stopName\' 정류장 정차를 완료하고 다음 목적지로 전환하시겠습니까?'),
+        title: const Text('다음 정류장 완료 처리', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
+        content: const Text('다음 정류장을 완료한 것으로 처리하고 그다음 정류장으로 넘어갈까요?'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('취소')),
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, true),
             style: ElevatedButton.styleFrom(backgroundColor: _C.blue, foregroundColor: Colors.white),
-            child: const Text('다음 목적지로'),
+            child: const Text('완료 처리'),
           ),
         ],
       ),
     );
-    if (ok == true && mounted) {
-      _nav.advanceStop(stopName: stopName);
-    }
-  }
-
-  /// 정류장 진행 패널 (하단 바 바로 위): 한 줄로 작게
-  /// - 왼쪽: 다음 정류장 이름 (없으면 '유치원으로 이동')
-  /// - 오른쪽: 남은 정류장 수
-  /// - 도착은 위치(GPS)로 자동 판정하며, 기사가 직접 '완료/다음'을 눌러 즉시 전환할 수도 있다.
-  Widget _stopProgressPanel() {
-    final list = _nav.activeStops;
-    if (list.isEmpty) return const SizedBox.shrink();
-    final next = _nav.nextStop;
-    final remaining = _nav.remainingStopCount;
-
-    return Container(
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-        boxShadow: [BoxShadow(color: Color(0x22000000), blurRadius: 12, offset: Offset(0, -2))],
-      ),
-      padding: const EdgeInsets.fromLTRB(16, 10, 12, 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Text(next != null ? '다음' : '완료',
-              style: const TextStyle(fontSize: 14, color: _C.slate600, fontWeight: FontWeight.w700)),
-          const SizedBox(width: 8),
-          Expanded(
-            child: InkWell(
-              onTap: next == null ? null : () => _confirmAdvanceStop(next.name),
-              borderRadius: BorderRadius.circular(8),
-              child: Row(
-                children: [
-                  Flexible(
-                    child: Text(
-                      next?.name ?? '유치원으로 이동',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w900, color: _C.slate800, height: 1.2),
-                    ),
-                  ),
-                  if (next != null) ...[
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: _C.blueBg,
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: const Color(0x4D2563EB)),
-                      ),
-                      child: const Text('완료/다음', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: _C.blue)),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: BoxDecoration(color: _C.blueBg, borderRadius: BorderRadius.circular(10)),
-            child: Text.rich(
-              TextSpan(children: [
-                const TextSpan(text: '남은 ', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
-                TextSpan(text: '$remaining', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
-                const TextSpan(text: '곳', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
-              ]),
-              style: const TextStyle(color: _C.blue, height: 1.1),
-              semanticsLabel: '남은 정류장 $remaining곳',
-            ),
-          ),
-        ],
-      ),
-    );
+    if (ok == true && mounted) _nav.advanceStop();
   }
 
   /// 티맵 스타일 하단 바: [ ↻ 새로고침 ]   [ 정차위치 안내 / 도착예정시각  남은km ]   [ ☰ 메뉴 ]
@@ -1786,16 +1713,16 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> with WidgetsBinding
       } else if (next.isOverride) {
         badge = ' [장소변경]';
       }
-      // 정류장 이름은 위 정류장 진행 패널에 크게 나오므로 여기서는 정차 위치만
+      // 원아 이름은 보여 주지 않고 정차 위치(장소)만 보여 준다
       subtitle = '정차 위치: ${next.stopMemo}$badge';
     }
 
-    final hasStopPanel = _nav.activeStops.isNotEmpty;
+    final remainingPlaces = _nav.remainingPlaceCount;
     return Container(
-      decoration: BoxDecoration(
+      decoration: const BoxDecoration(
         color: Colors.white,
-        borderRadius: hasStopPanel ? null : const BorderRadius.vertical(top: Radius.circular(20)),
-        boxShadow: hasStopPanel ? null : const [BoxShadow(color: Color(0x22000000), blurRadius: 12, offset: Offset(0, -2))],
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        boxShadow: [BoxShadow(color: Color(0x22000000), blurRadius: 12, offset: Offset(0, -2))],
       ),
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
       child: Row(
@@ -1831,7 +1758,9 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> with WidgetsBinding
                   ],
                 ),
                 const SizedBox(height: 2),
-                Row(
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   crossAxisAlignment: CrossAxisAlignment.baseline,
                   textBaseline: TextBaseline.alphabetic,
@@ -1855,7 +1784,20 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> with WidgetsBinding
                       'km',
                       style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: _C.slate800),
                     ),
+                    if (remainingPlaces > 0) ...[
+                      const SizedBox(width: 14),
+                      // 길게 누르면 다음 정류장을 직접 완료 처리 (GPS가 도착을 못 잡고 교사 처리도 없을 때)
+                      GestureDetector(
+                        onLongPress: _confirmSkipNextStop,
+                        child: Text(
+                          '남은 $remainingPlaces곳',
+                          semanticsLabel: '남은 정류장 $remainingPlaces곳',
+                          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: _C.blue),
+                        ),
+                      ),
+                    ],
                   ],
+                  ),
                 ),
               ],
             ),

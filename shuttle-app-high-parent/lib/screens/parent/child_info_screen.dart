@@ -116,6 +116,38 @@ class _ChildInfoScreenState extends State<ChildInfoScreen> {
     }
   }
 
+  /// 자녀 연결 해제 (확인 후). 원아 기록은 학원에 그대로 남고 이 계정에서만 빠진다.
+  Future<void> _unlink() async {
+    final name = _s('name');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('${name.isEmpty ? '자녀' : name} 연결을 해제할까요?'),
+        content: const Text('이 계정에서 자녀가 사라지고 셔틀 알림도 더 이상 오지 않습니다.\n원아 기록은 유치원에 그대로 남아 있어서, 원장님께 요청하면 다시 연결할 수 있습니다.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('취소')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('연결 해제', style: TextStyle(color: Color(0xFFDC2626), fontWeight: FontWeight.w800)),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() { _saving = true; _error = null; });
+    final res = await ApiService().unlinkChild(int.tryParse('${widget.info['studentId']}') ?? 0);
+    if (!mounted) return;
+    setState(() => _saving = false);
+    if (res['success'] == true) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('자녀 연결을 해제했습니다.'), backgroundColor: Color(0xFF10B981)),
+      );
+      Navigator.pop(context, true);
+    } else {
+      setState(() => _error = res['message']?.toString() ?? '해제하지 못했습니다. 잠시 후 다시 시도해 주세요.');
+    }
+  }
+
   // ───────────── 화면 조각 ─────────────
 
   Widget _section(String title, {String? help, required List<Widget> children}) {
@@ -297,6 +329,16 @@ class _ChildInfoScreenState extends State<ChildInfoScreen> {
                       : const Text('저장하기', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Colors.white)),
                 ),
               ),
+              if (!widget.required) ...[
+                const SizedBox(height: 12),
+                Center(
+                  child: TextButton.icon(
+                    onPressed: _saving ? null : _unlink,
+                    icon: const Icon(Icons.link_off, size: 18, color: Color(0xFFDC2626)),
+                    label: const Text('이 자녀 연결 해제', style: TextStyle(color: Color(0xFFDC2626), fontWeight: FontWeight.w700)),
+                  ),
+                ),
+              ],
               const SizedBox(height: 24),
             ],
           ),

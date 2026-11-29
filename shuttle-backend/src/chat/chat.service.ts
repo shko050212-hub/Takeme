@@ -227,6 +227,11 @@ export class ChatService implements OnModuleInit {
     studentsList.sort(sortFn);
     admins.sort(sortFn);
 
+    // 학부모·학생은 다른 학부모·학생의 이름과 자녀 정보를 볼 수 없다 (개인정보). 교사·기사·원장 명단만 준다.
+    if (currentUser && (currentUser.role === UserRole.PARENT || currentUser.role === UserRole.STUDENT)) {
+      return { drivers, teachers, parents: [], students: [], admins };
+    }
+
     return { drivers, teachers, parents, students: studentsList, admins };
   }
 

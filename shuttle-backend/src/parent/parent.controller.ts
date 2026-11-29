@@ -219,6 +219,13 @@ export class ParentController {
     return this.parentService.updateChildInfo(authEmail, body || {});
   }
 
+  /** 자녀 연결 해제 (원아 기록은 유지, 내 계정과의 연결만 끊는다) */
+  @Post('child-info/unlink')
+  async unlinkChild(@AuthEmail() authEmail: string, @Body() body: any) {
+    if (!authEmail) throw new BadRequestException('로그인이 필요합니다.');
+    return this.parentService.unlinkChild(authEmail, Number(body?.studentId));
+  }
+
   @Post('update-phone')
   async updatePhone(
     @AuthEmail() authEmail: string,

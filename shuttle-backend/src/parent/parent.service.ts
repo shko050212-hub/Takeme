@@ -986,6 +986,49 @@ export class ParentService {
     return students.map(s => this.childInfoOf(s));
   }
 
+  /**
+   * 내 계정에서 자녀 연결 해제. 원아 기록(학원 명단·셔틀 기록)은 그대로 두고 이 학부모 계정과의 연결만 끊는다.
+   * 원장님이 다시 연결할 수 있다. 학부모 본인 계정만 가능하다(학생 계정은 불가).
+   */
+  async unlinkChild(email: string, studentId: number) {
+    if (!studentId) throw new BadRequestException('원아를 선택해 주세요.');
+    const student = await this.studentRepository.createQueryBuilder('student')
+      .leftJoinAndSelect('student.parentUser', 'parentUser')
+      .leftJoinAndSelect('student.studentUser', 'studentUser')
+      .leftJoinAndSelect('student.academy', 'academy')
+      .where('student.id = :studentId', { studentId })
+      .andWhere('LOWER(parentUser.email) = LOWER(:email)', { email })
+      .getOne();
+    if (!student) throw new BadRequestException('연결된 원아 정보를 찾을 수 없습니다.');
+    // 학생 계정이 이미 만들어진 자녀는 해제하면 학생 계정만 남아 앞뒤가 맞지 않는다 → 원장님께 요청하게 한다
+    if (student.studentUser) {
+      throw new BadRequestException('학생 계정이 연결된 자녀는 직접 해제할 수 없습니다. 원장님께 요청해 주세요.');
+    }
+    const parentName = student.parentUser?.name || '학부모';
+    student.parentUser = null as any;
+    // 이메일로 원아를 다시 찾는 보조 경로(raw.email)로 되살아나지 않게 함께 지운다
+    const raw = ParentService.parseRawObj(student.raw);
+    if (String(raw?.email || '').trim().toLowerCase() === email.trim().toLowerCase()) {
+      delete raw.email;
+      student.raw = raw;
+    }
+    await this.studentRepository.save(student);
+    // 원장님이 모르고 지나가지 않게 알림을 남긴다 (실수로 해제했을 때 다시 연결할 수 있도록)
+    try {
+      const noti = this.notificationRepository.create({
+        recipient: undefined,
+        recipientRole: 'ACADEMY_ADMIN',
+        type: 'PARENT_UNLINK',
+        academy: student.academy || undefined,
+        message: `[연결 해제] ${parentName}님이 ${student.adminDisplayName || student.name} 원아와의 연결을 해제했습니다. 필요하면 원아 정보에서 다시 연결해 주세요.`,
+      });
+      await this.notificationRepository.save(noti);
+    } catch (e) {
+      console.error('[unlinkChild] notification error:', e);
+    }
+    return { success: true, message: '자녀 연결을 해제했습니다.' };
+  }
+
   /** 원아·보호자 정보 저장 (웹과 같은 raw 키에 쓴다) */
   async updateChildInfo(email: string, data: any) {
     const student = await this.findOwnStudent(email, Number(data?.studentId) || undefined);

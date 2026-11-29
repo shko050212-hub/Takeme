@@ -11,6 +11,11 @@ class SocketService {
 
   io_client.Socket? _socket;
   int? _joinedVehicleId;
+  bool _everConnected = false;
+  void Function()? _onReconnected;
+
+  /// 끊겼다가 다시 연결됐을 때(처음 연결 제외) 불린다. 끊긴 동안 놓친 변경을 다시 받아 오는 데 쓴다.
+  void onReconnected(void Function() callback) => _onReconnected = callback;
 
   /// 통신 끊김 시 위치를 모아두었다가 재연결 시 일괄 전송하는 오프라인 큐
   final List<Map<String, dynamic>> _offlineLocationQueue = [];
@@ -43,6 +48,8 @@ class SocketService {
         _socket?.emit('joinVehicleRoom', {'vehicleId': _joinedVehicleId});
       }
       _flushOfflineLocations();
+      if (_everConnected) _onReconnected?.call();
+      _everConnected = true;
     });
 
     _socket!.off('notificationReceived');

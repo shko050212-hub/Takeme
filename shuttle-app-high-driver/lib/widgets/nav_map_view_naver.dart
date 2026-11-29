@@ -983,8 +983,8 @@ class _NaverNavMapViewState extends State<NaverNavMapView> with SingleTickerProv
         final imgKey = 'stop_${i}_${isPassed}_$isTest';
         final icon = await _image(
           imgKey,
-          _StopMarkerWidget(index: i, isPassed: isPassed, isTest: isTest),
-          const Size(28, 28),
+          _padMarker(48, _StopMarkerWidget(index: i, isPassed: isPassed, isTest: isTest)),
+          const Size(48, 48),
         );
         if (!_canUseMap) return;
         final existing = _overlays[id];
@@ -1015,10 +1015,10 @@ class _NaverNavMapViewState extends State<NaverNavMapView> with SingleTickerProv
         ];
         final badgeKey = badges.map((b) => '${b.$1}${b.$2 ? "p" : ""}').join(',');
         final width = 64.0 + 24.0 * badges.length;
-        final icon = await _image('academy_$badgeKey', _AcademyMarkerWidget(badges: badges), Size(width, 32));
+        final icon = await _image('academy_$badgeKey', _padMarker2(width + 20, 52, _AcademyMarkerWidget(badges: badges)), Size(width + 20, 52));
         if (!_canUseMap) return;
         final pos = NLatLng(academy.lat, academy.lng);
-        final anchor = NPoint(32 / width, 1.55); // 이름표 아랫면이 점보다 17px 위에 오게 (정류장 번호 원의 반지름 14px)
+        final anchor = NPoint(42 / (width + 20), 1.146); // 이름표(둘레 여백 10 안쪽) 아랫면이 점보다 17px 위에 오게 (정류장 번호 원의 반지름 14px)
         final existing = _overlays['academy'];
         if (existing == null) {
           final m = NMarker(id: 'academy', position: pos, icon: icon, anchor: anchor);
@@ -1041,7 +1041,7 @@ class _NaverNavMapViewState extends State<NaverNavMapView> with SingleTickerProv
       if (uturns != null && uturns.isNotEmpty) {
         final pri = _getPrimaryRouteLatLngs();
         final curProgress = _isNavigating ? _impl.routeProgressIndex : 0;
-        final icon = await _image('uturn', const _UturnMarkerWidget(), const Size(32, 32));
+        final icon = await _image('uturn', _padMarker(52, const _UturnMarkerWidget()), const Size(52, 52));
         if (!_canUseMap) return;
         // 번호가 보이는 정류장(유치원 근처로 묶인 것 제외)과 유치원 위치 — 유턴 표시가 이 위를 덮지 않게 비껴 놓는다
         final blockers = <GeoPoint>[
@@ -1074,7 +1074,7 @@ class _NaverNavMapViewState extends State<NaverNavMapView> with SingleTickerProv
               id: id,
               position: NLatLng(u.lat, u.lng),
               icon: icon,
-              anchor: shifted ? const NPoint(-0.6, 1.1) : NPoint.relativeCenter,
+              anchor: shifted ? const NPoint(-0.1769, 0.8692) : NPoint.relativeCenter, // 그림 52 기준: 점에서 오른쪽 35px, 위 19px
             );
             m.setGlobalZIndex(199999); // 정류장 번호(200000)보다 아래: 겹쳐도 번호가 위에 보인다
             _overlays[id] = m;
@@ -1259,6 +1259,13 @@ class _NavArrowPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
+
+/// 마커 그림(아이콘)을 그림자가 번질 공간만큼 크게 만든다.
+/// 그림이 동그라미 크기와 똑같으면 번지는 그림자가 그림 가장자리에서 네모로 잘려 회색 네모처럼 보인다.
+Widget _padMarker(double canvas, Widget child) =>
+    SizedBox(width: canvas, height: canvas, child: Center(child: child));
+
+Widget _padMarker2(double w, double h, Widget child) => SizedBox(width: w, height: h, child: Center(child: child));
 
 /// 정류장 마커 (원형, 번호 표시, 지난 정류장 회색, 테스트 정류장 주황 T)
 class _StopMarkerWidget extends StatelessWidget {

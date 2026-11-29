@@ -8,6 +8,7 @@ class RouteStop {
   final bool isOneTimeBoarding;
   final bool isOverride;
   final String? overrideType;
+  final int? studentId; // 서버가 주는 원아 id (지도교사 처리와 정류장을 이름이 아닌 id 로 맞추기 위해)
 
   RouteStop({
     required this.name,
@@ -19,6 +20,7 @@ class RouteStop {
     this.isOneTimeBoarding = false,
     this.isOverride = false,
     this.overrideType,
+    this.studentId,
   });
 
   factory RouteStop.fromJson(Map<String, dynamic> json) {
@@ -37,6 +39,7 @@ class RouteStop {
       isOneTimeBoarding: json['isOneTimeBoarding'] == true,
       isOverride: json['isOverride'] == true,
       overrideType: json['overrideType']?.toString(),
+      studentId: int.tryParse('${json['id'] ?? ''}'),
     );
   }
 }
