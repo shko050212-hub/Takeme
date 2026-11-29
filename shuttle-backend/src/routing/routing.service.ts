@@ -33,7 +33,7 @@ import {
   uploadToS3,
 } from '../utils/s3.util';
 import { applyBoardVisibility, canViewBoardPost, getLinkedClassNames } from '../utils/board-visibility.util';
-import { getStudentClassName, hasAssignedClass, isSameClass, HOMEROOM_ROLE, kstDateString, isValidDateString } from '../utils/school.util';
+import { getStudentClassName, hasAssignedClass, isSameClass, HOMEROOM_ROLE, kstDateString, isValidDateString, cleanStopLocationName } from '../utils/school.util';
 import { Attendance, AttendanceStatus } from '../entities/attendance.entity';
 import { AttendanceSubmission } from '../entities/attendance-submission.entity';
 import { MediaAsset } from '../entities/media-asset.entity';
@@ -652,7 +652,7 @@ export class RoutingService implements OnModuleInit {
 
     const students = await this.studentRepository.find({
       where: { academy: { id: academy.id } },
-      relations: { assignedVehicle: true }
+      relations: { assignedVehicle: true, assignedDepartureVehicle: true }
     });
 
     const vehicleMappings = vehicles.map(v => {
@@ -1246,7 +1246,7 @@ export class RoutingService implements OnModuleInit {
 
     const students = await this.studentRepository.find({
       where: { academy: { id: academy.id } },
-      relations: { assignedVehicle: true }
+      relations: { assignedVehicle: true, assignedDepartureVehicle: true }
     });
 
     if (students.length === 0) {
@@ -1303,20 +1303,19 @@ export class RoutingService implements OnModuleInit {
 
       let chosenVs: VehicleZoneState | null = null;
 
-      // 1. Check containment inside existing vehicle polygons first!
-      // If student is located inside an existing vehicle zone, assign to that vehicle immediately.
-      for (const vs of vehicleStates) {
-        if (vs.polygon.length >= 3 && this.isPointInPolygon([sLat, sLng], vs.polygon)) {
-          chosenVs = vs;
-          break;
-        }
+      // 1. High priority: 관리자가 수동/엑셀로 지정한 명시적 차량(assignedVehicle, 등원차량, 호차, 차량) 최우선 보호!
+      const explicitBusStr = (st.assignedVehicle ? st.assignedVehicle.busNumber : null) || parsedRaw['등원차량'] || parsedRaw['호차'] || parsedRaw['차량'];
+      if (explicitBusStr) {
+        chosenVs = matchVehicle(explicitBusStr);
       }
 
-      // 2. If outside existing polygons, check explicit raw bus (호차, 차량, assignedVehicle, 등원차량)
+      // 2. 명시적 지정이 없는 미배정 원아의 경우에만 기존 차량 폴리곤(구역) 내부 포함 여부 확인
       if (!chosenVs) {
-        const explicitBusStr = parsedRaw['호차'] || parsedRaw['차량'] || (st.assignedVehicle ? st.assignedVehicle.busNumber : null) || parsedRaw['등원차량'];
-        if (explicitBusStr) {
-          chosenVs = matchVehicle(explicitBusStr);
+        for (const vs of vehicleStates) {
+          if (vs.polygon.length >= 3 && this.isPointInPolygon([sLat, sLng], vs.polygon)) {
+            chosenVs = vs;
+            break;
+          }
         }
       }
 
@@ -1417,23 +1416,47 @@ export class RoutingService implements OnModuleInit {
     for (const vs of vehicleStates) {
       for (const st of vs.assignedStudents) {
         st.assignedVehicle = vs.vehicle;
-        st.assignedDepartureVehicle = vs.vehicle;
+
+        // 하원 차량 보존: 이미 지정된 하원 차량이 있으면 그대로 유지, 없을 때만 등원 차량으로 설정
+        if (!st.assignedDepartureVehicle) {
+          if (st.raw && st.raw['하원차량']) {
+            const dMatch = vehicleStates.find(v => v.vehicle.busNumber === st.raw['하원차량'] || String(v.vehicle.id) === String(st.raw['하원차량']));
+            st.assignedDepartureVehicle = dMatch ? dMatch.vehicle : vs.vehicle;
+          } else {
+            st.assignedDepartureVehicle = vs.vehicle;
+          }
+        }
+
+        // 정류장/탑승지 명칭에서 과거 엑셀의 하드코딩된 호차 접두사([2호차], (2호차) 등) 자동 정제
+        st.boardingLocation = cleanStopLocationName(st.boardingLocation);
+        st.dropoffLocation = cleanStopLocationName(st.dropoffLocation);
+
         st.color = vs.vehicle.colorHex;
         if (!st.raw || typeof st.raw !== 'object') st.raw = {};
         st.raw['등원차량'] = vs.vehicle.busNumber;
-        st.raw['하원차량'] = vs.vehicle.busNumber;
+        st.raw['하원차량'] = st.assignedDepartureVehicle?.busNumber || vs.vehicle.busNumber;
         st.raw['호차'] = vs.vehicle.busNumber;
         st.raw['차량'] = vs.vehicle.busNumber;
+        if (st.raw['탑승지']) st.raw['탑승지'] = cleanStopLocationName(st.raw['탑승지']);
+        if (st.raw['등원지']) st.raw['등원지'] = cleanStopLocationName(st.raw['등원지']);
+        if (st.raw['하차지']) st.raw['하차지'] = cleanStopLocationName(st.raw['하차지']);
+        if (st.raw['하원지']) st.raw['하원지'] = cleanStopLocationName(st.raw['하원지']);
+
         if (academy.name && academy.name.trim()) {
           st.raw['유치원명'] = academy.name.trim();
           st.raw['학교명'] = academy.name.trim();
         }
         await this.studentRepository.save(st);
 
-        // Update schedule assignedVehicleId
+        // Update schedule assignedVehicleId (등원: vs.vehicle, 하원: st.assignedDepartureVehicle)
         await this.studentRepository.query(
-          `UPDATE student_schedules SET "assignedVehicleId" = $1 WHERE "studentId" = $2`,
+          `UPDATE student_schedules SET "assignedVehicleId" = $1 WHERE "studentId" = $2 AND "type" = 'BOARDING'`,
           [vs.vehicle.id, st.id]
+        ).catch(() => {});
+        const outVehId = st.assignedDepartureVehicle ? st.assignedDepartureVehicle.id : vs.vehicle.id;
+        await this.studentRepository.query(
+          `UPDATE student_schedules SET "assignedVehicleId" = $1 WHERE "studentId" = $2 AND "type" = 'ALIGHTING'`,
+          [outVehId, st.id]
         ).catch(() => {});
       }
     }
@@ -2424,7 +2447,18 @@ export class RoutingService implements OnModuleInit {
         depVehicle = vehicles.find(v => v.busNumber === dBusNum || v.busNumber.replace(/[^0-9]/g, '') === dBusNum.replace(/[^0-9]/g, '')) || null;
       }
       const isNotRiding = Boolean(st.isNotRiding || (rawObj && (rawObj['미탑승'] || rawObj['차량미탑승'])));
-      const dropLocation = st.dropoffLocation || (rawObj && (rawObj['하차지'] || rawObj['하원지'])) || '';
+      const rawDropLoc = st.dropoffLocation || (rawObj && (rawObj['하차지'] || rawObj['하원지'])) || '';
+      const dropLocation = cleanStopLocationName(rawDropLoc);
+      const rawBoardLoc = hasCoords ? (st.boardingLocation || sAddr) : '';
+      const boardingLocation = cleanStopLocationName(rawBoardLoc);
+
+      if (rawObj) {
+        if (rawObj['탑승지']) rawObj['탑승지'] = cleanStopLocationName(rawObj['탑승지']);
+        if (rawObj['등원지']) rawObj['등원지'] = cleanStopLocationName(rawObj['등원지']);
+        if (rawObj['하차지']) rawObj['하차지'] = cleanStopLocationName(rawObj['하차지']);
+        if (rawObj['하원지']) rawObj['하원지'] = cleanStopLocationName(rawObj['하원지']);
+      }
+
       const cName = String(st.className || (rawObj && (rawObj['반명'] || rawObj['반'] || rawObj['학급'] || rawObj['className'])) || '').trim();
       if (rawObj) {
         rawObj['반명'] = cName;
@@ -2437,7 +2471,7 @@ export class RoutingService implements OnModuleInit {
         adminDisplayName,
         className: cName,
         address: sAddr,
-        boardingLocation: hasCoords ? (st.boardingLocation || sAddr) : '',
+        boardingLocation,
         dropoffLocation: dropLocation,
         latitude: sLat,
         longitude: sLng,
@@ -2549,7 +2583,7 @@ export class RoutingService implements OnModuleInit {
         parsedRaw['주소입력필요'] = true;
       }
     } else if (data.boardingLocation !== undefined || data.inLocation !== undefined) {
-      student.boardingLocation = String(data.boardingLocation || data.inLocation || '').trim();
+      student.boardingLocation = cleanStopLocationName(String(data.boardingLocation || data.inLocation || ''));
       parsedRaw['등원지'] = student.boardingLocation;
       parsedRaw['탑승지'] = student.boardingLocation;
     }
@@ -2662,7 +2696,7 @@ export class RoutingService implements OnModuleInit {
     }
 
     if (data.dropoffLocation !== undefined || data.outLocation !== undefined) {
-      const dropLoc = data.dropoffLocation !== undefined ? data.dropoffLocation : data.outLocation;
+      const dropLoc = cleanStopLocationName(data.dropoffLocation !== undefined ? data.dropoffLocation : data.outLocation);
       student.dropoffLocation = dropLoc;
       parsedRaw['하차지'] = dropLoc;
       parsedRaw['하원지'] = dropLoc;
@@ -4358,9 +4392,24 @@ export class RoutingService implements OnModuleInit {
         rawObj['주소'] = item.address;
       }
       if (item.boardingLocation !== undefined) {
-        student.boardingLocation = item.boardingLocation;
-        rawObj['등원지'] = item.boardingLocation;
-        rawObj['탑승지'] = item.boardingLocation;
+        student.boardingLocation = cleanStopLocationName(item.boardingLocation);
+        rawObj['등원지'] = student.boardingLocation;
+        rawObj['탑승지'] = student.boardingLocation;
+      } else if (inBus !== undefined) {
+        // 호차가 변경된 경우 기존 정류장 명칭에 붙어있던 과거 호차 꼬리표([2호차] 등)도 자동 정제
+        student.boardingLocation = cleanStopLocationName(student.boardingLocation);
+        if (rawObj['등원지']) rawObj['등원지'] = cleanStopLocationName(rawObj['등원지']);
+        if (rawObj['탑승지']) rawObj['탑승지'] = cleanStopLocationName(rawObj['탑승지']);
+      }
+
+      if (item.dropoffLocation !== undefined) {
+        student.dropoffLocation = cleanStopLocationName(item.dropoffLocation);
+        rawObj['하차지'] = student.dropoffLocation;
+        rawObj['하원지'] = student.dropoffLocation;
+      } else if (outBus !== undefined) {
+        student.dropoffLocation = cleanStopLocationName(student.dropoffLocation);
+        if (rawObj['하차지']) rawObj['하차지'] = cleanStopLocationName(rawObj['하차지']);
+        if (rawObj['하원지']) rawObj['하원지'] = cleanStopLocationName(rawObj['하원지']);
       }
       if (item.latitude !== undefined) student.latitude = item.latitude;
       if (item.longitude !== undefined) student.longitude = item.longitude;

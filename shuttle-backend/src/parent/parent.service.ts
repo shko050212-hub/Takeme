@@ -16,7 +16,7 @@ import { PickupPoint } from '../entities/pickup-point.entity';
 
 import { BoardPost } from '../entities/board-post.entity';
 import { BoardPostRead } from '../entities/board-post-read.entity';
-import { getStudentClassName, kstDateString } from '../utils/school.util';
+import { getStudentClassName, kstDateString, cleanStopLocationName } from '../utils/school.util';
 import { applyBoardVisibility, getLinkedClassNames } from '../utils/board-visibility.util';
 import { resolveMediaRef, resolveMediaRefs } from '../utils/s3.util';
 import { isNotificationEnabled, getUserNotificationSettings } from '../utils/notification.util';
@@ -728,6 +728,7 @@ export class ParentService {
       .leftJoinAndSelect('student.parentUser', 'parentUser')
       .leftJoinAndSelect('student.studentUser', 'studentUser')
       .leftJoinAndSelect('student.assignedVehicle', 'vehicle')
+      .leftJoinAndSelect('student.assignedDepartureVehicle', 'depVehicle')
       .leftJoinAndSelect('student.schedules', 'schedules')
       .where('parentUser.email = :email OR studentUser.email = :email', { email })
       .getOne();
@@ -742,11 +743,15 @@ export class ParentService {
     
     const normalSchedule = student.schedules?.find(s => s.dayOfWeek === todayDayStr);
 
+    const rawLoc = normalSchedule?.address || student.boardingLocation || student.address || '탑승지 미지정';
+    const cleanAddress = cleanStopLocationName(rawLoc);
+
     let result = {
       isChanged: false,
       dateStr: today.toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric' }),
-      address: normalSchedule?.address || student.address || '탑승지 미지정',
+      address: cleanAddress,
       vehicleName: student.assignedVehicle?.busNumber || '차량 미배정',
+      departureVehicleName: student.assignedDepartureVehicle?.busNumber || student.assignedVehicle?.busNumber || '차량 미배정',
       teacherName: student.assignedVehicle?.teacherName || '',
       teacherPhone: student.assignedVehicle?.teacherPhone || '',
       timeString: '15시 30분', // 임시 예상 시간
@@ -764,7 +769,7 @@ export class ParentService {
 
     if (override) {
       result.isChanged = true;
-      result.address = override.newAddress || result.address;
+      result.address = cleanStopLocationName(override.newAddress || result.address);
       
       if (override.newVehicleId) {
         const newVehicle = await this.vehicleRepository.findOne({ where: { id: override.newVehicleId } });
@@ -787,12 +792,13 @@ export class ParentService {
       .leftJoinAndSelect('student.parentUser', 'parentUser')
       .leftJoinAndSelect('student.studentUser', 'studentUser')
       .leftJoinAndSelect('student.assignedVehicle', 'vehicle')
+      .leftJoinAndSelect('student.assignedDepartureVehicle', 'depVehicle')
       .leftJoinAndSelect('student.academy', 'academy')
       .where('parentUser.email = :email OR studentUser.email = :email', { email })
       .getOne();
 
     if (!student) {
-      student = await this.findStudentByEmailFallback(email, { assignedVehicle: true, academy: true });
+      student = await this.findStudentByEmailFallback(email, { assignedVehicle: true, assignedDepartureVehicle: true, academy: true });
     }
 
     if (!student) return null;
@@ -805,17 +811,22 @@ export class ParentService {
     }
 
     const allergies = student.allergies || rawObj['알레르기'] || rawObj['알러지'] || '';
+    const cleanBoarding = cleanStopLocationName(student.boardingLocation || student.address);
+    const cleanDropoff = cleanStopLocationName(student.dropoffLocation || student.address);
 
     return {
       id: student.id,
       name: student.adminDisplayName || student.name,
       realName: student.name,
       address: student.address,
-      boardingLocation: student.boardingLocation || student.address,
+      boardingLocation: cleanBoarding,
+      dropoffLocation: cleanDropoff,
       allergies,
       className: rawObj['반명'] || rawObj['반'] || '',
       academyName: student.academy?.name || rawObj['유치원명'] || '',
       vehicleName: student.assignedVehicle?.busNumber || '차량 미배정',
+      inVehicleName: student.assignedVehicle?.busNumber || '차량 미배정',
+      outVehicleName: student.assignedDepartureVehicle?.busNumber || student.assignedVehicle?.busNumber || '차량 미배정',
       approvalStatus: student.approvalStatus,
       isNotRiding: !!student.isNotRiding,
     };
@@ -826,12 +837,13 @@ export class ParentService {
       .leftJoinAndSelect('student.parentUser', 'parentUser')
       .leftJoinAndSelect('student.studentUser', 'studentUser')
       .leftJoinAndSelect('student.assignedVehicle', 'vehicle')
+      .leftJoinAndSelect('student.assignedDepartureVehicle', 'depVehicle')
       .leftJoinAndSelect('student.academy', 'academy')
       .where('parentUser.email = :email OR studentUser.email = :email', { email })
       .getMany();
 
     if (students.length === 0) {
-      const fb = await this.findStudentByEmailFallback(email, { assignedVehicle: true, academy: true });
+      const fb = await this.findStudentByEmailFallback(email, { assignedVehicle: true, assignedDepartureVehicle: true, academy: true });
       if (fb) students.push(fb);
     }
 
@@ -842,16 +854,21 @@ export class ParentService {
       } else if (s.raw && typeof s.raw === 'object') {
         rawObj = s.raw;
       }
+      const cleanBoarding = cleanStopLocationName(s.boardingLocation || s.address);
+      const cleanDropoff = cleanStopLocationName(s.dropoffLocation || s.address);
       return {
         id: s.id,
         name: s.adminDisplayName || s.name,
         realName: s.name,
         address: s.address,
-        boardingLocation: s.boardingLocation || s.address,
+        boardingLocation: cleanBoarding,
+        dropoffLocation: cleanDropoff,
         allergies: s.allergies || rawObj['알레르기'] || '',
         className: s.className || rawObj['반명'] || rawObj['반'] || '',
         academyName: s.academy?.name || rawObj['유치원명'] || '',
         vehicleName: s.assignedVehicle?.busNumber || '차량 미배정',
+        inVehicleName: s.assignedVehicle?.busNumber || '차량 미배정',
+        outVehicleName: s.assignedDepartureVehicle?.busNumber || s.assignedVehicle?.busNumber || '차량 미배정',
         approvalStatus: s.approvalStatus,
         isNotRiding: !!s.isNotRiding,
       };

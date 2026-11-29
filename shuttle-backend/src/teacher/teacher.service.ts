@@ -15,7 +15,7 @@ import { PickupPoint } from '../entities/pickup-point.entity';
 import { ChatMessage } from '../entities/chat-message.entity';
 import { ChatRoomMember } from '../entities/chat-room-member.entity';
 import { LocationGateway } from './location.gateway';
-import { getStudentClassName, hasAssignedClass, isSameClass, HOMEROOM_ROLE, kstDateString, isValidDateString } from '../utils/school.util';
+import { getStudentClassName, hasAssignedClass, isSameClass, HOMEROOM_ROLE, kstDateString, isValidDateString, cleanStopLocationName } from '../utils/school.util';
 import { isNotificationEnabled } from '../utils/notification.util';
 import { Attendance, AttendanceStatus } from '../entities/attendance.entity';
 import { AttendanceSubmission } from '../entities/attendance-submission.entity';
@@ -437,8 +437,8 @@ export class TeacherService implements OnModuleInit {
             absent: bStatus === 'ABSENT',
             dropped: bStatus === 'DROPPED',
             boardStatus: bStatus,
-            boardingLocation: s.boardingLocation || (s.raw ? s.raw['등원지'] || s.raw['탑승지'] : null),
-          dropoffLocation: s.dropoffLocation || (s.raw ? s.raw['하차지'] || s.raw['하원지'] : null),
+            boardingLocation: cleanStopLocationName(s.boardingLocation || (s.raw ? s.raw['등원지'] || s.raw['탑승지'] : null)),
+          dropoffLocation: cleanStopLocationName(s.dropoffLocation || (s.raw ? s.raw['하차지'] || s.raw['하원지'] : null)),
           expectedTime: s.raw ? s.raw['예상탑승시간'] || '15:30' : '15:30',
             allergies: s.allergies || (s.raw ? s.raw['알레르기'] : '') || '',
             parentPhone,
@@ -517,8 +517,8 @@ export class TeacherService implements OnModuleInit {
           absent: bStatus === 'ABSENT',
           dropped: bStatus === 'DROPPED',
           boardStatus: bStatus,
-          boardingLocation: s.boardingLocation || (s.raw ? s.raw['등원지'] || s.raw['탑승지'] : null),
-          dropoffLocation: s.dropoffLocation || (s.raw ? s.raw['하차지'] || s.raw['하원지'] : null),
+          boardingLocation: cleanStopLocationName(s.boardingLocation || (s.raw ? s.raw['등원지'] || s.raw['탑승지'] : null)),
+          dropoffLocation: cleanStopLocationName(s.dropoffLocation || (s.raw ? s.raw['하차지'] || s.raw['하원지'] : null)),
           expectedTime: s.raw ? s.raw['예상탑승시간'] || '15:30' : '15:30',
           allergies: s.allergies || (s.raw ? s.raw['알레르기'] : '') || '',
           teacherMemo: s.teacherMemo,
