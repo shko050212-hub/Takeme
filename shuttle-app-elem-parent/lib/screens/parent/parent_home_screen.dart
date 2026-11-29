@@ -249,7 +249,12 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
               if (!mounted || data['lat'] == null || data['lng'] == null) return;
               final vid = (data['vehicleId'] as num?)?.toInt();
               if (vid != null && vid != routeVehicleId) return; // 내 아이 차량 것만
-              if (_isOperating == false) return; // 운행 종료 상태면 버스 위치 띄우지 않음
+              // 운행 종료 상태면 버스 위치를 띄우지 않는다. 다만 방금(2분 안에) 온 위치는 운행 중이라는 증거이므로,
+              // '운행 시작' 신호를 놓쳤더라도 버스를 보여 준다 (예전엔 신호를 놓치면 위치가 영영 무시됐다)
+              if (_isOperating == false) {
+                final ts = DateTime.tryParse('${data['timestamp'] ?? ''}');
+                if (ts == null || DateTime.now().difference(ts.toLocal()).inSeconds.abs() > 120) return;
+              }
               setState(() {
                 _busLat = double.tryParse(data['lat'].toString());
                 _busLng = double.tryParse(data['lng'].toString());

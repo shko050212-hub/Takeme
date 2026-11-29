@@ -720,8 +720,16 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     // 위치는 그 차를 운행하는 사람(기사·차량선생님)만 보낼 수 있다 (가짜 위치 방지)
     if (!(await this.canControlVehicle(client, vehicleId))) return;
 
-    // Mark vehicle as operating
+    // Mark vehicle as operating (이전에 운행 중이 아니었다면 차량 방 학부모 앱에도 '운행 중'을 알린다)
+    const wasOperating = this.operatingVehicles.get(vehicleId) === true;
     this.operatingVehicles.set(vehicleId, true);
+    if (!wasOperating) {
+      this.server.to(`vehicle_${vehicleId}`).emit('vehicleOperatingStatus', {
+        vehicleId,
+        isOperating: true,
+        timestamp: new Date().toISOString(),
+      });
+    }
 
     const vehicle = await this.vehicleRepository.findOne({
       where: { id: vehicleId },

@@ -216,17 +216,8 @@ class NaverRouteMapState extends State<NaverRouteMap> {
             outlineWidth: 2,
           ));
         }
-      } else if (widget.fallbackPoints.length > 1) {
-        overlays.add(NPolylineOverlay(
-          id: 'fallback',
-          coords: widget.fallbackPoints.map((p) => NLatLng(p[0], p[1])).toList(),
-          color: const Color(0xFF3B82F6),
-          width: 4,
-          pattern: const [8, 8],
-          lineCap: NLineCap.round,
-          lineJoin: NLineJoin.round,
-        ));
       }
+      // 도로 경로가 없을 때 정류장을 직선으로 잇던 점선은 그리지 않는다 (실제 길과 달라 혼란을 줌)
 
       // 정류장
       for (var i = 0; i < widget.stops.length; i++) {

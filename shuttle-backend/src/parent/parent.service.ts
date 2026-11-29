@@ -464,6 +464,7 @@ export class ParentService {
         .leftJoinAndSelect('student.parentUser', 'parentUser')
         .leftJoinAndSelect('student.studentUser', 'studentUser')
         .leftJoinAndSelect('student.assignedVehicle', 'vehicle')
+        .leftJoinAndSelect('student.assignedDepartureVehicle', 'depVehicle')
         .leftJoinAndSelect('student.academy', 'academy')
         .where('student.id = :studentId AND (parentUser.email = :email OR studentUser.email = :email)', { studentId, email })
         .getOne();
@@ -474,27 +475,32 @@ export class ParentService {
         .leftJoinAndSelect('student.parentUser', 'parentUser')
         .leftJoinAndSelect('student.studentUser', 'studentUser')
         .leftJoinAndSelect('student.assignedVehicle', 'vehicle')
+        .leftJoinAndSelect('student.assignedDepartureVehicle', 'depVehicle')
         .leftJoinAndSelect('student.academy', 'academy')
         .where('parentUser.email = :email OR studentUser.email = :email', { email })
         .getOne();
     }
 
     if (!student) {
-      student = await this.findStudentByEmailFallback(email, { assignedVehicle: true, academy: true });
-    }
-
-    if (!student || !student.assignedVehicle) {
-      return { routePoints: [], stops: [], academy: null, myChildStop: null, academyPickupPoints: [] };
+      student = await this.findStudentByEmailFallback(email, { assignedVehicle: true, assignedDepartureVehicle: true, academy: true });
     }
 
     const isGohome = direction?.toUpperCase() === 'GOHOME' || direction?.toUpperCase() === 'AFTERNOON' || direction?.toUpperCase() === 'ALIGHTING';
+    // 등원 차량(assignedVehicle)과 하원 차량(assignedDepartureVehicle)이 따로 있다. 오전엔 등원 차, 오후엔 하원 차를 보여 주고,
+    // 한쪽만 배정된 원아는 있는 쪽 차를 쓴다 (예전엔 등원 차만 봐서 하원 차만 있는 원아는 '배정된 차량 없음'으로 나왔다)
+    const routeVehicle = student
+      ? (isGohome ? (student.assignedDepartureVehicle || student.assignedVehicle) : (student.assignedVehicle || student.assignedDepartureVehicle))
+      : null;
+    if (!student || !routeVehicle) {
+      return { routePoints: [], stops: [], academy: null, myChildStop: null, academyPickupPoints: [] };
+    }
 
     // Get all students assigned to this vehicle (소속 유치원 일치 보장)
     const allStudents = await this.studentRepository.find({
-      where: {
-        assignedVehicle: { id: student.assignedVehicle.id },
-        ...(student.academy ? { academy: { id: student.academy.id } } : {})
-      },
+      where: [
+        { assignedVehicle: { id: routeVehicle.id }, ...(student.academy ? { academy: { id: student.academy.id } } : {}) },
+        { assignedDepartureVehicle: { id: routeVehicle.id }, ...(student.academy ? { academy: { id: student.academy.id } } : {}) },
+      ],
       relations: { academy: true }
     });
 
@@ -582,7 +588,7 @@ export class ParentService {
     const parentVisibleStops = stops;
 
     return {
-      vehicleId: student.assignedVehicle.id,
+      vehicleId: routeVehicle.id,
       academy: academy ? {
         latitude: parseFloat(academy.latitude as any),
         longitude: parseFloat(academy.longitude as any),
@@ -600,21 +606,23 @@ export class ParentService {
       .leftJoinAndSelect('student.parentUser', 'parentUser')
       .leftJoinAndSelect('student.studentUser', 'studentUser')
       .leftJoinAndSelect('student.assignedVehicle', 'vehicle')
+      .leftJoinAndSelect('student.assignedDepartureVehicle', 'depVehicle')
       .where('parentUser.email = :email OR studentUser.email = :email', { email })
       .getOne();
 
     if (!student) {
       student = await this.studentRepository.findOne({
         where: { raw: { email } },
-        relations: { assignedVehicle: true }
+        relations: { assignedVehicle: true, assignedDepartureVehicle: true }
       });
     }
 
-    if (!student?.assignedVehicle) {
+    const pathVehicle = student?.assignedVehicle || student?.assignedDepartureVehicle;
+    if (!pathVehicle) {
       return { path: [], progressIndex: 0 };
     }
 
-    return TeacherService.getRoutePathForVehicle(student.assignedVehicle.id);
+    return TeacherService.getRoutePathForVehicle(pathVehicle.id);
   }
 
   async createMessage(email: string, targetRoles: string[], message: string) {
