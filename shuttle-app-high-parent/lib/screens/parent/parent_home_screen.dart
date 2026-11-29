@@ -50,6 +50,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
   // 기사 앱이 위치와 함께 보내는 값: 현재 속도, 다음 정류장 이름과 그곳까지 남은 시간(초)
   double? _busSpeedKmh;
   String? _nextStopName;
+  int? _nextStopStudentId; // 다음 정류장 원아 번호 (이름 대신 받는다. 내 아이인지 비교용)
   int? _nextStopEtaSec;
   // 운행 상태: null = 아직 모름, true = 운행 중, false = 운행 안 함. 이번 화면에서 운행 중을 본 적이 있는지
   bool? _isOperating;
@@ -261,6 +262,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
                 _lastBusUpdate = DateTime.now();
                 _busSpeedKmh = (data['speedKmh'] as num?)?.toDouble();
                 _nextStopName = data['nextStopName']?.toString();
+                _nextStopStudentId = (data['nextStopStudentId'] as num?)?.toInt();
                 _nextStopEtaSec = (data['nextStopEtaSeconds'] as num?)?.toInt();
                 // 위치가 오면 운행 중이다
                 _isOperating = true;
@@ -313,6 +315,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
                   _busLng = null;
                   _nextStopEtaSec = null;
                   _nextStopName = null;
+                  _nextStopStudentId = null;
                 }
               });
             });
@@ -750,7 +753,10 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
 
     // 다음 정류장이 우리 아이 정류장이면 기사 앱의 도로 기준 남은 시간을 그대로 쓴다
     final myNames = [myStop?.rawName, _childInfo?.name].whereType<String>().where((e) => e.isNotEmpty);
-    final nextIsMine = _nextStopName != null && myNames.any((n) => _nextStopName!.contains(n));
+    final myId = _childInfo?.id;
+    final hasNextStop = _nextStopName != null || _nextStopStudentId != null;
+    final nextIsMine = (_nextStopStudentId != null && myId != null && _nextStopStudentId == myId) ||
+        (_nextStopName != null && myNames.any((n) => _nextStopName!.contains(n)));
     final meters = _remainingMeters(destLat, destLng);
     var etaSec = (nextIsMine && destLabel != '유치원' && _nextStopEtaSec != null) ? _nextStopEtaSec! : _etaSeconds(meters);
     if (stale) etaSec = _etaSeconds(meters); // 끊긴 동안은 마지막 위치 기준
@@ -763,7 +769,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
       nextInfo = '유치원으로 가는 중';
     } else if (nextIsMine) {
       nextInfo = '다음 정류장이 우리 아이 $destLabel이에요';
-    } else if (_nextStopName != null) {
+    } else if (hasNextStop) {
       nextInfo = '다른 정류장을 들른 뒤 도착해요';
     } else {
       nextInfo = '$destLabel으로 가는 중';
