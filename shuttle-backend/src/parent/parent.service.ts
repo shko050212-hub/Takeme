@@ -734,14 +734,64 @@ export class ParentService {
     return { success: true };
   }
 
-  async getTodaySchedule(email: string) {
-    const student = await this.studentRepository.createQueryBuilder('student')
+  private async getStudentActiveOverrideAndPending(studentId: number) {
+    const localISOTime = kstDateString();
+    const nowKst = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Seoul' }));
+    let targetDateStr = localISOTime;
+    const dayOfWeek = nowKst.getDay();
+    if (dayOfWeek === 0) {
+      const nextMon = new Date(nowKst);
+      nextMon.setDate(nowKst.getDate() + 1);
+      targetDateStr = nextMon.toISOString().slice(0, 10);
+    } else if (dayOfWeek === 6) {
+      const nextMon = new Date(nowKst);
+      nextMon.setDate(nowKst.getDate() + 2);
+      targetDateStr = nextMon.toISOString().slice(0, 10);
+    }
+
+    const override = await this.overrideRepository.createQueryBuilder('ov')
+      .leftJoinAndSelect('ov.approvalRequest', 'approvalRequest')
+      .where('ov.studentId = :studentId', { studentId })
+      .andWhere(
+        '((ov.startDate <= :targetDate AND ov.endDate >= :targetDate) OR (ov.startDate <= :today AND ov.endDate >= :today))',
+        { targetDate: targetDateStr, today: localISOTime }
+      )
+      .andWhere('ov.overrideType IN (:...types)', { types: [OverrideType.CHANGE_LOCATION, OverrideType.ONE_TIME_BOARDING] })
+      .orderBy('ov.id', 'DESC')
+      .getOne().catch(() => null);
+
+    const pendingRequests = await this.studentRepository.query(`
+      SELECT ar.id, ar.type, ar."targetDate", ar.direction, ar."newAddress", ar."targetVehicleId", v."busNumber" as "busNumber",
+             v."teacherName" as "teacherName", v."teacherPhone" as "teacherPhone"
+      FROM approval_requests ar
+      LEFT JOIN vehicles v ON ar."targetVehicleId" = v.id
+      WHERE ar."studentId" = $1
+        AND ar.status = 'PENDING'
+        AND (ar."targetDate" >= $2 OR ar."targetDate" = $3)
+      ORDER BY ar.id DESC LIMIT 1
+    `, [studentId, localISOTime, targetDateStr]).catch(() => []);
+    const pendingReq = pendingRequests && pendingRequests[0];
+
+    const hasNewerPending = Boolean(
+      pendingReq && (!override || !override.approvalRequest?.id || Number(pendingReq.id) > Number(override.approvalRequest.id))
+    );
+
+    return { override, pendingReq, hasNewerPending, localISOTime, targetDateStr };
+  }
+
+  async getTodaySchedule(email: string, studentId?: number) {
+    const qb = this.studentRepository.createQueryBuilder('student')
       .leftJoinAndSelect('student.parentUser', 'parentUser')
       .leftJoinAndSelect('student.studentUser', 'studentUser')
       .leftJoinAndSelect('student.assignedVehicle', 'vehicle')
       .leftJoinAndSelect('student.schedules', 'schedules')
-      .where('parentUser.email = :email OR studentUser.email = :email', { email })
-      .getOne();
+      .where('(parentUser.email = :email OR studentUser.email = :email)', { email });
+
+    if (studentId) {
+      qb.andWhere('student.id = :studentId', { studentId });
+    }
+
+    const student = await qb.getOne();
 
     if (!student) {
       return null;
@@ -763,19 +813,19 @@ export class ParentService {
       timeString: '15시 30분', // 임시 예상 시간
     };
 
-    const localISOTime = kstDateString();
+    const { override, pendingReq, hasNewerPending, localISOTime } = await this.getStudentActiveOverrideAndPending(student.id);
 
-    const override = await this.overrideRepository.findOne({
-      where: { 
-        student: { id: student.id },
-        startDate: localISOTime,
-        overrideType: OverrideType.CHANGE_LOCATION
-      }
-    });
-
-    if (override) {
+    if (hasNewerPending && pendingReq && pendingReq.newAddress) {
       result.isChanged = true;
-      result.address = override.newAddress || result.address;
+      result.address = pendingReq.newAddress;
+      if (pendingReq.busNumber) {
+        result.vehicleName = pendingReq.busNumber;
+        result.teacherName = pendingReq.teacherName || '';
+        result.teacherPhone = pendingReq.teacherPhone || '';
+      }
+    } else if (override && override.newAddress) {
+      result.isChanged = true;
+      result.address = override.newAddress;
       
       if (override.newVehicleId) {
         const newVehicle = await this.vehicleRepository.findOne({ where: { id: override.newVehicleId } });
@@ -784,6 +834,14 @@ export class ParentService {
           result.teacherName = newVehicle.teacherName;
           result.teacherPhone = newVehicle.teacherPhone;
         }
+      }
+    } else if (pendingReq && pendingReq.newAddress) {
+      result.isChanged = true;
+      result.address = pendingReq.newAddress;
+      if (pendingReq.busNumber) {
+        result.vehicleName = pendingReq.busNumber;
+        result.teacherName = pendingReq.teacherName || '';
+        result.teacherPhone = pendingReq.teacherPhone || '';
       }
     }
 
@@ -816,19 +874,26 @@ export class ParentService {
     }
 
     const allergies = student.allergies || rawObj['알레르기'] || rawObj['알러지'] || '';
+    const { override, pendingReq, hasNewerPending } = await this.getStudentActiveOverrideAndPending(student.id);
+    const effectiveBoardingLoc = (hasNewerPending && pendingReq?.newAddress)
+      ? pendingReq.newAddress
+      : (override?.newAddress || pendingReq?.newAddress || student.boardingLocation || student.address);
+    const effectiveVehicleName = (hasNewerPending && pendingReq?.busNumber)
+      ? pendingReq.busNumber
+      : ((override?.newVehicleId ? (await this.vehicleRepository.findOne({ where: { id: override.newVehicleId } }))?.busNumber : null) || pendingReq?.busNumber || student.assignedVehicle?.busNumber || '차량 미배정');
 
     return {
       id: student.id,
       name: student.adminDisplayName || student.name,
       realName: student.name,
       address: student.address,
-      boardingLocation: student.boardingLocation || student.address,
+      boardingLocation: effectiveBoardingLoc,
       allergies,
       className: rawObj['반명'] || rawObj['반'] || '',
       academyName: student.academy?.name || rawObj['유치원명'] || '',
-      vehicleName: student.assignedVehicle?.busNumber || '차량 미배정',
-      approvalStatus: student.approvalStatus,
-      isNotRiding: !!student.isNotRiding,
+      vehicleName: effectiveVehicleName,
+      approvalStatus: hasNewerPending ? 'PENDING' : (override ? 'APPROVED' : student.approvalStatus),
+      isNotRiding: (override || pendingReq) ? false : !!student.isNotRiding,
     };
   }
 
@@ -846,27 +911,35 @@ export class ParentService {
       if (fb) students.push(fb);
     }
 
-    return students.map(s => {
+    return Promise.all(students.map(async s => {
       let rawObj: any = {};
       if (typeof s.raw === 'string') {
         try { rawObj = JSON.parse(s.raw); } catch (e) { rawObj = {}; }
       } else if (s.raw && typeof s.raw === 'object') {
         rawObj = s.raw;
       }
+      const { override, pendingReq, hasNewerPending } = await this.getStudentActiveOverrideAndPending(s.id);
+      const effectiveBoardingLoc = (hasNewerPending && pendingReq?.newAddress)
+        ? pendingReq.newAddress
+        : (override?.newAddress || pendingReq?.newAddress || s.boardingLocation || s.address);
+      const effectiveVehicleName = (hasNewerPending && pendingReq?.busNumber)
+        ? pendingReq.busNumber
+        : ((override?.newVehicleId ? (await this.vehicleRepository.findOne({ where: { id: override.newVehicleId } }))?.busNumber : null) || pendingReq?.busNumber || s.assignedVehicle?.busNumber || '차량 미배정');
+
       return {
         id: s.id,
         name: s.adminDisplayName || s.name,
         realName: s.name,
         address: s.address,
-        boardingLocation: s.boardingLocation || s.address,
+        boardingLocation: effectiveBoardingLoc,
         allergies: s.allergies || rawObj['알레르기'] || '',
         className: s.className || rawObj['반명'] || rawObj['반'] || '',
         academyName: s.academy?.name || rawObj['유치원명'] || '',
-        vehicleName: s.assignedVehicle?.busNumber || '차량 미배정',
-        approvalStatus: s.approvalStatus,
-        isNotRiding: !!s.isNotRiding,
+        vehicleName: effectiveVehicleName,
+        approvalStatus: hasNewerPending ? 'PENDING' : (override ? 'APPROVED' : s.approvalStatus),
+        isNotRiding: (override || pendingReq) ? false : !!s.isNotRiding,
       };
-    });
+    }));
   }
 
   async updateChildAllergies(email: string, allergies: string) {

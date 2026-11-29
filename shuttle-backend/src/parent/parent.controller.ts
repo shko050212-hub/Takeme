@@ -139,9 +139,13 @@ export class ParentController {
   }
 
   @Get('today-schedule')
-  async getTodaySchedule(@AuthEmail() email: string) {
+  async getTodaySchedule(
+    @AuthEmail() email: string,
+    @Query('studentId') studentIdQuery?: string,
+  ) {
     if (!email) throw new BadRequestException('이메일이 필요합니다.');
-    return this.parentService.getTodaySchedule(email);
+    const studentId = studentIdQuery ? Number(studentIdQuery) : undefined;
+    return this.parentService.getTodaySchedule(email, studentId);
   }
 
   @Get('my-child')
@@ -162,26 +166,6 @@ export class ParentController {
     const email = authEmail || queryEmail;
     if (!email) throw new BadRequestException('이메일이 필요합니다.');
     return this.parentService.getMyChildren(email);
-  }
-
-  /** 자녀의 학생 계정을 만들 초대 코드 발급 (학부모 전용, 보호자 동의 필요) */
-  @Roles('PARENT')
-  @Post('student-invite')
-  async issueStudentInvite(
-    @AuthEmail() email: string,
-    @Body('studentId') studentId?: number,
-    @Body('consent') consent?: boolean,
-  ) {
-    if (!email) throw new BadRequestException('로그인이 필요합니다.');
-    return this.parentService.issueStudentInvite(email, studentId != null ? Number(studentId) : undefined, consent === true);
-  }
-
-  /** 자녀별 학생 계정 상태와 발급해 둔 초대 코드 (학부모 전용) */
-  @Roles('PARENT')
-  @Get('student-invite')
-  async getStudentInvite(@AuthEmail() email: string) {
-    if (!email) throw new BadRequestException('로그인이 필요합니다.');
-    return this.parentService.getStudentInviteStatus(email);
   }
 
   @Post('my-child/allergies')
@@ -217,13 +201,6 @@ export class ParentController {
   async updateChildInfo(@AuthEmail() authEmail: string, @Body() body: any) {
     if (!authEmail) throw new BadRequestException('로그인이 필요합니다.');
     return this.parentService.updateChildInfo(authEmail, body || {});
-  }
-
-  /** 자녀 연결 해제 (원아 기록은 유지, 내 계정과의 연결만 끊는다) */
-  @Post('child-info/unlink')
-  async unlinkChild(@AuthEmail() authEmail: string, @Body() body: any) {
-    if (!authEmail) throw new BadRequestException('로그인이 필요합니다.');
-    return this.parentService.unlinkChild(authEmail, Number(body?.studentId));
   }
 
   @Post('update-phone')

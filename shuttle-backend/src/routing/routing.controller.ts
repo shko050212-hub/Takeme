@@ -46,9 +46,10 @@ export class RoutingController {
     @Headers('x-user-id') userIdHeader?: string,
     @Query('academyId') academyIdQuery?: string,
     @Query('userId') userIdQuery?: string,
+    @Query('date') dateQuery?: string,
   ) {
     const { academyId, userId } = this.resolveAcademyContext(req, academyIdHeader || academyIdQuery, userIdHeader || userIdQuery);
-    return this.routingService.getInitialState(academyId, userId);
+    return this.routingService.getInitialState(academyId, userId, dateQuery);
   }
 
   @Get('export-excel')

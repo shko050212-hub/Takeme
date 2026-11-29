@@ -1454,7 +1454,7 @@ export class RoutingService {
     };
   }
 
-  async getInitialState(academyId?: number, userId?: number) {
+  async getInitialState(academyId?: number, userId?: number, dateQuery?: string) {
     const academy = await this.getAcademy(academyId, userId);
     if (!academy) {
       return { academy: null, buses: [], students: [] };
@@ -1507,6 +1507,20 @@ export class RoutingService {
     });
     // Auto-rollback expired temporary rides (당일 1회 탑승 원아 익일 픽업으로 자동 원복)
     const todayStr = kstDateString();
+    let targetDateStr = dateQuery || todayStr;
+    if (!dateQuery) {
+      const nowKst = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Seoul' }));
+      const dayOfWeek = nowKst.getDay(); // 0: Sun, 6: Sat
+      if (dayOfWeek === 0) {
+        const nextMon = new Date(nowKst);
+        nextMon.setDate(nowKst.getDate() + 1);
+        targetDateStr = nextMon.toISOString().slice(0, 10);
+      } else if (dayOfWeek === 6) {
+        const nextMon = new Date(nowKst);
+        nextMon.setDate(nowKst.getDate() + 2);
+        targetDateStr = nextMon.toISOString().slice(0, 10);
+      }
+    }
     const expiredStudents: Student[] = [];
     for (const st of dbStudents) {
       let parsedRaw: any = {};
@@ -1538,20 +1552,24 @@ export class RoutingService {
       ).catch(() => {});
     }
 
-    // Query active overrides for today (일회성 탑승 및 당일 탑승지 변경 조회)
-    const todayOverrides = await this.scheduleOverrideRepository.find({
-      where: {
-        startDate: LessThanOrEqual(todayStr),
-        endDate: MoreThanOrEqual(todayStr),
-      },
-      relations: { student: true },
-    }).catch(() => []);
+    // Query active overrides (일회성 탑승 및 당일/익영업일 탑승지 변경 조회)
+    const activeOverrides = await this.scheduleOverrideRepository.createQueryBuilder('ov')
+      .leftJoinAndSelect('ov.student', 'student')
+      .leftJoinAndSelect('ov.approvalRequest', 'approvalRequest')
+      .where('(ov.startDate <= :targetDate AND ov.endDate >= :targetDate) OR (ov.startDate <= :today AND ov.endDate >= :today)', {
+        targetDate: targetDateStr,
+        today: todayStr,
+      })
+      .orderBy('ov.id', 'DESC')
+      .getMany().catch(() => []);
     const overrideMap = new Map<number, ScheduleOverride>();
-    for (const ov of todayOverrides) {
-      if (ov.student?.id) overrideMap.set(ov.student.id, ov);
+    for (const ov of activeOverrides) {
+      if (ov.student?.id && !overrideMap.has(ov.student.id)) {
+        overrideMap.set(ov.student.id, ov);
+      }
     }
 
-    // Query pending approval requests for today
+    // Query pending approval requests (미결재 신청 건은 당일 및 이후 예정건 모두 조회하여 원장 지도에 노출)
     const studentIds = dbStudents.map(s => s.id);
     const pendingApprovals: any[] = studentIds.length > 0 ? await this.studentRepository.query(`
       SELECT ar.id, ar."studentId", ar.type, ar."targetDate", ar.direction, ar."newAddress", ar."newLatitude", ar."newLongitude",
@@ -1560,12 +1578,32 @@ export class RoutingService {
       LEFT JOIN vehicles v ON ar."targetVehicleId" = v.id
       WHERE ar."studentId" = ANY($1::int[])
         AND ar.status = 'PENDING'
-        AND ar."targetDate" = $2
-    `, [studentIds, todayStr]).catch(() => []) : [];
+        AND (ar."targetDate" >= $2 OR ar."targetDate" = $3)
+      ORDER BY ar.id DESC
+    `, [studentIds, todayStr, targetDateStr]).catch(() => []) : [];
     const pendingMap = new Map<number, any>();
     for (const p of pendingApprovals) {
-      if (p.studentId) pendingMap.set(Number(p.studentId), p);
+      if (p.studentId && !pendingMap.has(Number(p.studentId))) {
+        pendingMap.set(Number(p.studentId), p);
+      }
     }
+
+    // Query today's attendances (담임교사 출결 현황 조회)
+    let todayAttendances: Attendance[] = [];
+    if (studentIds.length > 0) {
+      todayAttendances = await this.attendanceRepository.createQueryBuilder('att')
+        .leftJoinAndSelect('att.student', 'student')
+        .where('att.studentId IN (:...ids) AND (att.date = :date OR att.date = :targetDate)', { ids: studentIds, date: todayStr, targetDate: targetDateStr })
+        .getMany().catch(() => []);
+    }
+    const attendanceMap = new Map<number, Attendance>();
+    for (const a of todayAttendances) {
+      if (a.student?.id) attendanceMap.set(a.student.id, a);
+    }
+
+    const todaySubmissions = await this.submissionRepository.find({
+      where: { academy: { id: academy.id }, date: todayStr },
+    }).catch(() => []);
 
     let formattedStudents = dbStudents.map(st => {
       let parsedRaw: any = {};
@@ -1578,41 +1616,105 @@ export class RoutingService {
 
       const override = overrideMap.get(st.id);
       const pendingReq = pendingMap.get(st.id);
+      const todayAtt = attendanceMap.get(st.id);
+      const attStatus = todayAtt ? todayAtt.status : (parsedRaw.attendanceStatus || null);
+      const attMemo = todayAtt ? todayAtt.memo : (parsedRaw.attendanceMemo || '');
+      const isAttendanceAbsent = attStatus === AttendanceStatus.ABSENT;
+      const isAttendanceLate = attStatus === AttendanceStatus.LATE;
+
       // 승인 완료된 override 건만 실제 노선 및 탑승지에 적용 (PENDING 상태는 승인 전까지 노선에 선반영하지 않음)
       const isOneTimeBoarding = Boolean(override && override.overrideType === OverrideType.ONE_TIME_BOARDING);
-      const isAbsence = Boolean(override && override.overrideType === OverrideType.ABSENCE);
-      const isLateness = Boolean(override && override.overrideType === OverrideType.LATENESS);
+      const isAbsence = Boolean(
+        isAttendanceAbsent ||
+        (override && override.overrideType === OverrideType.ABSENCE) ||
+        st.boardStatus === 'ABSENT' ||
+        parsedRaw['결석']
+      );
+      const isLateness = Boolean(
+        isAttendanceLate ||
+        (override && override.overrideType === OverrideType.LATENESS)
+      );
       const isPickup = Boolean(override && (override.overrideType === OverrideType.PICKUP || override.overrideType === OverrideType.INDIVIDUAL_DISMISSAL));
       const isNoShuttle = Boolean(override && override.overrideType === OverrideType.NO_SHUTTLE);
 
-      const isNotRiding = isOneTimeBoarding ? false : Boolean(st.isNotRiding || isAbsence || isNoShuttle || parsedRaw['미탑승'] || parsedRaw['차량미탑승']);
+      let effectiveBoardStatus = isAbsence ? 'ABSENT' : (st.boardStatus || 'WAITING');
+
+      const isRideOverride = Boolean(
+        (override && (
+          override.overrideType === OverrideType.ONE_TIME_BOARDING || 
+          override.overrideType === OverrideType.CHANGE_LOCATION
+        )) ||
+        (pendingReq && (
+          pendingReq.type === 'ONE_TIME_BOARDING' ||
+          pendingReq.type === 'CHANGE_LOCATION'
+        ))
+      );
+      const isNotRiding = isRideOverride ? false : Boolean(st.isNotRiding || isAbsence || isNoShuttle || parsedRaw['미탑승'] || parsedRaw['차량미탑승']);
       const needsAddress = !isNotRiding && (!st.address || st.latitude === null || st.latitude === undefined || isNaN(st.latitude) || !st.longitude || isNaN(st.longitude) || !!parsedRaw['주소입력필요']);
 
       const isOneTimeRide = Boolean(
         isOneTimeBoarding ||
+        Boolean(pendingReq) ||
         (override && (override.overrideType === OverrideType.CHANGE_LOCATION || override.overrideType === OverrideType.PICKUP || override.overrideType === OverrideType.LATENESS || override.overrideType === OverrideType.INDIVIDUAL_DISMISSAL)) ||
-        (parsedRaw.isTemporaryRide && (!parsedRaw.temporaryRideDate || parsedRaw.temporaryRideDate === todayStr)) ||
-        (parsedRaw.rideType === 'TODAY_ONLY' && (!parsedRaw.temporaryRideDate || parsedRaw.temporaryRideDate === todayStr)) ||
+        (parsedRaw.isTemporaryRide && (!parsedRaw.temporaryRideDate || parsedRaw.temporaryRideDate === todayStr || parsedRaw.temporaryRideDate === targetDateStr)) ||
+        (parsedRaw.rideType === 'TODAY_ONLY' && (!parsedRaw.temporaryRideDate || parsedRaw.temporaryRideDate === todayStr || parsedRaw.temporaryRideDate === targetDateStr)) ||
         parsedRaw.isTemporaryLocation
       );
 
+      const hasNewerPending = Boolean(
+        pendingReq && (!override || !override.approvalRequest?.id || Number(pendingReq.id) > Number(override.approvalRequest.id))
+      );
+
       let effectiveBusId = st.assignedVehicle ? st.assignedVehicle.id : null;
+      let effectiveDepartureBusId = st.assignedDepartureVehicle ? st.assignedDepartureVehicle.id : (isOneTimeBoarding ? effectiveBusId : null);
       if (isAbsence || isNoShuttle) {
         // 결석 또는 셔틀 미이용 시 해당 호차 탑승자 명단에서 완전 제외
         effectiveBusId = null;
+        effectiveDepartureBusId = null;
+      } else if (hasNewerPending && pendingReq.targetVehicleId) {
+        // 최신 결재 대기 중인 일일 탑승/변경 신청: 신청된 대상 차량으로 임시 배정하여 해당 차량 맵에 노출
+        effectiveBusId = Number(pendingReq.targetVehicleId);
+        if (!pendingReq.direction || pendingReq.direction === 'ALL' || pendingReq.direction === 'AFTERNOON') {
+          effectiveDepartureBusId = Number(pendingReq.targetVehicleId);
+        }
       } else if (override && (override.overrideType === OverrideType.ONE_TIME_BOARDING || override.overrideType === OverrideType.CHANGE_LOCATION) && override.newVehicleId) {
         // 타 차량으로 변경 승인된 경우: 대상 차량으로 배정 변경 (기존 호차에서 빠지고 새 호차로 배정)
         effectiveBusId = override.newVehicleId;
+        if (!override.direction || override.direction === 'ALL' || override.direction === 'AFTERNOON') {
+          effectiveDepartureBusId = override.newVehicleId;
+        }
+      } else if (pendingReq && pendingReq.targetVehicleId) {
+        effectiveBusId = Number(pendingReq.targetVehicleId);
+        if (!pendingReq.direction || pendingReq.direction === 'ALL' || pendingReq.direction === 'AFTERNOON') {
+          effectiveDepartureBusId = Number(pendingReq.targetVehicleId);
+        }
       }
 
       const effectiveVehicle = effectiveBusId
         ? vehicles.find(v => v.id === effectiveBusId)
         : null;
+      const effectiveDepVehicle = effectiveDepartureBusId
+        ? vehicles.find(v => v.id === effectiveDepartureBusId)
+        : null;
 
-      const dailyBoardingLocation = override?.newAddress || st.boardingLocation || '';
-      const dailyDropoffLocation = st.dropoffLocation || parsedRaw['하차지'] || parsedRaw['하원지'] || '';
-      const studentLat = (override && override.latitude) ? Number(override.latitude) : st.latitude;
-      const studentLng = (override && override.longitude) ? Number(override.longitude) : st.longitude;
+      const dailyBoardingLocation = (hasNewerPending && pendingReq.newAddress)
+        ? pendingReq.newAddress
+        : (override?.newAddress || pendingReq?.newAddress || null);
+      const dailyDropoffLocation = (hasNewerPending && (!pendingReq.direction || pendingReq.direction === 'ALL' || pendingReq.direction === 'AFTERNOON') && pendingReq.newAddress)
+        ? pendingReq.newAddress
+        : ((override && (!override.direction || override.direction === 'ALL' || override.direction === 'AFTERNOON') && override.newAddress)
+          ? override.newAddress
+          : null);
+      const studentLat = (hasNewerPending && pendingReq.newLatitude != null && !isNaN(pendingReq.newLatitude))
+        ? Number(pendingReq.newLatitude)
+        : ((override && override.latitude) ? Number(override.latitude) : ((pendingReq?.newLatitude != null && !isNaN(pendingReq.newLatitude)) ? Number(pendingReq.newLatitude) : st.latitude));
+      const studentLng = (hasNewerPending && pendingReq.newLongitude != null && !isNaN(pendingReq.newLongitude))
+        ? Number(pendingReq.newLongitude)
+        : ((override && override.longitude) ? Number(override.longitude) : ((pendingReq?.newLongitude != null && !isNaN(pendingReq.newLongitude)) ? Number(pendingReq.newLongitude) : st.longitude));
+
+      const effectiveBoardingType = isOneTimeBoarding || isOneTimeRide || Boolean(pendingReq)
+        ? 'BOTH'
+        : (parsedRaw['탑승구분'] || (isNotRiding ? 'NONE' : (st.assignedDepartureVehicle && !st.assignedVehicle ? 'AFTERNOON_ONLY' : (!st.assignedDepartureVehicle && st.assignedVehicle ? 'MORNING_ONLY' : 'BOTH'))));
 
       return {
         id: st.id,
@@ -1622,30 +1724,30 @@ export class RoutingService {
         birthDate: st.birthDate || parsedRaw['생년월일'] || parsedRaw['생일'] || '',
         className: st.className || getStudentClassName(st),
         address: st.address || '',
-        boardingLocation: dailyBoardingLocation,
-        dropoffLocation: dailyDropoffLocation,
+        boardingLocation: dailyBoardingLocation || st.boardingLocation || '',
+        dropoffLocation: dailyDropoffLocation || st.dropoffLocation || parsedRaw['하차지'] || parsedRaw['하원지'] || '',
         dailyBoardingLocation,
         dailyDropoffLocation,
         lat: studentLat,
         lng: studentLng,
         isNotRiding,
-        boardingType: parsedRaw['탑승구분'] || (isNotRiding ? 'NONE' : (st.assignedDepartureVehicle && !st.assignedVehicle ? 'AFTERNOON_ONLY' : (!st.assignedDepartureVehicle && st.assignedVehicle ? 'MORNING_ONLY' : 'BOTH'))),
+        boardingType: effectiveBoardingType,
         isOneTimeRide,
-        overrideType: override?.overrideType || (pendingReq ? pendingReq.type : null),
-        overrideReason: override?.reason || null,
+        overrideType: hasNewerPending ? pendingReq.type : (override?.overrideType || (pendingReq ? pendingReq.type : null)),
+        overrideReason: hasNewerPending ? pendingReq.reason : (override?.reason || null),
         isLateness,
         isPickup,
         isAbsence,
-        oneTimeType: override?.overrideType || (pendingReq ? pendingReq.type : (parsedRaw.isTemporaryLocation ? 'CHANGE_LOCATION' : (isOneTimeBoarding ? 'ONE_TIME_BOARDING' : null))),
+        oneTimeType: hasNewerPending ? pendingReq.type : (override?.overrideType || (pendingReq ? pendingReq.type : (parsedRaw.isTemporaryLocation ? 'CHANGE_LOCATION' : (isOneTimeBoarding ? 'ONE_TIME_BOARDING' : null)))),
         addressNeedsInput: needsAddress,
         assignedBusId: effectiveBusId,
-        assignedDepartureBusId: st.assignedDepartureVehicle ? st.assignedDepartureVehicle.id : (isOneTimeBoarding ? effectiveBusId : null),
-        assignedDepartureBusName: st.assignedDepartureVehicle ? st.assignedDepartureVehicle.busNumber : (isOneTimeBoarding && effectiveVehicle ? effectiveVehicle.busNumber : (parsedRaw['하원차량'] || '')),
+        assignedDepartureBusId: effectiveDepartureBusId,
+        assignedDepartureBusName: effectiveDepVehicle ? effectiveDepVehicle.busNumber : (st.assignedDepartureVehicle ? st.assignedDepartureVehicle.busNumber : (isOneTimeBoarding && effectiveVehicle ? effectiveVehicle.busNumber : (parsedRaw['하원차량'] || ''))),
         color: effectiveVehicle ? (effectiveVehicle.colorHex || '#64748b') : '#64748b',
         allergies: st.allergies || parsedRaw['알레르기'] || parsedRaw['알러지'] || '',
         raw: {
           ...parsedRaw,
-          ...(pendingReq ? { approvalStatus: 'PENDING', isPendingApproval: true, pendingRequest: pendingReq } : {})
+          ...(pendingReq ? { approvalStatus: hasNewerPending ? 'PENDING' : 'APPROVED', isPendingApproval: hasNewerPending, pendingRequest: pendingReq } : {})
         },
         parentPhone: st.phone || st.parentUser?.phone || parsedRaw['부모연락처'] || parsedRaw['연락처'] || parsedRaw['보호자연락처'] || parsedRaw['보호자 연락처'] || parsedRaw['전화번호'] || parsedRaw['학부모전화번호'] || '',
         parentName: st.parentUser?.name || parsedRaw['보호자 성함'] || parsedRaw['학부모 성함'] || parsedRaw['학부모명'] || '',
@@ -1654,9 +1756,11 @@ export class RoutingService {
         studentUserId: st.studentUser?.id || null,
         parentUserId: st.parentUser?.id || null,
         isLocked: !!(st.parentUser?.isLocked || st.studentUser?.isLocked),
-        approvalStatus: pendingReq ? 'PENDING' : st.approvalStatus,
+        approvalStatus: hasNewerPending ? 'PENDING' : (override ? 'APPROVED' : st.approvalStatus),
         teacherMemo: st.teacherMemo || '',
-        boardStatus: st.boardStatus || 'WAITING'
+        boardStatus: effectiveBoardStatus,
+        attendanceStatus: attStatus,
+        attendanceMemo: attMemo,
       };
     });
 
@@ -1704,7 +1808,7 @@ export class RoutingService {
       }
     }
 
-    return { academy, buses: formattedVehicles, students: formattedStudents };
+    return { academy, buses: formattedVehicles, students: formattedStudents, attendanceSubmissions: todaySubmissions };
   }
 
   async generateAuthCode(academyId?: number, userId?: number) {
