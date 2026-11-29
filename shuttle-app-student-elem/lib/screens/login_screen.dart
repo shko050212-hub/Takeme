@@ -61,8 +61,8 @@ class _LoginScreenState extends State<LoginScreen> {
         context: context,
         builder: (ctx) => AlertDialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: const Text('학생 전용 앱', style: TextStyle(fontWeight: FontWeight.bold)),
-          content: const Text('본 앱은 [중·고등부 학생 전용 앱]입니다.\n기사님 또는 선생님 계정은 해당 전용 앱을 이용해 주세요.'),
+          title: const Text('초등부 학생 전용 앱', style: TextStyle(fontWeight: FontWeight.bold)),
+          content: const Text('본 앱은 [초등부 학생 전용 앱]입니다.\n기사님 또는 선생님 계정은 해당 전용 앱을 이용해 주세요.'),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
@@ -543,7 +543,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   const SizedBox(height: 6),
                   const Center(
                     child: Text(
-                      '중·고등부 안심 셔틀 & 실시간 통학 플랫폼',
+                      '초등부 안심 셔틀 & 실시간 통학 플랫폼',
                       style: TextStyle(
                         fontSize: 13,
                         color: Color(0xFF64748B),
