@@ -1715,26 +1715,35 @@ export default function MessagePanel({ currentUser, selectedAcademyId, socket, i
     if (room.type === 'PAYMENT_SYSTEM' || room.name === '결재 전용 채널' || room.name === '결제 시스템 방') {
       return '결재 전용 채널';
     }
-    if (room.type === 'NOTIFICATION_SYSTEM' || room.name === '실시간 알림 채널' || room.name === '공지사항' || room.name === '공지사항') {
+    if (room.type === 'NOTIFICATION_SYSTEM' || room.name === '실시간 알림 채널' || room.name === '공지사항') {
       return room.name === 'TakeMe 알림' ? 'TakeMe 알림' : '공지사항';
     }
     if (room.displayName) {
       return room.displayName;
     }
-    if (room.name && room.name !== '1:1 대화' && !room.name.includes('(')) {
-      return room.name;
-    }
 
+    // 1:1 대화방(DIRECT) 또는 2인 대화방의 경우 상대방 이름 우선 표시
     const members = (room.members || []).map((m) => m.user).filter(Boolean);
     const otherMembers = members.filter((u) => u.email !== myUser.email);
 
-    if (otherMembers.length === 0) {
-      return room.name || '나와의 대화';
+    if (room.type === 'DIRECT' || otherMembers.length === 1) {
+      if (otherMembers.length === 1) {
+        const other = otherMembers[0];
+        const roleLabel = other.role === 'STUDENT' ? '학생' : (other.role === 'PARENT' ? '학부모' : (other.role === 'TEACHER' ? '선생님' : ''));
+        const cleanName = other.name || other.email || '상대방';
+        return roleLabel ? `${cleanName} (${roleLabel})` : cleanName;
+      }
+      if (otherMembers.length === 0) {
+        return room.name && !room.name.includes('?') ? room.name : '나와의 대화';
+      }
     }
 
-    if (otherMembers.length === 1) {
-      const other = otherMembers[0];
-      return `${other.name || '상대방'}`;
+    if (room.name && room.name !== '1:1 대화' && !room.name.includes('(') && !room.name.includes('?')) {
+      return room.name;
+    }
+
+    if (otherMembers.length === 0) {
+      return room.name || '나와의 대화';
     }
 
     const names = otherMembers.slice(0, 3).map((u) => u.name || '사용자').join(', ');
@@ -1778,7 +1787,11 @@ export default function MessagePanel({ currentUser, selectedAcademyId, socket, i
     const seenSpecial = new Set();
     return rooms
       .filter((r) => {
+        // TakeMe 개인 알림방(academyId null)은 항상 허용
+        if (r.name === 'TakeMe 알림') return true;
+        // 기관 ID가 지정되어 있고 방의 기관 ID와 다르면 제외
         if (targetAcademyId && r.academyId && Number(r.academyId) !== Number(targetAcademyId)) return false;
+        // 다른 학제가 명시된 방만 제외 (미지정인 경우 같은 기관이면 통과)
         if (r.educationLevel && currentEducationLevel && r.educationLevel !== currentEducationLevel) return false;
         return true;
       })
@@ -1791,7 +1804,7 @@ export default function MessagePanel({ currentUser, selectedAcademyId, socket, i
           if (seenSpecial.has(key)) return false;
           seenSpecial.add(key);
         }
-        const title = getRoomTitle(r).toLowerCase();
+        const title = (getRoomTitle(r) || '').toLowerCase();
         const lastText = (r.latestMessage?.text || '').toLowerCase();
         const q = searchRoomQuery.toLowerCase();
         return !q || title.includes(q) || lastText.includes(q);
@@ -1811,7 +1824,7 @@ export default function MessagePanel({ currentUser, selectedAcademyId, socket, i
         const tB = b.latestMessage ? new Date(b.latestMessage.createdAt).getTime() : new Date(b.updatedAt || b.createdAt).getTime();
         return tB - tA;
       });
-  }, [rooms, searchRoomQuery, currentEducationLevel]);
+  }, [rooms, searchRoomQuery, currentEducationLevel, targetAcademyId]);
 
   // Filter users inside New Chat modal
   const filterUserList = (list) => {
