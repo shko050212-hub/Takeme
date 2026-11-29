@@ -5,6 +5,8 @@ class UserModel {
   final String role;
   final String? token;
   final int? academyId;
+  final String? academyName;
+  final String? educationLevel;
   final String? assignedClass;
 
   UserModel({
@@ -14,6 +16,8 @@ class UserModel {
     required this.role,
     this.token,
     this.academyId,
+    this.academyName,
+    this.educationLevel,
     this.assignedClass,
   });
 
@@ -25,6 +29,8 @@ class UserModel {
       role: json['role'] ?? 'STUDENT',
       token: token ?? json['token'],
       academyId: json['academyId'] is int ? json['academyId'] : int.tryParse(json['academyId']?.toString() ?? ''),
+      academyName: json['academyName']?.toString(),
+      educationLevel: json['educationLevel']?.toString(),
       assignedClass: json['assignedClass'],
     );
   }
@@ -61,6 +67,8 @@ class UserModel {
       'role': role,
       'token': token,
       'academyId': academyId,
+      'academyName': academyName,
+      'educationLevel': educationLevel,
       'assignedClass': assignedClass,
     };
   }

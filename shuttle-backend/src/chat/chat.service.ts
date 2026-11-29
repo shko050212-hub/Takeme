@@ -905,6 +905,13 @@ export class ChatService implements OnModuleInit {
         (room as any).displayName = room.name;
       }
 
+      if (room.academyId) {
+        const acad = await this.academyRepo.findOne({ where: { id: room.academyId } });
+        if (acad?.educationLevel) {
+          (room as any).educationLevel = acad.educationLevel === 'ELEMENTARY' ? '초등부' : (acad.educationLevel === 'MIDDLE_HIGH' ? '중,고등부' : '유치원');
+        }
+      }
+
       deduplicatedRooms.push(room);
     }
 

@@ -329,7 +329,7 @@ class _ChatConversationScreenState extends State<ChatConversationScreen> {
                                       ? const Color(0xFFEA580C)
                                       : text.contains('통학') || text.contains('변동')
                                           ? const Color(0xFF0D9488)
-                                          : const Color(0xFF2563EB),
+                                          : const Color(0xFF059669),
                                 ),
                               ),
                               Text(
@@ -380,11 +380,11 @@ class _ChatConversationScreenState extends State<ChatConversationScreen> {
                               child: const Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Icon(Icons.article, size: 14, color: Color(0xFF2563EB)),
+                                  Icon(Icons.article, size: 14, color: Color(0xFF059669)),
                                   SizedBox(width: 4),
                                   Text(
                                     '게시물 보기 >',
-                                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF2563EB)),
+                                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF059669)),
                                   ),
                                 ],
                               ),
@@ -458,7 +458,7 @@ class _ChatConversationScreenState extends State<ChatConversationScreen> {
                         ),
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                         decoration: const BoxDecoration(
-                          color: Color(0xFF2563EB),
+                          color: Color(0xFF059669),
                           borderRadius: BorderRadius.only(
                             topLeft: Radius.circular(16),
                             topRight: Radius.circular(4),
@@ -662,7 +662,7 @@ class _ChatConversationScreenState extends State<ChatConversationScreen> {
             // Message List
             Expanded(
               child: _isLoading
-                  ? const Center(child: CircularProgressIndicator(color: Color(0xFF2563EB)))
+                  ? const Center(child: CircularProgressIndicator(color: Color(0xFF059669)))
                   : (_loadError != null && _messages.isEmpty)
                       ? LoadErrorView(
                           title: '메시지를 불러오지 못했습니다.',
@@ -779,7 +779,7 @@ class _ChatConversationScreenState extends State<ChatConversationScreen> {
                       width: 42,
                       height: 42,
                       decoration: BoxDecoration(
-                        color: _isSending ? const Color(0xFF94A3B8) : const Color(0xFF2563EB),
+                        color: _isSending ? const Color(0xFF94A3B8) : const Color(0xFF059669),
                         shape: BoxShape.circle,
                       ),
                       child: IconButton(

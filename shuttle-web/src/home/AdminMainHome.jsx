@@ -69,8 +69,8 @@ export default function AdminMainHome({
             const roomData = await roomRes.json();
             const safeRooms = (Array.isArray(roomData) ? roomData : []).filter(r => {
               if (r.academyId && Number(r.academyId) !== Number(academy.id)) return false;
-              const rLevel = r.educationLevel || '유치원';
-              return rLevel === activeEducationLevel;
+              if (r.educationLevel && activeEducationLevel && r.educationLevel !== activeEducationLevel) return false;
+              return true;
             });
             setChatRooms(safeRooms);
           }

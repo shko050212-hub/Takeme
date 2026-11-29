@@ -53,3 +53,26 @@ export function hasAssignedClass(value?: string | null): boolean {
   return v.length > 0 && v !== '미배정';
 }
 
+/**
+ * 정류장/탑승지/하차지 명칭에서 엑셀이나 과거 데이터에 하드코딩된 호차 접두사·태그 제거
+ * 현재 변경된 호차와 모순되는 명칭이 노출되지 않도록 순수 정류장 명칭으로 정제한다.
+ * 예: "[2호차] 래미안 정문" -> "래미안 정문"
+ * 예: "(2호차) 스타벅스 앞" -> "스타벅스 앞"
+ * 예: "2호차 롯데캐슬 101동" -> "롯데캐슬 101동"
+ */
+export function cleanStopLocationName(loc?: string | null): string {
+  if (!loc || typeof loc !== 'string') return '';
+  let cleaned = loc.trim();
+  // 1. [N호차], (N호차), [N호], (N호) 제거
+  cleaned = cleaned.replace(/^[\[\(]\s*\d+\s*호차?\s*[\]\)]\s*/g, '');
+  cleaned = cleaned.replace(/[\[\(]\s*\d+\s*호차?\s*[\]\)]/g, '').trim();
+  // 2. "N호차 " 접두사 제거 (예: "2호차 롯데캐슬")
+  cleaned = cleaned.replace(/^\d+\s*호차?\s+/g, '').trim();
+  // 3. 만약 호차 번호만 단독으로 적혀 있던 경우
+  if (!cleaned || /^\d+\s*호차?$/.test(cleaned)) {
+    return '기본 정류장';
+  }
+  return cleaned;
+}
+
+
