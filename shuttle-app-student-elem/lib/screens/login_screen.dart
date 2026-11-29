@@ -50,6 +50,28 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     }
 
+    // 초등부 학생 전용 앱: 학령(educationLevel) 검증
+    final eduLevel = (user.educationLevel ?? '').trim();
+    final isElementary = eduLevel.contains('초등') || eduLevel.toUpperCase().contains('ELEM');
+    if (eduLevel.isNotEmpty && !isElementary) {
+      ApiService().logout();
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Text('소속 기관 안내', style: TextStyle(fontWeight: FontWeight.bold)),
+          content: Text('본 앱은 [초등부 학생 전용 앱]입니다.\n\n회원님의 소속은 [$eduLevel]이므로 해당 전용 앱을 이용해 주시기 바랍니다.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('확인', style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
     if (user.role == 'PARENT' || user.role == 'STUDENT') {
       Navigator.pushReplacement(
         context,

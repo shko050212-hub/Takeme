@@ -108,6 +108,30 @@ class StudentInitialRouterScreen extends StatelessWidget {
 
     final user = api.currentUser!;
     final role = user.role;
+    final eduLevel = (user.educationLevel ?? '').trim();
+    final isElementary = eduLevel.contains('초등') || eduLevel.toUpperCase().contains('ELEM');
+
+    if (eduLevel.isNotEmpty && !isElementary) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        api.logout();
+        showDialog(
+          context: context,
+          barrierDismissible: false,
+          builder: (ctx) => AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: const Text('소속 기관 안내', style: TextStyle(fontWeight: FontWeight.bold)),
+            content: Text('본 앱은 [초등부 학생 전용 앱]입니다.\n\n회원님의 소속은 [$eduLevel]이므로 해당 전용 앱을 이용해 주시기 바랍니다.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('확인', style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ],
+          ),
+        );
+      });
+      return const LoginScreen();
+    }
 
     if (role == 'STUDENT' || role == 'PARENT') {
       return const StudentHomeScreen();
