@@ -252,6 +252,7 @@ export class TeacherController {
     return this.teacherService.readMessage(email, messageId);
   }
 
+  @Roles('DRIVER', 'TEACHER', 'ACADEMY_ADMIN', 'SUPER_ADMIN')
   @Get('academy/attendance-today')
   async getAcademyAttendanceToday(
     @Query('academyId') academyId: string,
