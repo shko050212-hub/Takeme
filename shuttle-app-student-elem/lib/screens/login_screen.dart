@@ -126,7 +126,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  const Icon(Icons.computer, size: 48, color: Color(0xFF2563EB)),
+                  const Icon(Icons.computer, size: 48, color: Color(0xFF059669)),
                   const SizedBox(height: 12),
                   const Text(
                     '본 계정은 웹기반 계정입니다.',
@@ -149,7 +149,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                     child: Text(
                       '$remainingSeconds초 후 로그인 화면으로 돌아갑니다.',
-                      style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF2563EB), fontSize: 13),
+                      style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF059669), fontSize: 13),
                     ),
                   ),
                 ],
@@ -163,7 +163,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       Navigator.pop(ctx);
                     },
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF4338CA),
+                      backgroundColor: const Color(0xFF059669),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                       padding: const EdgeInsets.symmetric(vertical: 12),
                     ),
@@ -337,7 +337,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             }
                           },
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF4338CA),
+                      backgroundColor: const Color(0xFF059669),
                       foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(vertical: 12),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
@@ -428,7 +428,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 _showError(res['message'] ?? 'OTP 인증에 실패했습니다.');
               }
             },
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF4338CA)),
+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF059669)),
             child: const Text('인증 및 로그인', style: TextStyle(color: Colors.white)),
           ),
         ],
@@ -499,7 +499,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 _showError(res['message'] ?? 'OTP 인증에 실패했습니다.');
               }
             },
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF4338CA)),
+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF059669)),
             child: const Text('완료', style: TextStyle(color: Colors.white)),
           ),
         ],
@@ -528,11 +528,11 @@ class _LoginScreenState extends State<LoginScreen> {
                       width: 68,
                       height: 68,
                       decoration: BoxDecoration(
-                        color: const Color(0xFF4338CA),
+                        color: const Color(0xFF059669),
                         borderRadius: BorderRadius.circular(20),
                         boxShadow: [
                           BoxShadow(
-                            color: const Color(0xFF4338CA).withValues(alpha: 0.3),
+                            color: const Color(0xFF059669).withValues(alpha: 0.3),
                             blurRadius: 12,
                             offset: const Offset(0, 4),
                           )
@@ -604,7 +604,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                       focusedBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(14),
-                        borderSide: const BorderSide(color: Color(0xFF2563EB), width: 1.5),
+                        borderSide: const BorderSide(color: Color(0xFF059669), width: 1.5),
                       ),
                     ),
                   ),
@@ -649,7 +649,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                       focusedBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(14),
-                        borderSide: const BorderSide(color: Color(0xFF2563EB), width: 1.5),
+                        borderSide: const BorderSide(color: Color(0xFF059669), width: 1.5),
                       ),
                     ),
                   ),
@@ -659,7 +659,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   ElevatedButton(
                     onPressed: _isLoading ? null : _handleLogin,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF4338CA),
+                      backgroundColor: const Color(0xFF059669),
                       disabledBackgroundColor: const Color(0xFF93C5FD),
                       padding: const EdgeInsets.symmetric(vertical: 16),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -699,7 +699,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w800,
-                            color: Color(0xFF2563EB),
+                            color: Color(0xFF059669),
                           ),
                         ),
                       ),

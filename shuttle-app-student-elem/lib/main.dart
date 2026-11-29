@@ -35,8 +35,8 @@ class TakeMeStudentApp extends StatelessWidget {
       theme: ThemeData(
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF0284C7), // Bright Ocean Sky Blue for Elementary
-          primary: const Color(0xFF0284C7),
+          seedColor: const Color(0xFF059669), // Emerald Green for Elementary
+          primary: const Color(0xFF059669),
           surface: const Color(0xFFF8FAFC),
         ),
         scaffoldBackgroundColor: const Color(0xFFF8FAFC),
@@ -73,12 +73,12 @@ class TakeMeStudentApp extends StatelessWidget {
           ),
           focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: Color(0xFF4338CA), width: 1.5),
+            borderSide: const BorderSide(color: Color(0xFF059669), width: 1.5),
           ),
         ),
         elevatedButtonTheme: ElevatedButtonThemeData(
           style: ElevatedButton.styleFrom(
-            backgroundColor: const Color(0xFF4338CA),
+            backgroundColor: const Color(0xFF059669),
             foregroundColor: Colors.white,
             elevation: 0,
             shape: RoundedRectangleBorder(

@@ -154,7 +154,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 Navigator.pop(ctx);
                 Navigator.pop(context);
               },
-              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF2563EB)),
+              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF059669)),
               child: const Text('로그인으로 이동', style: TextStyle(color: Colors.white)),
             ),
           ],
@@ -227,11 +227,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     ),
                     child: const Row(
                       children: [
-                        Icon(Icons.family_restroom_rounded, color: Color(0xFF2563EB), size: 22),
+                        Icon(Icons.family_restroom_rounded, color: Color(0xFF059669), size: 22),
                         SizedBox(width: 10),
                         Text(
                           '학부모님 전용 회원가입',
-                          style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF2563EB), fontSize: 14),
+                          style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF059669), fontSize: 14),
                         ),
                       ],
                     ),
@@ -316,7 +316,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       ElevatedButton(
                         onPressed: _isEmailVerified || _isLoading ? null : _handleSendVerification,
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF2563EB),
+                          backgroundColor: const Color(0xFF059669),
                           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                           elevation: 0,
@@ -389,7 +389,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   ElevatedButton(
                     onPressed: _isLoading ? null : _handleRegister,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF2563EB),
+                      backgroundColor: const Color(0xFF059669),
                       disabledBackgroundColor: const Color(0xFF93C5FD),
                       padding: const EdgeInsets.symmetric(vertical: 16),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -441,7 +441,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: Color(0xFF2563EB), width: 1.5),
+          borderSide: const BorderSide(color: Color(0xFF059669), width: 1.5),
         ),
       ),
     );

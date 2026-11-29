@@ -142,7 +142,7 @@ export default function MessagePanel({ currentUser, selectedAcademyId, socket, i
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
-          return parsed.filter(r => (r.educationLevel || '유치원') === currentEducationLevel);
+          return parsed.filter(r => !r.educationLevel || r.educationLevel === currentEducationLevel);
         }
       }
     } catch (_) {}
@@ -531,7 +531,7 @@ export default function MessagePanel({ currentUser, selectedAcademyId, socket, i
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          const valid = parsed.filter(r => (r.educationLevel || '유치원') === currentEducationLevel);
+          const valid = parsed.filter(r => !r.educationLevel || r.educationLevel === currentEducationLevel);
           setRooms(valid);
           if (!activeRoomRef.current && valid.length > 0) {
             setActiveRoom(valid[0]);
@@ -691,11 +691,11 @@ export default function MessagePanel({ currentUser, selectedAcademyId, socket, i
       });
       if (res.ok) {
         const data = await res.json();
-        // 학제 및 기관 일치 엄격 검증 필터
+        // 학제 및 기관 일치 검증 필터: 같은 기관(targetAcademyId)의 방이거나, 학제가 일치하는 방 표시
         const filtered = (data || []).filter((r) => {
-          if (r.academyId && Number(r.academyId) !== Number(targetAcademyId)) return false;
-          const roomLevel = r.educationLevel || '유치원';
-          return roomLevel === currentEducationLevel;
+          if (r.academyId && targetAcademyId && Number(r.academyId) !== Number(targetAcademyId)) return false;
+          if (r.educationLevel && currentEducationLevel && r.educationLevel !== currentEducationLevel) return false;
+          return true;
         });
         setRooms(filtered);
         try {
@@ -1779,8 +1779,8 @@ export default function MessagePanel({ currentUser, selectedAcademyId, socket, i
     return rooms
       .filter((r) => {
         if (targetAcademyId && r.academyId && Number(r.academyId) !== Number(targetAcademyId)) return false;
-        const roomLevel = r.educationLevel || '유치원';
-        return roomLevel === currentEducationLevel;
+        if (r.educationLevel && currentEducationLevel && r.educationLevel !== currentEducationLevel) return false;
+        return true;
       })
       .filter((r) => {
         if (r.type === 'PAYMENT_SYSTEM') {
