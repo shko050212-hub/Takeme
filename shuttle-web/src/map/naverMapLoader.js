@@ -4,51 +4,32 @@
 const CLIENT_ID = (import.meta.env.VITE_NAVER_MAP_CLIENT_ID || 'rkujgmpp4p').trim();
 const AUTH_FAIL_KEY = 'naverMapAuthFailed';
 
-export function isNaverMapEnabled() {
-  return typeof window !== 'undefined' && window.__useNaverMap === true && !!(window.naver && window.naver.maps && window.naver.maps.Map);
-}
-
-function authFailedBefore() {
-  try {
-    return sessionStorage.getItem(AUTH_FAIL_KEY) === '1';
-  } catch {
-    return false;
+// 언제나 이전 실패 세션 스토리지를 지워 사용자 브라우저가 옛날 실패 상태에 갇히지 않도록 한다.
+try {
+  if (typeof window !== 'undefined') {
+    sessionStorage.removeItem(AUTH_FAIL_KEY);
   }
+} catch {}
+
+export function isNaverMapEnabled() {
+  if (typeof window === 'undefined') return false;
+  if (window.__forceLeaflet === true) return false;
+  return !!(window.naver && window.naver.maps && window.naver.maps.Map);
 }
 
 /** 앱을 그리기 전에 한 번 부른다. 네이버 지도를 쓸 수 있으면 true. */
 export function loadNaverMap(timeoutMs = 6000) {
   if (typeof window === 'undefined') return Promise.resolve(false);
-  window.__useNaverMap = false;
+  window.__forceLeaflet = false;
+  window.__useNaverMap = true;
 
-  // URL에 retry_naver=1 이 있으면 실패 플래그 초기화
-  if (window.location.search.includes('retry_naver=1')) {
-    try {
-      sessionStorage.removeItem(AUTH_FAIL_KEY);
-    } catch {
-      /* 무시 */
-    }
-  }
+  try {
+    sessionStorage.removeItem(AUTH_FAIL_KEY);
+  } catch {}
 
   // 이미 window.naver.maps 가 로드되어 있는 경우
-  if (window.naver && window.naver.maps && window.naver.maps.Map && !authFailedBefore()) {
-    window.__useNaverMap = true;
+  if (window.naver && window.naver.maps && window.naver.maps.Map) {
     return Promise.resolve(true);
-  }
-
-  if (!CLIENT_ID) {
-    console.info('[map] 네이버 지도 Client ID가 없어 OpenStreetMap을 사용합니다.');
-    return Promise.resolve(false);
-  }
-
-  // 이전에 인증에 실패한 도메인이면 OpenStreetMap으로 즉시 폴백
-  if (authFailedBefore()) {
-    console.info(
-      '[map] NCP 콘솔에 도메인(' +
-        window.location.origin +
-        ')이 등록되지 않았거나 인증에 실패하여 OpenStreetMap으로 표시합니다. (NCP 등록 후에는 새 탭 또는 ?retry_naver=1 로 확인)'
-    );
-    return Promise.resolve(false);
   }
 
   // 네이버 지도 인증 실패 시 호출되는 전역 콜백 (NCP 콘솔의 Web 서비스 URL 미등록 등)
@@ -58,11 +39,7 @@ export function loadNaverMap(timeoutMs = 6000) {
         window.location.origin +
         ')를 등록해야 합니다.'
     );
-    try {
-      sessionStorage.setItem(AUTH_FAIL_KEY, '1');
-    } catch {
-      /* 무시 */
-    }
+    window.__forceLeaflet = true;
     window.__useNaverMap = false;
   };
 

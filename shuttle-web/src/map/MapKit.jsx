@@ -45,11 +45,6 @@ class MapErrorBoundary extends Component {
   }
   componentDidCatch(err) {
     console.warn('[map] 네이버 지도 렌더링 중 오류 발생, OpenStreetMap으로 안전하게 전환합니다:', err);
-    try {
-      sessionStorage.setItem('naverMapAuthFailed', '1');
-    } catch {
-      /* 무시 */
-    }
   }
   render() {
     if (this.state.hasError) {
