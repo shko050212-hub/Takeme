@@ -524,10 +524,12 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     // 2. 기사용 앱 전용 알림: 차량 룸(vehicle_{id})으로 TTS 음성 및 출발 신호 전송
     if (data.vehicleId) {
       const room = `vehicle_${data.vehicleId}`;
-      // 기사 네비게이션 TTS 음성 안내
-      this.server.to(room).emit('driverTts', {
+      // 기사 네비게이션 TTS 음성 안내 (driverTts / driverTTS 호환 브로드캐스트)
+      const ttsPayload = {
         message: `${data.vehicleName} 모든 원아가 탑승을 완료했습니다. 안전 운행해 주세요.`,
-      });
+      };
+      this.server.to(room).emit('driverTts', ttsPayload);
+      this.server.to(room).emit('driverTTS', ttsPayload);
       // 기사 네비게이션 "출발 가능" 배너 알림
       this.server.to(room).emit('driverDepartSignal', {
         vehicleId: data.vehicleId,

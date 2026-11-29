@@ -1,16 +1,25 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/date_symbol_data_local.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'services/api_service.dart';
+import 'services/local_push.dart';
+import 'services/push_navigation.dart';
+import 'services/push_notification_service.dart';
 import 'screens/login_screen.dart';
 import 'screens/student/student_home_screen.dart';
 import 'utils/network_helper.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // 앱이 꺼져 있을 때 오는 푸시를 받기 위한 백그라운드 핸들러
+  FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
   setupNetworkSecurity();
   await initializeDateFormatting('ko_KR', null);
   await ApiService().init();
+  // 로컬 푸시 및 Firebase 알림 초기화 (알림 권한 요청 팝업 포함)
+  await LocalPush.instance.init();
+  await PushNotificationService().initialize();
   runApp(const TakeMeStudentApp());
 }
 
@@ -20,6 +29,7 @@ class TakeMeStudentApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: appNavigatorKey, // 푸시 알림 클릭 시 화면 이동용
       title: 'TakeMe 초등학생 통학',
       debugShowCheckedModeBanner: false,
       localizationsDelegates: const [

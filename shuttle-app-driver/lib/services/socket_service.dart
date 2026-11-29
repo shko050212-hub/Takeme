@@ -207,10 +207,9 @@ class SocketService {
     });
   }
 
-  /// 차량선생님 학부모 메시지 응답 등에 따른 기사 음성 안내 수신
+  /// 차량선생님 학부모 메시지 응답 및 전원 탑승 완료 등에 따른 기사 음성 안내 수신 (driverTTS / driverTts 모두 호환)
   void onDriverTts(Function(Map<String, dynamic> data) callback) {
-    _socket?.off('driverTTS');
-    _socket?.on('driverTTS', (data) {
+    void handleTts(dynamic data) {
       if (data is Map<String, dynamic>) {
         callback(data);
       } else if (data is Map) {
@@ -218,7 +217,12 @@ class SocketService {
       } else {
         callback(<String, dynamic>{});
       }
-    });
+    }
+
+    _socket?.off('driverTTS');
+    _socket?.off('driverTts');
+    _socket?.on('driverTTS', handleTts);
+    _socket?.on('driverTts', handleTts);
   }
 
   void onNotificationReceived(Function(Map<String, dynamic> data) callback) {

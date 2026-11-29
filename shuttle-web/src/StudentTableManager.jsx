@@ -120,6 +120,7 @@ export default function StudentTableManager({
       const gender = overrides.gender !== undefined ? overrides.gender : (st.gender || raw['성별'] || '');
       const className = overrides.className !== undefined ? overrides.className : (st.className || raw['반명'] || raw['반'] || '');
       const phone = overrides.phone !== undefined ? overrides.phone : (st.parentPhone || st.phone || raw['부모연락처'] || raw['학부모연락처'] || raw['연락처'] || '');
+      const memo = overrides.teacherMemo !== undefined ? overrides.teacherMemo : (st.teacherMemo || raw['비고'] || raw['특이사항'] || raw['메모'] || '');
       const inBusId = overrides.inBusId !== undefined ? overrides.inBusId : (inSched?.assignedVehicle?.id || st.assignedBusId || '');
       const outBusId = overrides.outBusId !== undefined ? overrides.outBusId : (outSched?.assignedVehicle?.id || st.assignedBusId || '');
 
@@ -129,6 +130,7 @@ export default function StudentTableManager({
         currentBirthDate: birthDate,
         currentClass: className,
         currentPhone: phone,
+        currentMemo: memo,
         currentInBusId: inBusId ? Number(inBusId) : null,
         currentOutBusId: outBusId ? Number(outBusId) : null,
         isModified: !!editedRows[st.id],
@@ -140,7 +142,8 @@ export default function StudentTableManager({
       list = list.filter(s =>
         (s.name && s.name.toLowerCase().includes(q)) ||
         (s.currentClass && s.currentClass.toLowerCase().includes(q)) ||
-        (s.currentPhone && s.currentPhone.includes(q))
+        (s.currentPhone && s.currentPhone.includes(q)) ||
+        (s.currentMemo && s.currentMemo.toLowerCase().includes(q))
       );
     }
 
@@ -363,13 +366,14 @@ export default function StudentTableManager({
               <th className="py-3 px-3 w-32">등원 차량</th>
               <th className="py-3 px-3 w-32">하원 차량</th>
               <th className="py-3 px-3">주소 / 탑승지</th>
+              <th className="py-3 px-3 w-44">교사 메모 / 특이사항</th>
               <th className="py-3 px-3 w-20 text-center">상태</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 font-normal">
             {filteredAndSortedStudents.length === 0 ? (
               <tr>
-                <td colSpan={11} className="py-12 text-center text-slate-400 font-medium">
+                <td colSpan={12} className="py-12 text-center text-slate-400 font-medium">
                   검색 조건에 일치하는 원아가 없습니다.
                 </td>
               </tr>
@@ -497,6 +501,18 @@ export default function StudentTableManager({
                       ) : (
                         st.boardingLocation || st.address || '-'
                       )}
+                    </td>
+
+                    {/* 교사 메모 / 특이사항 */}
+                    <td className="py-2.5 px-3">
+                      <input
+                        type="text"
+                        placeholder="특이사항 메모 입력"
+                        value={st.currentMemo || ''}
+                        onChange={e => handleFieldChange(st.id, 'teacherMemo', e.target.value)}
+                        className="w-full px-2 py-1 bg-white border border-slate-200 rounded-md text-xs text-slate-700 focus:ring-1 focus:ring-blue-500"
+                        title={st.currentMemo || ''}
+                      />
                     </td>
 
                     {/* 상태 */}

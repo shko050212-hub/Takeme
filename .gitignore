@@ -24,3 +24,5 @@ uploads/
 secrets.json
 .dart_tool/
 **/.dart_tool/
+.gradle/
+**/.gradle/

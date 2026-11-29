@@ -1,0 +1,196 @@
+import 'dart:convert';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:http/http.dart' as http;
+import '../config.dart';
+import 'api_service.dart';
+import 'push_navigation.dart';
+
+/// 앱이 꺼져 있거나 백그라운드일 때 받은 푸시 백그라운드 핸들러
+@pragma('vm:entry-point')
+Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
+  await Firebase.initializeApp();
+  debugPrint('[PushNotificationService] Background message: ${message.messageId}');
+}
+
+const String kPushChannelId = 'takeme_push_channel';
+
+class PushNotificationService {
+  static final PushNotificationService _instance = PushNotificationService._internal();
+  factory PushNotificationService() => _instance;
+  PushNotificationService._internal();
+
+  final FlutterLocalNotificationsPlugin _localNotifications = FlutterLocalNotificationsPlugin();
+  bool _initialized = false;
+  String? _lastToken;
+
+  Future<void> initialize() async {
+    if (_initialized) return;
+    _initialized = true;
+
+    try {
+      await Firebase.initializeApp();
+      FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+
+      // Setup Local Notifications
+      const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
+      const iosInit = DarwinInitializationSettings();
+      const initSettings = InitializationSettings(android: androidInit, iOS: iosInit);
+
+      await _localNotifications.initialize(
+        initSettings,
+        onDidReceiveNotificationResponse: (response) {
+          debugPrint('[LocalNoti] Clicked notification: ${response.payload}');
+          PushNavigation.onPayload(response.payload);
+        },
+      );
+
+      // Create Android Notification Channel
+      const androidChannel = AndroidNotificationChannel(
+        kPushChannelId,
+        'TakeMe 알림',
+        description: 'TakeMe 통학차량 및 알림장 실시간 푸시 채널',
+        importance: Importance.max,
+        playSound: true,
+      );
+
+      await _localNotifications
+          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+          ?.createNotificationChannel(androidChannel);
+
+      // 안드로이드 13+ 알림 허용 시스템 팝업 요청
+      await _localNotifications
+          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+          ?.requestNotificationsPermission();
+
+      // Firebase 알림 권한 요청 (iOS & Android)
+      final settings = await FirebaseMessaging.instance.requestPermission(
+        alert: true,
+        badge: true,
+        sound: true,
+      );
+      debugPrint('[PushNotificationService] Permission status: ${settings.authorizationStatus}');
+
+      // Foreground message listener
+      FirebaseMessaging.onMessage.listen((RemoteMessage message) {
+        final title = _firstText([message.notification?.title, message.data['title']]) ?? 'TakeMe 알림';
+        final body = _firstText([message.notification?.body, message.data['body'], message.data['message']]) ?? '';
+        debugPrint('[PushNotificationService] Foreground message: $title / $body');
+
+        showNotification(
+          title: title,
+          body: body,
+          payload: jsonEncode(message.data),
+        );
+      });
+
+      // 알림을 눌러 앱을 열었을 때 (백그라운드)
+      FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
+        debugPrint('[PushNotificationService] onMessageOpenedApp: ${message.data}');
+        PushNavigation.onTap(Map<String, dynamic>.from(message.data));
+      });
+
+      // 앱이 꺼져 있다가 알림을 눌러 켜졌을 때
+      FirebaseMessaging.instance.getInitialMessage().then((RemoteMessage? message) {
+        if (message != null) {
+          debugPrint('[PushNotificationService] getInitialMessage: ${message.data}');
+          PushNavigation.onTap(Map<String, dynamic>.from(message.data), coldStart: true);
+        }
+      });
+
+      // Token refresh listener
+      FirebaseMessaging.instance.onTokenRefresh.listen((token) {
+        _lastToken = token;
+        debugPrint('[PushNotificationService] FCM Token refreshed: $token');
+        registerTokenWithServer(token);
+      });
+
+      // Register initial token
+      final token = await FirebaseMessaging.instance.getToken();
+      if (token != null) {
+        _lastToken = token;
+        debugPrint('[PushNotificationService] Initial FCM Token: $token');
+        await registerTokenWithServer(token);
+      }
+    } catch (e) {
+      debugPrint('[PushNotificationService] Initialize error: $e');
+    }
+  }
+
+  static String? _firstText(List<Object?> values) {
+    for (final v in values) {
+      final t = v?.toString().trim();
+      if (t != null && t.isNotEmpty) return t;
+    }
+    return null;
+  }
+
+  /// Show notification banner via FlutterLocalNotifications
+  Future<void> showNotification({
+    required String title,
+    required String body,
+    String? payload,
+  }) async {
+    final cleanBody = body.trim();
+    if (cleanBody.isEmpty) return;
+
+    try {
+      const androidDetails = AndroidNotificationDetails(
+        kPushChannelId,
+        'TakeMe 알림',
+        channelDescription: 'TakeMe 통학차량 및 알림장 실시간 푸시 채널',
+        importance: Importance.max,
+        priority: Priority.high,
+        playSound: true,
+      );
+      const iosDetails = DarwinNotificationDetails();
+      const details = NotificationDetails(android: androidDetails, iOS: iosDetails);
+
+      await _localNotifications.show(
+        DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        title,
+        cleanBody,
+        details,
+        payload: payload,
+      );
+    } catch (e) {
+      debugPrint('[PushNotificationService] Show notification error: $e');
+    }
+  }
+
+  /// Register FCM token with backend
+  Future<void> registerTokenWithServer([String? token]) async {
+    final tokenToRegister = token ?? _lastToken;
+    if (tokenToRegister == null || tokenToRegister.isEmpty) return;
+
+    final authToken = ApiService().token;
+    if (authToken == null || authToken.isEmpty) {
+      debugPrint('[PushNotificationService] User not logged in, token registration postponed.');
+      return;
+    }
+
+    try {
+      final url = Uri.parse('${AppConfig.apiHost}/me/device-token');
+      final res = await http.post(
+        url,
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $authToken',
+        },
+        body: jsonEncode({
+          'deviceToken': tokenToRegister,
+          'platform': defaultTargetPlatform == TargetPlatform.iOS ? 'ios' : 'android',
+        }),
+      );
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        debugPrint('[PushNotificationService] Device token registered successfully!');
+      } else {
+        debugPrint('[PushNotificationService] Failed to register token: ${res.statusCode} ${res.body}');
+      }
+    } catch (e) {
+      debugPrint('[PushNotificationService] Register token error: $e');
+    }
+  }
+}

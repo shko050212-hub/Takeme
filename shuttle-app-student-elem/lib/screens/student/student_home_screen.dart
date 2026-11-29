@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../../services/api_service.dart';
 import '../../services/socket_service.dart';
+import '../../services/local_push.dart';
+import '../../services/push_notification_service.dart';
 import '../../models/student_model.dart';
 import '../../models/route_model.dart';
 import '../../widgets/kakao_map_view.dart';
@@ -37,6 +39,9 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
   @override
   void initState() {
     super.initState();
+    // 안드로이드 13+ 알림 허용 시스템 팝업 요청 및 FCM 기기 토큰 서버 등록
+    LocalPush.instance.requestPermission();
+    PushNotificationService().registerTokenWithServer();
     _loadAllData();
     _loadUnreadCount();
     _notificationPollTimer = Timer.periodic(const Duration(seconds: 30), (_) {
@@ -130,6 +135,42 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
           } catch (e) {
             debugPrint('[StudentHomeScreen] Socket room error: $e');
           }
+        }
+
+        try {
+          SocketService().onChildBoardStatusChanged((data) {
+            if (!mounted) return;
+            final targetStudentId = data['studentId'];
+            final newBoardStatus = data['boardStatus']?.toString() ?? 'BOARDED';
+
+            if (_studentInfo != null && _studentInfo!.id == targetStudentId) {
+              setState(() {
+                _studentInfo!.boardStatus = newBoardStatus;
+              });
+              final statusKr = newBoardStatus == 'BOARDED'
+                  ? '탑승 완료'
+                  : (newBoardStatus == 'DROPPED' || newBoardStatus == 'ALIGHTED'
+                      ? '하차 완료'
+                      : (newBoardStatus == 'ABSENT' ? '결석' : '탑승 대기'));
+              LocalPush.instance.show(
+                dedupeKey: 'board_${targetStudentId}_$newBoardStatus',
+                title: '🚌 TakeMe 통학 알림',
+                body: '$statusKr 처리되었습니다.',
+              );
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('🚌 승하차 상태가 [$statusKr] 상태로 업데이트되었습니다.'),
+                  backgroundColor: const Color(0xFF2563EB),
+                  behavior: SnackBarBehavior.floating,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+              );
+              // 최신 전체 일정 및 데이터 재동기화
+              _loadAllData();
+            }
+          });
+        } catch (e) {
+          debugPrint('[StudentHomeScreen] onChildBoardStatusChanged error: $e');
         }
 
         try {
