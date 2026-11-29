@@ -257,20 +257,27 @@ export class AuthService {
     const isProfessorTestAccount = (
       cleanEmail === 'professor@takeme.com' ||
       cleanEmail === 'director@takeme.com' ||
+      cleanEmail === 'director11@takeme.com' ||
       cleanEmail === 'director12@takeme.com' ||
+      cleanEmail === '2224kducapstone@gmail.com' ||
+      cleanEmail === 'kdu2224capstone@gmail.com' ||
       cleanEmail === 'elementary@takeme.com' ||
       cleanEmail === 'middle@takeme.com'
     );
-    const isTeacherTest = (cleanEmail === 'teacher@takeme.com' || cleanEmail === 'teacher_prof@takeme.com');
+    const isTeacherTest = (cleanEmail === 'teacher@takeme.com' || cleanEmail === 'teacher_prof@takeme.com' || cleanEmail === 'homeroom_teacher@takeme.com');
     const isDriverTest = (cleanEmail === 'driver@takeme.com' || cleanEmail === 'driver_prof@takeme.com');
     const isParentTest = (cleanEmail === 'parent@takeme.com' || cleanEmail === 'parent_prof@takeme.com' || cleanEmail === 'parent_seoa@takeme.com');
 
     if (!user) {
-      if (cleanEmail === 'kdu2224capstone@gmail.com' || cleanEmail === '2224kducapstone@gmail.com' || isProfessorTestAccount) {
+      if (cleanEmail === 'director@takeme.com' || cleanEmail === 'director11@takeme.com') {
+        user = await this.usersRepository.findOne({ where: { email: '2224kducapstone@gmail.com' } });
+      } else if (cleanEmail === 'director12@takeme.com') {
+        user = await this.usersRepository.findOne({ where: { email: 'kdu2224capstone@gmail.com' } });
+      } else if (cleanEmail === 'kdu2224capstone@gmail.com' || cleanEmail === '2224kducapstone@gmail.com' || isProfessorTestAccount) {
         user = await this.usersRepository.findOne({
           where: [
-            { email: 'kdu2224capstone@gmail.com' },
             { email: '2224kducapstone@gmail.com' },
+            { email: 'kdu2224capstone@gmail.com' },
             { role: UserRole.ACADEMY_ADMIN },
           ],
         });
