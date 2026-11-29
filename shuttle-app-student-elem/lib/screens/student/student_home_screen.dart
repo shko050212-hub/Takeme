@@ -220,7 +220,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                 child: ElevatedButton(
                   onPressed: () => Navigator.pop(ctx),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF0284C7),
+                    backgroundColor: const Color(0xFF059669),
                     padding: const EdgeInsets.symmetric(vertical: 14),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                   ),
@@ -244,7 +244,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
           Container(
             padding: const EdgeInsets.all(7),
             decoration: BoxDecoration(
-              color: const Color(0xFF0284C7),
+              color: const Color(0xFF059669),
               borderRadius: BorderRadius.circular(10),
             ),
             child: const Icon(Icons.school_rounded, color: Colors.white, size: 20),
@@ -267,7 +267,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
       ),
       actions: [
         IconButton(
-          icon: const Icon(Icons.qr_code_rounded, color: Color(0xFF0284C7), size: 24),
+          icon: const Icon(Icons.qr_code_rounded, color: Color(0xFF059669), size: 24),
           tooltip: '내 모바일 학생 탑승증',
           onPressed: _showStudentQRModal,
         ),
@@ -327,15 +327,15 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
           duration: const Duration(milliseconds: 200),
           padding: const EdgeInsets.symmetric(vertical: 12),
           decoration: BoxDecoration(
-            color: isSelected ? const Color(0xFF4338CA) : Colors.white,
+            color: isSelected ? const Color(0xFF059669) : Colors.white,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
-              color: isSelected ? const Color(0xFF4338CA) : const Color(0xFFE2E8F0),
+              color: isSelected ? const Color(0xFF059669) : const Color(0xFFE2E8F0),
             ),
             boxShadow: isSelected
                 ? [
                     BoxShadow(
-                      color: const Color(0xFF4338CA).withValues(alpha: 0.25),
+                      color: const Color(0xFF059669).withValues(alpha: 0.25),
                       blurRadius: 8,
                       offset: const Offset(0, 3),
                     )
@@ -442,7 +442,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                         backgroundColor: const Color(0xFFEEF2FF),
                         child: Text(
                           studentName.isNotEmpty ? studentName.substring(0, 1) : '학',
-                          style: const TextStyle(color: Color(0xFF4338CA), fontWeight: FontWeight.bold, fontSize: 18),
+                          style: const TextStyle(color: Color(0xFF059669), fontWeight: FontWeight.bold, fontSize: 18),
                         ),
                       ),
                       const SizedBox(width: 14),
@@ -465,7 +465,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                                   ),
                                   child: Text(
                                     vehicleName,
-                                    style: const TextStyle(color: Color(0xFF4338CA), fontSize: 10, fontWeight: FontWeight.bold),
+                                    style: const TextStyle(color: Color(0xFF059669), fontSize: 10, fontWeight: FontWeight.bold),
                                   ),
                                 ),
                               ],
@@ -479,7 +479,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                         ),
                       ),
                       IconButton(
-                        icon: const Icon(Icons.qr_code_2_rounded, color: Color(0xFF4338CA), size: 28),
+                        icon: const Icon(Icons.qr_code_2_rounded, color: Color(0xFF059669), size: 28),
                         tooltip: '모바일 탑승권',
                         onPressed: _showStudentQRModal,
                       ),
@@ -524,7 +524,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                         ),
                         child: Icon(
                           _activeTab == 'gohome' ? Icons.home_rounded : Icons.location_on_rounded,
-                          color: _activeTab == 'gohome' ? const Color(0xFF10B981) : const Color(0xFF4338CA),
+                          color: _activeTab == 'gohome' ? const Color(0xFF10B981) : const Color(0xFF059669),
                           size: 24,
                         ),
                       ),
@@ -601,7 +601,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                           style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: Colors.white),
                         ),
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF0284C7),
+                          backgroundColor: const Color(0xFF059669),
                           padding: const EdgeInsets.symmetric(vertical: 16),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                         ),
@@ -617,10 +617,10 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                             MaterialPageRoute(builder: (_) => const MyRequestsScreen()),
                           );
                         },
-                        icon: const Icon(Icons.history_rounded, size: 18, color: Color(0xFF0284C7)),
+                        icon: const Icon(Icons.history_rounded, size: 18, color: Color(0xFF059669)),
                         label: const Text(
                           '신청 내역',
-                          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: Color(0xFF0284C7)),
+                          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: Color(0xFF059669)),
                         ),
                         style: OutlinedButton.styleFrom(
                           side: const BorderSide(color: Color(0xFFBAE6FD), width: 1.5),
@@ -647,7 +647,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
       backgroundColor: const Color(0xFFF8FAFC),
       appBar: _currentNavIndex == 0 ? _buildAppBar() : null,
       body: _isLoading
-          ? const Center(child: CircularProgressIndicator(color: Color(0xFF4338CA)))
+          ? const Center(child: CircularProgressIndicator(color: Color(0xFF059669)))
           : IndexedStack(
               index: _currentNavIndex,
               children: [
@@ -667,7 +667,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
           });
         },
         backgroundColor: Colors.white,
-        selectedItemColor: const Color(0xFF0284C7),
+        selectedItemColor: const Color(0xFF059669),
         unselectedItemColor: const Color(0xFF94A3B8),
         selectedLabelStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
         unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w500, fontSize: 12),

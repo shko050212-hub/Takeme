@@ -91,7 +91,7 @@ class _ClassBoardScreenState extends State<ClassBoardScreen> {
         ),
       ),
       body: _isLoading
-          ? const Center(child: CircularProgressIndicator(color: Color(0xFF2563EB)))
+          ? const Center(child: CircularProgressIndicator(color: Color(0xFF059669)))
           : _loadError != null
               ? LoadErrorView(title: '알림장을 불러오지 못했습니다.', message: _loadError!, onRetry: _loadPosts)
               : RefreshIndicator(
@@ -112,7 +112,7 @@ class _ClassBoardScreenState extends State<ClassBoardScreen> {
                               child: const Icon(
                                 Icons.article_outlined,
                                 size: 48,
-                                color: Color(0xFF2563EB),
+                                color: Color(0xFF059669),
                               ),
                             ),
                             const SizedBox(height: 18),

@@ -18,7 +18,7 @@ import { BoardPost } from '../entities/board-post.entity';
 import { BoardPostRead } from '../entities/board-post-read.entity';
 import { StudentInvite } from '../entities/student-invite.entity';
 import { generateInviteCode, inviteExpiresAt } from '../utils/invite-code.util';
-import { getStudentClassName, kstDateString } from '../utils/school.util';
+import { getStudentClassName, kstDateString, cleanStopLocationName } from '../utils/school.util';
 import { applyBoardVisibility, getLinkedClassNames } from '../utils/board-visibility.util';
 import { resolveMediaRef, resolveMediaRefs } from '../utils/s3.util';
 import { isNotificationEnabled, getUserNotificationSettings } from '../utils/notification.util';
@@ -788,6 +788,7 @@ export class ParentService {
       .leftJoinAndSelect('student.parentUser', 'parentUser')
       .leftJoinAndSelect('student.studentUser', 'studentUser')
       .leftJoinAndSelect('student.assignedVehicle', 'vehicle')
+      .leftJoinAndSelect('student.assignedDepartureVehicle', 'depVehicle')
       .leftJoinAndSelect('student.schedules', 'schedules')
       .where('(parentUser.email = :email OR studentUser.email = :email)', { email });
 
@@ -807,8 +808,8 @@ export class ParentService {
     
     const normalSchedule = student.schedules?.find(s => s.dayOfWeek === todayDayStr);
 
-    const morningStop = student.boardingLocation || normalSchedule?.address || student.address || '탑승지 미지정';
-    const afternoonStop = student.dropoffLocation || student.boardingLocation || normalSchedule?.address || student.address || '하차지 미지정';
+    const morningStop = cleanStopLocationName(student.boardingLocation || normalSchedule?.address || student.address || '탑승지 미지정');
+    const afternoonStop = cleanStopLocationName(student.dropoffLocation || student.boardingLocation || normalSchedule?.address || student.address || '하차지 미지정');
 
     let result = {
       isChanged: false,
@@ -817,6 +818,7 @@ export class ParentService {
       boardingLocation: morningStop,
       dropoffLocation: afternoonStop,
       vehicleName: student.assignedVehicle?.busNumber || '차량 미배정',
+      departureVehicleName: student.assignedDepartureVehicle?.busNumber || student.assignedVehicle?.busNumber || '차량 미배정',
       teacherName: student.assignedVehicle?.teacherName || '',
       teacherPhone: student.assignedVehicle?.teacherPhone || '',
       timeString: '15시 30분', // 임시 예상 시간
@@ -826,9 +828,10 @@ export class ParentService {
 
     if (hasNewerPending && pendingReq && pendingReq.newAddress) {
       result.isChanged = true;
-      result.address = pendingReq.newAddress;
-      result.boardingLocation = pendingReq.newAddress;
-      result.dropoffLocation = pendingReq.newAddress;
+      const cleanNew = cleanStopLocationName(pendingReq.newAddress);
+      result.address = cleanNew;
+      result.boardingLocation = cleanNew;
+      result.dropoffLocation = cleanNew;
       if (pendingReq.busNumber) {
         result.vehicleName = pendingReq.busNumber;
         result.teacherName = pendingReq.teacherName || '';
@@ -836,9 +839,10 @@ export class ParentService {
       }
     } else if (override && override.newAddress) {
       result.isChanged = true;
-      result.address = override.newAddress;
-      result.boardingLocation = override.newAddress;
-      result.dropoffLocation = override.newAddress;
+      const cleanNew = cleanStopLocationName(override.newAddress);
+      result.address = cleanNew;
+      result.boardingLocation = cleanNew;
+      result.dropoffLocation = cleanNew;
       
       if (override.newVehicleId) {
         const newVehicle = await this.vehicleRepository.findOne({ where: { id: override.newVehicleId } });
@@ -871,12 +875,13 @@ export class ParentService {
       .leftJoinAndSelect('student.parentUser', 'parentUser')
       .leftJoinAndSelect('student.studentUser', 'studentUser')
       .leftJoinAndSelect('student.assignedVehicle', 'vehicle')
+      .leftJoinAndSelect('student.assignedDepartureVehicle', 'depVehicle')
       .leftJoinAndSelect('student.academy', 'academy')
       .where('parentUser.email = :email OR studentUser.email = :email', { email })
       .getOne();
 
     if (!student) {
-      student = await this.findStudentByEmailFallback(email, { assignedVehicle: true, academy: true });
+      student = await this.findStudentByEmailFallback(email, { assignedVehicle: true, assignedDepartureVehicle: true, academy: true });
     }
 
     if (!student) return null;
@@ -890,9 +895,12 @@ export class ParentService {
 
     const allergies = student.allergies || rawObj['알레르기'] || rawObj['알러지'] || '';
     const { override, pendingReq, hasNewerPending } = await this.getStudentActiveOverrideAndPending(student.id);
-    const effectiveBoardingLoc = (hasNewerPending && pendingReq?.newAddress)
+    const effectiveBoardingLoc = cleanStopLocationName((hasNewerPending && pendingReq?.newAddress)
       ? pendingReq.newAddress
-      : (override?.newAddress || pendingReq?.newAddress || student.boardingLocation || student.address);
+      : (override?.newAddress || pendingReq?.newAddress || student.boardingLocation || student.address));
+    const effectiveDropoffLoc = cleanStopLocationName((hasNewerPending && pendingReq?.newAddress)
+      ? pendingReq.newAddress
+      : (override?.newAddress || pendingReq?.newAddress || student.dropoffLocation || student.boardingLocation || student.address));
     const effectiveVehicleName = (hasNewerPending && pendingReq?.busNumber)
       ? pendingReq.busNumber
       : ((override?.newVehicleId ? (await this.vehicleRepository.findOne({ where: { id: override.newVehicleId } }))?.busNumber : null) || pendingReq?.busNumber || student.assignedVehicle?.busNumber || '차량 미배정');
@@ -903,10 +911,13 @@ export class ParentService {
       realName: student.name,
       address: student.address,
       boardingLocation: effectiveBoardingLoc,
+      dropoffLocation: effectiveDropoffLoc,
       allergies,
       className: rawObj['반명'] || rawObj['반'] || '',
       academyName: student.academy?.name || rawObj['유치원명'] || '',
       vehicleName: effectiveVehicleName,
+      inVehicleName: effectiveVehicleName,
+      outVehicleName: student.assignedDepartureVehicle?.busNumber || effectiveVehicleName,
       approvalStatus: hasNewerPending ? 'PENDING' : (override ? 'APPROVED' : student.approvalStatus),
       isNotRiding: (override || pendingReq) ? false : !!student.isNotRiding,
     };
@@ -917,12 +928,13 @@ export class ParentService {
       .leftJoinAndSelect('student.parentUser', 'parentUser')
       .leftJoinAndSelect('student.studentUser', 'studentUser')
       .leftJoinAndSelect('student.assignedVehicle', 'vehicle')
+      .leftJoinAndSelect('student.assignedDepartureVehicle', 'depVehicle')
       .leftJoinAndSelect('student.academy', 'academy')
       .where('parentUser.email = :email OR studentUser.email = :email', { email })
       .getMany();
 
     if (students.length === 0) {
-      const fb = await this.findStudentByEmailFallback(email, { assignedVehicle: true, academy: true });
+      const fb = await this.findStudentByEmailFallback(email, { assignedVehicle: true, assignedDepartureVehicle: true, academy: true });
       if (fb) students.push(fb);
     }
 
@@ -934,9 +946,12 @@ export class ParentService {
         rawObj = s.raw;
       }
       const { override, pendingReq, hasNewerPending } = await this.getStudentActiveOverrideAndPending(s.id);
-      const effectiveBoardingLoc = (hasNewerPending && pendingReq?.newAddress)
+      const effectiveBoardingLoc = cleanStopLocationName((hasNewerPending && pendingReq?.newAddress)
         ? pendingReq.newAddress
-        : (override?.newAddress || pendingReq?.newAddress || s.boardingLocation || s.address);
+        : (override?.newAddress || pendingReq?.newAddress || s.boardingLocation || s.address));
+      const effectiveDropoffLoc = cleanStopLocationName((hasNewerPending && pendingReq?.newAddress)
+        ? pendingReq.newAddress
+        : (override?.newAddress || pendingReq?.newAddress || s.dropoffLocation || s.boardingLocation || s.address));
       const effectiveVehicleName = (hasNewerPending && pendingReq?.busNumber)
         ? pendingReq.busNumber
         : ((override?.newVehicleId ? (await this.vehicleRepository.findOne({ where: { id: override.newVehicleId } }))?.busNumber : null) || pendingReq?.busNumber || s.assignedVehicle?.busNumber || '차량 미배정');
@@ -947,10 +962,13 @@ export class ParentService {
         realName: s.name,
         address: s.address,
         boardingLocation: effectiveBoardingLoc,
+        dropoffLocation: effectiveDropoffLoc,
         allergies: s.allergies || rawObj['알레르기'] || '',
         className: s.className || rawObj['반명'] || rawObj['반'] || '',
         academyName: s.academy?.name || rawObj['유치원명'] || '',
         vehicleName: effectiveVehicleName,
+        inVehicleName: effectiveVehicleName,
+        outVehicleName: s.assignedDepartureVehicle?.busNumber || effectiveVehicleName,
         approvalStatus: hasNewerPending ? 'PENDING' : (override ? 'APPROVED' : s.approvalStatus),
         isNotRiding: (override || pendingReq) ? false : !!s.isNotRiding,
       };
