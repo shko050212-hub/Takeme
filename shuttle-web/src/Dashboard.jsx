@@ -612,7 +612,7 @@ export default function Dashboard({ initialEducationLevel } = {}) {
           localStorage.removeItem('takeme_token');
           localStorage.removeItem('takeme_refresh_token');
           localStorage.removeItem('takeme_user');
-          alert('다른 기기 또는 브라우저에서 로그인되어 현재 접속이 종료되었습니다. 다시 로그인해 주세요.');
+          alert('토큰 초기화 되어 다시 로그인이 필요합니다.');
           window.location.href = '/';
         }
       } catch (err) {

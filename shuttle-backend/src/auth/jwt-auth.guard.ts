@@ -42,9 +42,9 @@ export class JwtAuthGuard implements CanActivate {
       payload = await this.jwtService.verifyAsync<JwtPayload>(token);
     } catch (err: any) {
       if (err?.name === 'TokenExpiredError') {
-        throw new UnauthorizedException('로그인 세션이 만료되었습니다. 다시 로그인해 주세요.');
+        throw new UnauthorizedException('토큰 초기화 되어 다시 로그인이 필요합니다.');
       }
-      throw new UnauthorizedException('로그인이 만료되었거나 올바르지 않습니다. 다시 로그인해 주세요.');
+      throw new UnauthorizedException('토큰 초기화 되어 다시 로그인이 필요합니다.');
     }
 
     // 1. Database User validation & Single Session / Lock check
@@ -61,7 +61,7 @@ export class JwtAuthGuard implements CanActivate {
     // 3. Single session (Concurrent login prevention) check (ALLOW_MULTIPLE_SESSIONS 기본 허용으로 동시 접속 유지)
     const allowMultipleSessions = process.env.ALLOW_MULTIPLE_SESSIONS !== 'false';
     if (!allowMultipleSessions && payload.sessionId && user.currentSessionToken && payload.sessionId !== user.currentSessionToken) {
-      throw new UnauthorizedException('다른 기기 또는 브라우저에서 로그인되어 현재 접속이 종료되었습니다. 다시 로그인해 주세요.');
+      throw new UnauthorizedException('토큰 초기화 되어 다시 로그인이 필요합니다.');
     }
 
     // 3-1. 은행형 IP 바인딩 보안 검증 (원장 및 관리자 웹 대상 활성화)
@@ -74,7 +74,7 @@ export class JwtAuthGuard implements CanActivate {
       const tokenIp = payload.clientIp.replace(/^.*:/, '');
 
       if (tokenIp && currentIp && tokenIp !== currentIp && tokenIp !== '127.0.0.1' && currentIp !== '127.0.0.1') {
-        throw new UnauthorizedException('보안 경고: 로그인 시점의 IP와 다른 환경에서 접속이 감지되었습니다. (은행형 IP 바인딩 보안 정책 적용)');
+        throw new UnauthorizedException('토큰 초기화 되어 다시 로그인이 필요합니다.');
       }
     }
 

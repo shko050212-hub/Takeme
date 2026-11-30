@@ -39,7 +39,7 @@ export function setupFetchInterceptor() {
         try {
           const clone = response.clone();
           const errBody = await clone.json();
-          if (errBody && typeof errBody.message === 'string' && (errBody.message.includes('다른 기기') || errBody.message.includes('접속이 종료'))) {
+          if (errBody && typeof errBody.message === 'string' && (errBody.message.includes('다른 기기') || errBody.message.includes('접속이 종료') || errBody.message.includes('토큰 초기화'))) {
             isSessionKicked = true;
           }
         } catch (_) {}
@@ -48,7 +48,7 @@ export function setupFetchInterceptor() {
           localStorage.removeItem('takeme_token');
           localStorage.removeItem('takeme_refresh_token');
           localStorage.removeItem('takeme_user');
-          alert('다른 기기 또는 브라우저에서 로그인되어 현재 접속이 종료되었습니다. 다시 로그인해 주세요.');
+          alert('토큰 초기화 되어 다시 로그인이 필요합니다.');
           window.location.href = '/';
           return response;
         }
@@ -85,7 +85,7 @@ export function setupFetchInterceptor() {
               localStorage.removeItem('takeme_token');
               localStorage.removeItem('takeme_refresh_token');
               localStorage.removeItem('takeme_user');
-              alert('인증이 만료되었거나 다른 기기에서 로그인되어 연결이 종료되었습니다. 다시 로그인해 주세요.');
+              alert('토큰 초기화 되어 다시 로그인이 필요합니다.');
               window.location.href = '/';
               return response;
             }
