@@ -5065,7 +5065,10 @@ const parseKindergartenExcelSheet = (sheet) => {
 
       {/* Bookmark Rail (Left Navigation) */}
       <div className={`w-28 h-full max-h-screen shrink-0 ${terms.themeBg} flex flex-col items-center py-5 gap-3.5 z-20 shadow-xl transition-colors duration-300 overflow-y-auto overflow-x-hidden select-none [scrollbar-width:thin] [&::-webkit-scrollbar]:w-1 [&::-webkit-scrollbar-thumb]:bg-white/20 [&::-webkit-scrollbar-thumb]:rounded-full hover:[&::-webkit-scrollbar-thumb]:bg-white/40`}>
-        <div className="text-white font-black text-base tracking-wider shrink-0 mb-0.5">Takeme</div>
+        <div className="flex items-center gap-1.5 text-white font-black text-base tracking-wider shrink-0 mb-0.5">
+          <img src="/favicon.png" alt="Takeme" className="w-5 h-5 rounded-md shadow-xs object-contain" />
+          <span>Takeme</span>
+        </div>
         <div className="text-[11px] text-white/95 text-center truncate max-w-[104px] mb-2 font-bold shrink-0 px-2 py-0.5 rounded-md bg-black/25" title={currentUser.name}>
           {isSuperAdmin ? '플랫폼관리' : (currentUser.name ? `${currentUser.name} 관리자` : '관리자')}
         </div>

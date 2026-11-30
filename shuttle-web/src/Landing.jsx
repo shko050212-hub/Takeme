@@ -412,7 +412,10 @@ export default function Landing() {
   return (
     <div className="min-h-screen bg-slate-100 flex items-center justify-center relative overflow-hidden py-8 px-4">
       <div className="landing-glass w-full max-w-md p-8 relative z-10 bg-white/95 backdrop-blur-md rounded-2xl shadow-xl border border-slate-200">
-        <h1 className="text-3xl font-extrabold text-center mb-1 text-blue-600 tracking-tight">Takeme</h1>
+        <div className="flex flex-col items-center justify-center mb-3">
+          <img src="/favicon.png" alt="Takeme Logo" className="w-14 h-14 rounded-2xl shadow-md mb-2 object-contain" />
+          <h1 className="text-3xl font-extrabold text-center mb-1 text-blue-600 tracking-tight">Takeme</h1>
+        </div>
         <p className="text-center text-slate-500 mb-6 text-sm">안심 통학 셔틀 & 학생 안심 케어 시스템</p>
 
         {mode === 'login' && (

@@ -1260,7 +1260,10 @@ export default function TeacherDashboard({
       {/* 1. Left Navigation Rail (Matching Director Dashboard Layout) */}
       {/* ======================================================== */}
       <div className="w-24 h-full max-h-screen shrink-0 bg-blue-700 flex flex-col items-center py-5 gap-2 z-20 shadow-xl select-none overflow-y-auto overflow-x-hidden [scrollbar-width:thin] [&::-webkit-scrollbar]:w-1 [&::-webkit-scrollbar-thumb]:bg-white/20 [&::-webkit-scrollbar-thumb]:rounded-full hover:[&::-webkit-scrollbar-thumb]:bg-white/40">
-        <div className="text-white font-extrabold text-sm tracking-wider shrink-0 mb-0.5">Takeme</div>
+        <div className="flex items-center gap-1.5 text-white font-extrabold text-sm tracking-wider shrink-0 mb-0.5">
+          <img src="/favicon.png" alt="Takeme" className="w-5 h-5 rounded-md shadow-xs object-contain" />
+          <span>Takeme</span>
+        </div>
         <div className="text-[10px] text-blue-200 text-center truncate max-w-[76px] mb-3 font-medium" title={localTeacherUser?.name}>
           {teacherClass ? `${localTeacherUser?.name || '교사'} (${teacherClass})` : (localTeacherUser?.name || '교사')}
         </div>
