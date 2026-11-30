@@ -1782,6 +1782,8 @@ export class RoutingService implements OnModuleInit {
         parentUserId: st.parentUser?.id || null,
         isLocked: !!(st.parentUser?.isLocked || st.studentUser?.isLocked),
         approvalStatus: hasNewerPending ? 'PENDING' : (override ? 'APPROVED' : st.approvalStatus),
+        approvalRequestId: (hasNewerPending ? pendingReq?.id : (override?.approvalRequest?.id || pendingReq?.id)) || null,
+        requestId: (hasNewerPending ? pendingReq?.id : (override?.approvalRequest?.id || pendingReq?.id)) || null,
         teacherMemo: st.teacherMemo || '',
         boardStatus: effectiveBoardStatus,
         attendanceStatus: attStatus,

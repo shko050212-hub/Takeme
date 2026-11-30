@@ -854,13 +854,27 @@ export class ApprovalService {
 
     const todayStr = kstDateString();
 
+    const targetTypes = [
+      ChangeRequestType.ONE_TIME_BOARDING,
+      ChangeRequestType.CHANGE_LOCATION,
+    ];
+    const targetOverrideTypes = [
+      OverrideType.ONE_TIME_BOARDING,
+      OverrideType.CHANGE_LOCATION,
+    ];
+
+    const whereConditions: any[] = [
+      { student: { id: student.id }, targetDate: todayStr, type: In(targetTypes) },
+      { student: { id: student.id }, startDate: todayStr, type: In(targetTypes) },
+      { student: { id: student.id }, type: In(targetTypes), status: ApprovalStatus.PENDING },
+      { student: { id: student.id }, type: In(targetTypes), status: ApprovalStatus.APPROVED },
+    ];
+    if (requestId) {
+      whereConditions.push({ id: requestId });
+    }
+
     const requests = await this.approvalRepo.find({
-      where: [
-        { student: { id: student.id }, targetDate: todayStr, type: ChangeRequestType.ONE_TIME_BOARDING },
-        { student: { id: student.id }, type: ChangeRequestType.ONE_TIME_BOARDING, status: ApprovalStatus.PENDING },
-        { student: { id: student.id }, type: ChangeRequestType.ONE_TIME_BOARDING, status: ApprovalStatus.APPROVED },
-        ...(requestId ? [{ id: requestId }] : []),
-      ],
+      where: whereConditions,
     });
 
     for (const req of requests) {
@@ -879,10 +893,12 @@ export class ApprovalService {
       }
     }
 
-    await this.overrideRepo.delete({
-      student: { id: student.id },
-      overrideType: OverrideType.ONE_TIME_BOARDING,
-    });
+    await this.overrideRepo.createQueryBuilder()
+      .delete()
+      .from(ScheduleOverride)
+      .where('"studentId" = :stId', { stId: student.id })
+      .andWhere('"overrideType" IN (:...types)', { types: targetOverrideTypes })
+      .execute();
 
     // Student raw 임시 탑승 메타데이터 및 상태 완전 롤백
     let rawObj: any = {};
@@ -917,6 +933,26 @@ export class ApprovalService {
     if (rawObj.originalBoardingLocation !== undefined) {
       student.boardingLocation = rawObj.originalBoardingLocation;
       delete rawObj.originalBoardingLocation;
+    }
+    if (rawObj.originalLatitude !== undefined && rawObj.originalLatitude !== null) {
+      student.latitude = Number(rawObj.originalLatitude);
+      delete rawObj.originalLatitude;
+    }
+    if (rawObj.originalLongitude !== undefined && rawObj.originalLongitude !== null) {
+      student.longitude = Number(rawObj.originalLongitude);
+      delete rawObj.originalLongitude;
+    }
+    if (rawObj.originalAddress !== undefined && rawObj.originalAddress !== null) {
+      student.address = rawObj.originalAddress;
+      delete rawObj.originalAddress;
+    }
+    if (rawObj.originalAssignedVehicleId !== undefined) {
+      if (rawObj.originalAssignedVehicleId) {
+        student.assignedVehicle = { id: rawObj.originalAssignedVehicleId } as any;
+      } else {
+        student.assignedVehicle = null;
+      }
+      delete rawObj.originalAssignedVehicleId;
     }
 
     if (student.isNotRiding) {

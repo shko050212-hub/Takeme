@@ -5957,6 +5957,8 @@ const parseKindergartenExcelSheet = (sheet) => {
                                           const data = await res.json();
                                           if (res.ok && data.success) {
                                             alert(`[${st.name}] 원아의 일일 탑승이 성공적으로 취소되었습니다.`);
+                                            setHighlightedStudentId(null);
+                                            setHighlightedStudentLocation(null);
                                             loadInitialState();
                                           } else {
                                             alert(data.message || '일일 탑승 취소에 실패했습니다.');
@@ -8611,6 +8613,8 @@ const parseKindergartenExcelSheet = (sheet) => {
                             const data = await res.json();
                             if (res.ok && data.success) {
                               alert(`[${st.name}] 원아의 일일 탑승이 성공적으로 취소되었습니다.`);
+                              setHighlightedStudentId(null);
+                              setHighlightedStudentLocation(null);
                               loadInitialState();
                             } else {
                               alert(data.message || '일일 탑승 취소에 실패했습니다.');
