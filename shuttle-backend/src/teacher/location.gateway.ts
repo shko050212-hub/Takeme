@@ -36,6 +36,8 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
   public operatingVehicles: Map<number, boolean> = new Map();
   // 최신 버스 위치 메모리 캐시: vehicleId -> latest payload
   public latestVehicleLocations: Map<number, any> = new Map();
+  /** 기사 앱이 정한 정류장 방문 순서(원아 번호 목록). 운행 중 학부모 지도의 번호표에 쓴다. */
+  private latestStopOrders: Map<number, number[]> = new Map();
 
   constructor(
     private readonly routingService: RoutingService,
@@ -224,6 +226,7 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     this.operatingVehicles.set(vehicleId, isOperating);
     if (!isOperating) {
       this.latestVehicleLocations.delete(vehicleId);
+      this.latestStopOrders.delete(vehicleId);
     }
     await this.vehicleRepository.update({ id: vehicleId }, { isOperating }).catch(() => {});
 
@@ -245,6 +248,7 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       } else {
         // 운행 종료 시: 차량 방의 모든 클라이언트에게 버스 위치 및 경로 제거 브로드캐스트
         this.server.to(room).emit('routePathUpdated', { vehicleId, path: [], progressIndex: 0 });
+        this.server.to(room).emit('stopOrderUpdated', { vehicleId, order: [] });
         this.server.to(room).emit('locationUpdated', { vehicleId, lat: null, lng: null, isOperating: false });
       }
 
@@ -575,6 +579,10 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       if (lastLoc) {
         client.emit('locationUpdated', lastLoc);
       }
+      const lastOrder = this.latestStopOrders.get(vehicleId);
+      if (lastOrder) {
+        client.emit('stopOrderUpdated', { vehicleId, order: lastOrder });
+      }
     }
   }
 
@@ -673,6 +681,20 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     @ConnectedSocket() client: Socket,
   ) {
     if (data?.academyId) client.leave(`academy_${data.academyId}`);
+  }
+
+  /** 기사 앱이 정류장 방문 순서(원아 번호 목록)를 보내면 차량 방(학부모)에 그대로 전달한다. 이름은 담지 않는다. */
+  @SubscribeMessage('driverStopOrder')
+  async handleDriverStopOrder(
+    @MessageBody() data: { vehicleId: number; order: number[] },
+    @ConnectedSocket() client: Socket,
+  ) {
+    const vehicleId = Number(data?.vehicleId);
+    if (!vehicleId || !Array.isArray(data?.order)) return;
+    if (!(await this.canControlVehicle(client, vehicleId))) return; // 그 차를 운행하는 사람만
+    const order = data.order.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0).slice(0, 200);
+    this.latestStopOrders.set(vehicleId, order);
+    this.server.to(`vehicle_${vehicleId}`).emit('stopOrderUpdated', { vehicleId, order });
   }
 
   @SubscribeMessage('driverOperationStatus')

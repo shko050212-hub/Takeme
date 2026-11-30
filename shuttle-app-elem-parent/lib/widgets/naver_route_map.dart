@@ -230,10 +230,7 @@ class NaverRouteMapState extends State<NaverRouteMap> {
         if (!mounted) return;
         final m = NMarker(id: 'stop_$i', position: NLatLng(s.lat, s.lng), icon: icon, anchor: NPoint.relativeCenter);
         m.setGlobalZIndex(s.isMine ? 200010 : 200000);
-        if (s.popup != null) {
-          m.setCaption(NOverlayCaption(text: s.popup!, textSize: 13, color: const Color(0xFF1E293B)));
-          m.setIsHideCollidedCaptions(true);
-        }
+        // 지도 위에는 정류장 글자(이름·주소)를 올리지 않는다. 번호와 점만 보여 준다.
         if (widget.onStopTap != null) {
           final index = i;
           m.setOnTapListener((_) => widget.onStopTap!(index));
@@ -372,6 +369,20 @@ class _StopBadge extends StatelessWidget {
           border: Border.all(color: Colors.white, width: 2.5),
         ),
         child: const Icon(Icons.star_rounded, color: Colors.amber, size: 24),
+      );
+    }
+    // 번호가 없으면(운행 전) 작은 점만 그린다
+    if (label.isEmpty) {
+      return Center(
+        child: Container(
+          width: 14,
+          height: 14,
+          decoration: BoxDecoration(
+            color: const Color(0xFF2563EB),
+            shape: BoxShape.circle,
+            border: Border.all(color: Colors.white, width: 2),
+          ),
+        ),
       );
     }
     return Container(

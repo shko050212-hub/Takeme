@@ -680,6 +680,19 @@ class DriverNavigator extends ChangeNotifier {
     });
   }
 
+  String _lastStopOrderKey = '';
+
+  /// 정류장 방문 순서가 바뀌었을 때만 서버에 보낸다 (학부모 앱 지도에 번호를 붙이는 데 쓴다).
+  /// 지나간 정류장도 순서에 남겨 두어 번호가 중간에 바뀌지 않게 한다.
+  void _sendStopOrderIfChanged() {
+    if (vehicleId == null || testMode) return;
+    final ids = [for (final s in stops) if (s.studentId != null) s.studentId!];
+    final key = ids.join(',');
+    if (key == _lastStopOrderKey || !SocketService().isConnected) return;
+    _lastStopOrderKey = key;
+    SocketService().sendStopOrder(vehicleId: vehicleId!, order: ids);
+  }
+
   /// 서버가 알려 준 지도교사 처리 결과를 정류장에 반영한다. 알림·음성은 없다.
   /// - COMPLETE: 등원은 탑승, 하원은 하차 → 그 원아의 정류장을 끝낸 것으로 본다
   /// - REMOVE: 결석·미탑승 → 갈 필요 없으니 목록에서 뺀다 (서버 목록을 다시 받는다)
@@ -1586,6 +1599,7 @@ class DriverNavigator extends ChangeNotifier {
       final remSec = a == null ? null : (remainingM / a.avgSpeed).round();
       final nextDist = nextStopDistance;
       final nextEtaSec = (a != null && nextDist != null) ? (nextDist / a.avgSpeed).round() : null;
+      _sendStopOrderIfChanged();
       SocketService().sendLocationUpdate(
         vehicleId: vehicleId!,
         lat: p.lat,

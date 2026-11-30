@@ -143,6 +143,11 @@ class SocketService {
     _socket?.emit('teacherReadyToDepart', payload);
   }
 
+  /// 정류장 방문 순서(원아 번호 목록)를 서버에 알림 → 학부모 앱 지도 번호표
+  void sendStopOrder({required int vehicleId, required List<int> order}) {
+    _socket?.emit('driverStopOrder', {'vehicleId': vehicleId, 'order': order});
+  }
+
   /// 운행 시작·종료를 서버에 알림 → 관리자 웹·학부모 앱에 '운행 중' 표시
   void sendOperationStatus({required int vehicleId, required bool isOperating}) {
     _socket?.emit('driverOperationStatus', {

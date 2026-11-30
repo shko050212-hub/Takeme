@@ -14,6 +14,8 @@ class KakaoMapView extends StatefulWidget {
   final List<Map<String, dynamic>> routePoints;
   /// 기사 앱이 올린 실제 도로 경로 [{lat,lng}...] (없으면 routePoints 로 대신 그림)
   final List<dynamic>? actualRoadPath;
+  /// 기사 앱이 정한 정류장 방문 순서(원아 번호). 운행 중에만 번호를 붙인다. 비어 있으면 번호 없이 점만.
+  final List<int> stopOrder;
   /// 도로 경로에서 차량이 지나온 위치(인덱스)
   final int progressIndex;
   final double? busLat;
@@ -37,6 +39,7 @@ class KakaoMapView extends StatefulWidget {
     required this.stops,
     required this.routePoints,
     this.actualRoadPath,
+    this.stopOrder = const [],
     this.progressIndex = 0,
     this.busLat,
     this.busLng,
@@ -97,6 +100,13 @@ class _KakaoMapViewState extends State<KakaoMapView> {
         oldWidget.progressIndex != widget.progressIndex) {
       _runJs('if (window.updateRoutePath) { window.updateRoutePath(${_roadPathJson()}, ${widget.progressIndex}); }');
     }
+  }
+
+  /// 운행 중이고 기사 앱의 방문 순서에 들어 있는 정류장만 번호를 붙인다. 그 밖에는 번호 없는 점.
+  String _stopNumberLabel(RouteStop s) {
+    if (!widget.isOperating || s.id == null) return '';
+    final idx = widget.stopOrder.indexOf(s.id!);
+    return idx < 0 ? '' : '${idx + 1}';
   }
 
   String _roadPathJson() => jsonEncode((widget.actualRoadPath ?? [])
@@ -204,15 +214,13 @@ class _KakaoMapViewState extends State<KakaoMapView> {
           lng: s.longitude,
           label: childLabel,
           isMine: true,
-          popup: s.address ?? s.name,
         ));
       } else {
         stops.add(NaverStopPoint(
           lat: s.latitude,
           lng: s.longitude,
-          label: '${i + 1}',
+          label: _stopNumberLabel(s),
           isMine: false,
-          popup: s.address ?? s.name, // 다른 원아 이름 대신 주소만
         ));
       }
     }
