@@ -205,24 +205,6 @@ export class AuthService {
     const user = await this.usersRepository.findOne({ where: { id: userId } });
     if (!user) throw new BadRequestException('User not found');
 
-    // 테스트 관리자 계정(유치원, 초등부, 중등부) 고정 OTP 123456 허용
-    const isProfessorAccount = (
-      user.email === 'professor@takeme.com' ||
-      user.email === 'director@takeme.com' ||
-      user.email === 'elementary@takeme.com' ||
-      user.email === 'middle@takeme.com'
-    );
-    if (isProfessorAccount && token === '123456') {
-      user.isOtpEnabled = true;
-      if (!user.otpSecret) {
-        user.otpSecret = 'FIXEDOTPSECRETFORPROFESSOR123456';
-      }
-      user.failedLoginAttempts = 0;
-      user.isLocked = false;
-      await this.usersRepository.save(user);
-      return { success: true, message: 'OTP 연동 완료!' };
-    }
-
     if (!user.otpSecret) {
       throw new BadRequestException('OTP가 등록되지 않은 사용자입니다.');
     }
@@ -389,12 +371,7 @@ export class AuthService {
     }
 
     if (user.role === UserRole.ACADEMY_ADMIN) {
-      if (isProfessorTestAccount) {
-        // 테스트 원장님 계정은 OTP 설정 없이 바로 로그인, OTP 전달 시 123456 통과
-        if (otpToken && otpToken !== '123456') {
-          throw new UnauthorizedException('OTP 번호가 올바르지 않습니다. (테스트 고정 OTP: 123456)');
-        }
-      } else if (user.isOtpEnabled) {
+      if (user.isOtpEnabled) {
         if (!otpToken) return { success: false, requireOtp: true, userId: user.id };
 
         let verified = false;

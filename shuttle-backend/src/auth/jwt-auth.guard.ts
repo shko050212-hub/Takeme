@@ -64,8 +64,8 @@ export class JwtAuthGuard implements CanActivate {
       throw new UnauthorizedException('다른 기기 또는 브라우저에서 로그인되어 현재 접속이 종료되었습니다. 다시 로그인해 주세요.');
     }
 
-    // 3-1. 은행형 IP 바인딩 보안 검증 (원장 및 관리자 웹 대상, ENABLE_ADMIN_IP_BINDING=true 시 활성화)
-    const enableAdminIpBinding = process.env.ENABLE_ADMIN_IP_BINDING === 'true';
+    // 3-1. 은행형 IP 바인딩 보안 검증 (원장 및 관리자 웹 대상 활성화)
+    const enableAdminIpBinding = process.env.ENABLE_ADMIN_IP_BINDING !== 'false';
     const isAdminRole = payload.role === 'ACADEMY_ADMIN' || payload.role === 'SUPER_ADMIN';
 
     if (enableAdminIpBinding && isAdminRole && payload.clientIp) {
