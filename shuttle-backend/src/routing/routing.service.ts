@@ -1541,8 +1541,12 @@ export class RoutingService implements OnModuleInit {
       if (parsedRaw && parsedRaw['담임명']) {
         parsedRaw['담임명'] = formatTeacherName(parsedRaw['담임명']);
       }
-      if (parsedRaw.isTemporaryRide && parsedRaw.temporaryRideDate && parsedRaw.temporaryRideDate < todayStr) {
+      if (
+        (parsedRaw.isTemporaryRide && parsedRaw.temporaryRideDate && parsedRaw.temporaryRideDate < todayStr) ||
+        (parsedRaw.temporaryRideDate && parsedRaw.temporaryRideDate < todayStr)
+      ) {
         st.assignedVehicle = null;
+        st.assignedDepartureVehicle = null;
         st.boardingLocation = parsedRaw.originalBoardingLocation || null;
         st.isNotRiding = parsedRaw.originalIsNotRiding !== undefined ? parsedRaw.originalIsNotRiding : true;
         st.boardStatus = 'SELF_PICKUP';
@@ -1550,6 +1554,12 @@ export class RoutingService implements OnModuleInit {
         delete parsedRaw.temporaryRideDate;
         delete parsedRaw.originalIsNotRiding;
         delete parsedRaw.originalBoardingLocation;
+        delete parsedRaw.isTemporaryLocation;
+        delete parsedRaw.rideType;
+        delete parsedRaw.tempRide;
+        delete parsedRaw['일일탑승지'];
+        delete parsedRaw['임시탑승지'];
+        delete parsedRaw['일일탑승'];
         st.raw = parsedRaw;
         expiredStudents.push(st);
       }
@@ -1652,12 +1662,23 @@ export class RoutingService implements OnModuleInit {
       const isNotRiding = isRideOverride ? false : Boolean(st.isNotRiding || isAbsence || isNoShuttle || parsedRaw['미탑승'] || parsedRaw['차량미탑승']);
       const needsAddress = !isNotRiding && (!st.address || st.latitude === null || st.latitude === undefined || isNaN(st.latitude) || !st.longitude || isNaN(st.longitude) || !!parsedRaw['주소입력필요']);
 
+      const hasValidOverride = Boolean(
+        override && (
+          override.overrideType === OverrideType.ONE_TIME_BOARDING ||
+          override.overrideType === OverrideType.CHANGE_LOCATION ||
+          override.overrideType === OverrideType.PICKUP ||
+          override.overrideType === OverrideType.LATENESS ||
+          override.overrideType === OverrideType.INDIVIDUAL_DISMISSAL
+        )
+      );
+
       const isOneTimeRide = Boolean(
         isOneTimeBoarding ||
-        (override && (override.overrideType === OverrideType.CHANGE_LOCATION || override.overrideType === OverrideType.PICKUP || override.overrideType === OverrideType.LATENESS || override.overrideType === OverrideType.INDIVIDUAL_DISMISSAL)) ||
-        (parsedRaw.isTemporaryRide && (!parsedRaw.temporaryRideDate || parsedRaw.temporaryRideDate === todayStr)) ||
-        (parsedRaw.rideType === 'TODAY_ONLY' && (!parsedRaw.temporaryRideDate || parsedRaw.temporaryRideDate === todayStr)) ||
-        parsedRaw.isTemporaryLocation
+        hasValidOverride ||
+        (!isNotRiding && (
+          (parsedRaw.isTemporaryRide && parsedRaw.temporaryRideDate === todayStr) ||
+          (parsedRaw.rideType === 'TODAY_ONLY' && parsedRaw.temporaryRideDate === todayStr)
+        ))
       );
 
       let effectiveBusId = st.assignedVehicle ? st.assignedVehicle.id : null;

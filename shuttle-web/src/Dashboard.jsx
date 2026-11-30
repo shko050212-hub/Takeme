@@ -371,13 +371,14 @@ export const getBusRiderDetails = (bus, studentList = [], operationMode = 'ALL',
   });
 
   const oneTimeStudents = totalRiders.filter(st => {
+    if (st.isNotRiding && (st.boardStatus === 'SELF_PICKUP' || !st.isOneTimeRide)) return false;
     return Boolean(
       st.isOneTimeRide ||
-      st.oneTimeType ||
-      st.raw?.isTemporaryRide ||
-      st.raw?.rideType === 'TODAY_ONLY' ||
-      st.raw?.isTemporaryLocation ||
-      (st.isNotRiding && (st.boardStatus === 'WAITING' || st.boardStatus === 'BOARDED'))
+      (st.oneTimeType && st.oneTimeType !== 'NONE') ||
+      (st.raw?.isTemporaryRide && !st.isNotRiding) ||
+      (st.raw?.rideType === 'TODAY_ONLY' && !st.isNotRiding) ||
+      (st.raw?.isTemporaryLocation && !st.isNotRiding) ||
+      (st.isNotRiding && (st.boardStatus === 'WAITING' || st.boardStatus === 'BOARDED') && (st.isOneTimeRide || st.oneTimeType))
     );
   });
 

@@ -809,13 +809,20 @@ export class ApprovalService {
 
     const todayStr = kstDateString();
 
-    const requests = await this.approvalRepo.find({
-      where: {
-        student: { id: student.id },
-        targetDate: todayStr,
-        type: ChangeRequestType.ONE_TIME_BOARDING,
-      },
-    });
+    // 1. 오늘 날짜의 일일 탑승(ONE_TIME_BOARDING) 또는 당일 탑승지 변경(CHANGE_LOCATION) 신청서 전수 조회
+    const requests = await this.approvalRepo.createQueryBuilder('ar')
+      .where('ar.studentId = :studentId', { studentId: student.id })
+      .andWhere(
+        '(ar.targetDate::text LIKE :todayPattern OR ar.startDate::text LIKE :todayPattern OR ar.targetDate = :todayStr OR ar.startDate = :todayStr)',
+        { todayPattern: `${todayStr}%`, todayStr },
+      )
+      .andWhere('ar.type IN (:...types)', {
+        types: [ChangeRequestType.ONE_TIME_BOARDING, ChangeRequestType.CHANGE_LOCATION],
+      })
+      .andWhere('ar.status IN (:...statuses)', {
+        statuses: [ApprovalStatus.PENDING, ApprovalStatus.APPROVED],
+      })
+      .getMany();
 
     for (const req of requests) {
       if (this.chatService) {
@@ -823,17 +830,30 @@ export class ApprovalService {
           await this.chatService.syncPaymentRequestDecision(req.id, 'CANCELLED', callingUser.name || callingUser.email);
         } catch (_) {}
       }
+      // 해당 결재와 연결된 Override 완전 삭제
       await this.overrideRepo.delete({ approvalRequest: { id: req.id } });
-      await this.approvalRepo.remove(req);
+      // 상태를 확실하게 CANCELLED 로 변경 저장 (재부활 원천 차단)
+      req.status = ApprovalStatus.CANCELLED;
+      await this.approvalRepo.save(req).catch(() => {});
+      // 결재 레코드 완전 삭제 시도
+      await this.approvalRepo.remove(req).catch(() => {});
     }
 
-    await this.overrideRepo.delete({
-      student: { id: student.id },
-      startDate: todayStr,
-      overrideType: OverrideType.ONE_TIME_BOARDING,
-    });
+    // 2. 당일 유효한 일일 탑승/임시 변경 ScheduleOverride 테이블 전수 삭제
+    await this.overrideRepo.createQueryBuilder()
+      .delete()
+      .from(ScheduleOverride)
+      .where('studentId = :studentId', { studentId: student.id })
+      .andWhere(
+        '(startDate::text LIKE :todayPattern OR startDate = :todayStr OR (startDate <= :todayStr AND endDate >= :todayStr))',
+        { todayPattern: `${todayStr}%`, todayStr },
+      )
+      .andWhere('overrideType IN (:...types)', {
+        types: [OverrideType.ONE_TIME_BOARDING, OverrideType.CHANGE_LOCATION],
+      })
+      .execute();
 
-    // Student raw 임시 탑승 메타데이터 및 상태 완전 롤백
+    // 3. Student raw 임시 탑승 메타데이터 및 상태 완전 롤백
     let rawObj: any = {};
     try {
       rawObj = typeof student.raw === 'string' ? JSON.parse(student.raw) : (student.raw || {});
@@ -844,6 +864,9 @@ export class ApprovalService {
     delete rawObj.rideType;
     delete rawObj.isTemporaryLocation;
     delete rawObj.tempRide;
+    delete rawObj['일일탑승지'];
+    delete rawObj['임시탑승지'];
+    delete rawObj['일일탑승'];
 
     if (rawObj.originalIsNotRiding !== undefined) {
       student.isNotRiding = Boolean(rawObj.originalIsNotRiding);
@@ -855,10 +878,13 @@ export class ApprovalService {
     if (rawObj.originalBoardingLocation !== undefined) {
       student.boardingLocation = rawObj.originalBoardingLocation;
       delete rawObj.originalBoardingLocation;
+    } else if (student.isNotRiding) {
+      student.boardingLocation = null;
     }
 
     if (student.isNotRiding) {
       student.assignedVehicle = null;
+      student.assignedDepartureVehicle = null;
       student.boardStatus = 'SELF_PICKUP';
       await this.studentRepo.query(
         `UPDATE student_schedules SET "assignedVehicleId" = NULL WHERE "studentId" = $1`,
@@ -866,10 +892,7 @@ export class ApprovalService {
       ).catch(() => {});
     }
 
-    if (student.approvalStatus === 'PENDING') {
-      student.approvalStatus = 'NONE';
-    }
-
+    student.approvalStatus = 'NONE';
     student.raw = rawObj;
     await this.studentRepo.save(student);
 
