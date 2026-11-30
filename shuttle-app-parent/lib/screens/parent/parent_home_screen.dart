@@ -1828,7 +1828,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
                   builder: (context) {
                     final myStop = (_routeData?.stops ?? []).cast<RouteStop?>().firstWhere((s) => s?.isMyChild == true, orElse: () => null);
                     final isGohome = _activeTab == 'gohome';
-                    final mapStopDestination = myStop?.address ?? (isGohome ? (_todaySchedule?['dropoffLocation'] ?? _childInfo?.dropoffLocation ?? _childInfo?.boardingLocation) : (_todaySchedule?['boardingLocation'] ?? _todaySchedule?['address'] ?? _childInfo?.boardingLocation)) ?? _childInfo?.address;
+                    final mapStopDestination = myStop?.address ?? (isGohome ? (_todaySchedule?['dropoffLocation'] ?? _childInfo?.boardingLocation) : (_todaySchedule?['boardingLocation'] ?? _todaySchedule?['address'] ?? _childInfo?.boardingLocation)) ?? _childInfo?.address;
 
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
