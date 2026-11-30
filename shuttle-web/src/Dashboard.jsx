@@ -5949,7 +5949,7 @@ const parseKindergartenExcelSheet = (sheet) => {
                                               'Authorization': token ? `Bearer ${token}` : '',
                                               'x-academy-id': String(selectedAcademyId || ''),
                                             },
-                                            body: JSON.stringify({ studentId: st.id }),
+                                            body: JSON.stringify({ studentId: st.id, requestId: st.approvalRequestId || st.requestId }),
                                           });
                                           const data = await res.json();
                                           if (res.ok && data.success) {
@@ -7696,6 +7696,7 @@ const parseKindergartenExcelSheet = (sheet) => {
             operationMode={operationMode}
             selectedDay={selectedDay}
             urgentExpiryCount={urgentExpiryCount}
+            onRefreshData={loadInitialState}
           />
         )}
 
@@ -8602,7 +8603,7 @@ const parseKindergartenExcelSheet = (sheet) => {
                                 'Authorization': token ? `Bearer ${token}` : '',
                                 'x-academy-id': String(selectedAcademyId || ''),
                               },
-                              body: JSON.stringify({ studentId: st.id }),
+                              body: JSON.stringify({ studentId: st.id, requestId: st.approvalRequestId || st.requestId }),
                             });
                             const data = await res.json();
                             if (res.ok && data.success) {

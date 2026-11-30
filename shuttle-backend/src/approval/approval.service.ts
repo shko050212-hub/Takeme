@@ -727,7 +727,20 @@ export class ApprovalService {
     return !!ov;
   }
 
-  async cancelTodayAbsence(callingUser: User, studentId: number) {
+  async cancelTodayAbsence(callingUser: User, studentId?: number, requestId?: number) {
+    let targetReq: ApprovalRequest | null = null;
+    if (requestId) {
+      targetReq = await this.approvalRepo.findOne({
+        where: { id: requestId },
+        relations: { student: { parentUser: true, assignedVehicle: true, academy: true } },
+      });
+      if (targetReq?.student && !studentId) {
+        studentId = targetReq.student.id;
+      }
+    }
+
+    if (!studentId) throw new BadRequestException('원아를 찾을 수 없습니다.');
+
     const student = await this.studentRepo.findOne({
       where: { id: studentId },
       relations: { parentUser: true, assignedVehicle: true, academy: true },
@@ -744,11 +757,12 @@ export class ApprovalService {
     const todayStr = kstDateString();
 
     const requests = await this.approvalRepo.find({
-      where: {
-        student: { id: student.id },
-        targetDate: todayStr,
-        type: ChangeRequestType.ABSENCE,
-      },
+      where: [
+        { student: { id: student.id }, targetDate: todayStr, type: ChangeRequestType.ABSENCE },
+        { student: { id: student.id }, type: ChangeRequestType.ABSENCE, status: ApprovalStatus.PENDING },
+        { student: { id: student.id }, type: ChangeRequestType.ABSENCE, status: ApprovalStatus.APPROVED },
+        ...(requestId ? [{ id: requestId }] : []),
+      ],
     });
 
     for (const req of requests) {
@@ -758,14 +772,31 @@ export class ApprovalService {
         } catch (_) {}
       }
       await this.overrideRepo.delete({ approvalRequest: { id: req.id } });
-      await this.approvalRepo.remove(req);
+      try {
+        await this.approvalRepo.remove(req);
+      } catch (_) {
+        req.status = 'CANCELLED' as any;
+        req.rejectionReason = '결석 신청 취소';
+        await this.approvalRepo.save(req);
+      }
     }
 
     await this.overrideRepo.delete({
       student: { id: student.id },
-      startDate: todayStr,
       overrideType: OverrideType.ABSENCE,
     });
+
+    // Student raw 결석 데이터 롤백
+    let rawObj: any = {};
+    try {
+      rawObj = typeof student.raw === 'string' ? JSON.parse(student.raw) : (student.raw || {});
+    } catch (_) { rawObj = {}; }
+    if (rawObj && typeof rawObj === 'object') {
+      delete rawObj['결석'];
+      delete rawObj.attendanceStatus;
+      delete rawObj.attendanceMemo;
+      student.raw = rawObj;
+    }
 
     student.boardStatus = 'WAITING';
     await this.studentRepo.save(student);
@@ -774,6 +805,7 @@ export class ApprovalService {
     if (academyId && this.locationGateway) {
       this.locationGateway.broadcastChangeRequestCancelled(academyId, {
         studentId: student.id,
+        requestId: requestId,
         studentName: student.adminDisplayName || student.name,
         boardStatus: 'WAITING',
         isNotRiding: false,
@@ -793,7 +825,20 @@ export class ApprovalService {
     };
   }
 
-  async cancelTodayBoarding(callingUser: User, studentId: number) {
+  async cancelTodayBoarding(callingUser: User, studentId?: number, requestId?: number) {
+    let targetReq: ApprovalRequest | null = null;
+    if (requestId) {
+      targetReq = await this.approvalRepo.findOne({
+        where: { id: requestId },
+        relations: { student: { parentUser: true, assignedVehicle: true, academy: true } },
+      });
+      if (targetReq?.student && !studentId) {
+        studentId = targetReq.student.id;
+      }
+    }
+
+    if (!studentId) throw new BadRequestException('원아를 찾을 수 없습니다.');
+
     const student = await this.studentRepo.findOne({
       where: { id: studentId },
       relations: { parentUser: true, assignedVehicle: true, academy: true },
@@ -810,11 +855,12 @@ export class ApprovalService {
     const todayStr = kstDateString();
 
     const requests = await this.approvalRepo.find({
-      where: {
-        student: { id: student.id },
-        targetDate: todayStr,
-        type: ChangeRequestType.ONE_TIME_BOARDING,
-      },
+      where: [
+        { student: { id: student.id }, targetDate: todayStr, type: ChangeRequestType.ONE_TIME_BOARDING },
+        { student: { id: student.id }, type: ChangeRequestType.ONE_TIME_BOARDING, status: ApprovalStatus.PENDING },
+        { student: { id: student.id }, type: ChangeRequestType.ONE_TIME_BOARDING, status: ApprovalStatus.APPROVED },
+        ...(requestId ? [{ id: requestId }] : []),
+      ],
     });
 
     for (const req of requests) {
@@ -824,12 +870,17 @@ export class ApprovalService {
         } catch (_) {}
       }
       await this.overrideRepo.delete({ approvalRequest: { id: req.id } });
-      await this.approvalRepo.remove(req);
+      try {
+        await this.approvalRepo.remove(req);
+      } catch (_) {
+        req.status = 'CANCELLED' as any;
+        req.rejectionReason = '관리자 승인 취소';
+        await this.approvalRepo.save(req);
+      }
     }
 
     await this.overrideRepo.delete({
       student: { id: student.id },
-      startDate: todayStr,
       overrideType: OverrideType.ONE_TIME_BOARDING,
     });
 
@@ -837,13 +888,24 @@ export class ApprovalService {
     let rawObj: any = {};
     try {
       rawObj = typeof student.raw === 'string' ? JSON.parse(student.raw) : (student.raw || {});
-    } catch (_) {}
+    } catch (_) { rawObj = {}; }
+    if (!rawObj || typeof rawObj !== 'object') rawObj = {};
 
-    rawObj.isTemporaryRide = false;
+    delete rawObj.isTemporaryRide;
     delete rawObj.temporaryRideDate;
     delete rawObj.rideType;
     delete rawObj.isTemporaryLocation;
     delete rawObj.tempRide;
+    delete rawObj['일일탑승지'];
+    delete rawObj['임시탑승'];
+    delete rawObj['변동사유'];
+    delete rawObj['사유'];
+    delete rawObj['oneTimeType'];
+    delete rawObj['isOneTimeRide'];
+    delete rawObj['approvalStatus'];
+    delete rawObj['paymentStatus'];
+    delete rawObj['dailyBoardingLocation'];
+    delete rawObj['dailyDropoffLocation'];
 
     if (rawObj.originalIsNotRiding !== undefined) {
       student.isNotRiding = Boolean(rawObj.originalIsNotRiding);
@@ -859,17 +921,17 @@ export class ApprovalService {
 
     if (student.isNotRiding) {
       student.assignedVehicle = null;
+      student.assignedDepartureVehicle = null;
       student.boardStatus = 'SELF_PICKUP';
       await this.studentRepo.query(
         `UPDATE student_schedules SET "assignedVehicleId" = NULL WHERE "studentId" = $1`,
         [student.id],
       ).catch(() => {});
+    } else {
+      student.boardStatus = 'WAITING';
     }
 
-    if (student.approvalStatus === 'PENDING') {
-      student.approvalStatus = 'NONE';
-    }
-
+    student.approvalStatus = 'NONE';
     student.raw = rawObj;
     await this.studentRepo.save(student);
 
@@ -877,15 +939,23 @@ export class ApprovalService {
     if (academyId && this.locationGateway) {
       this.locationGateway.broadcastChangeRequestCancelled(academyId, {
         studentId: student.id,
+        requestId: requestId,
         studentName: student.adminDisplayName || student.name,
         boardStatus: student.boardStatus || 'SELF_PICKUP',
         isNotRiding: student.isNotRiding,
+      });
+      this.locationGateway.broadcastChildBoardStatus({
+        studentId: student.id,
+        studentName: student.adminDisplayName || student.name,
+        boardStatus: student.boardStatus || 'SELF_PICKUP',
+        parentUserId: student.parentUser?.id,
+        studentUserId: student.studentUser?.id,
       });
     }
 
     return {
       success: true,
-      message: '금일 신청한 탑승 신청이 취소되었습니다.',
+      message: '금일 신청한 일일 탑승 신청이 취소되었습니다. 미탑승 상태로 복구되었습니다.',
     };
   }
 
@@ -929,6 +999,27 @@ export class ApprovalService {
     req.processedAt = new Date();
     if (decision === ApprovalStatus.REJECTED) {
       req.rejectionReason = rejectionReason!.trim();
+      if (req.type === ChangeRequestType.ONE_TIME_BOARDING && student) {
+        await this.overrideRepo.delete({ approvalRequest: { id: req.id } }).catch(() => {});
+        let rawObj = student.raw;
+        if (typeof rawObj === 'string') {
+          try { rawObj = JSON.parse(rawObj); } catch(e) { rawObj = {}; }
+        }
+        if (rawObj && typeof rawObj === 'object') {
+          delete rawObj.isTemporaryRide;
+          delete rawObj.temporaryRideDate;
+          delete rawObj.rideType;
+          delete rawObj.isTemporaryLocation;
+          delete rawObj.tempRide;
+          delete rawObj['일일탑승지'];
+          delete rawObj['임시탑승'];
+          student.raw = rawObj;
+        }
+        if (student.approvalStatus === 'PENDING') {
+          student.approvalStatus = 'NONE';
+        }
+        await this.studentRepo.save(student).catch(() => {});
+      }
     }
     await this.approvalRepo.save(req);
 

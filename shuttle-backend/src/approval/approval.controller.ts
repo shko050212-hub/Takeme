@@ -76,22 +76,24 @@ export class ApprovalController {
   @Post('cancel-today-absence')
   async cancelTodayAbsence(
     @Req() req: any,
-    @Body('studentId') studentId: number,
+    @Body('studentId') studentId?: number,
+    @Body('requestId') requestId?: number,
   ) {
     const user = req.dbUser;
-    if (!studentId) throw new BadRequestException('studentId가 필요합니다.');
-    return this.approvalService.cancelTodayAbsence(user, Number(studentId));
+    if (!studentId && !requestId) throw new BadRequestException('studentId 또는 requestId가 필요합니다.');
+    return this.approvalService.cancelTodayAbsence(user, studentId ? Number(studentId) : undefined, requestId ? Number(requestId) : undefined);
   }
 
   @UseGuards(JwtAuthGuard)
   @Post('cancel-today-boarding')
   async cancelTodayBoarding(
     @Req() req: any,
-    @Body('studentId') studentId: number,
+    @Body('studentId') studentId?: number,
+    @Body('requestId') requestId?: number,
   ) {
     const user = req.dbUser;
-    if (!studentId) throw new BadRequestException('studentId가 필요합니다.');
-    return this.approvalService.cancelTodayBoarding(user, Number(studentId));
+    if (!studentId && !requestId) throw new BadRequestException('studentId 또는 requestId가 필요합니다.');
+    return this.approvalService.cancelTodayBoarding(user, studentId ? Number(studentId) : undefined, requestId ? Number(requestId) : undefined);
   }
 
   /**
