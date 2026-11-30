@@ -233,11 +233,15 @@ export const getStudentExtraBusInfo = (st, buses = [], students = [], operationM
   }
 
   const isOneTimeStudent = Boolean(
-    st.isOneTimeRide ||
-    st.oneTimeType ||
-    st.raw?.isTemporaryRide ||
-    st.raw?.rideType === 'TODAY_ONLY' ||
-    st.raw?.isTemporaryLocation
+    !st.isNotRiding &&
+    st.boardStatus !== 'SELF_PICKUP' &&
+    (
+      st.isOneTimeRide ||
+      st.oneTimeType ||
+      st.raw?.isTemporaryRide ||
+      st.raw?.rideType === 'TODAY_ONLY' ||
+      st.raw?.isTemporaryLocation
+    )
   );
 
   const sixKmCheck = checkSixKmRule(st, buses, academy, academyRadiusKm);
@@ -5936,6 +5940,7 @@ const parseKindergartenExcelSheet = (sheet) => {
                                           const data = await res.json();
                                           if (res.ok && data.success) {
                                             alert(`[${st.name}] 원아의 일일 탑승이 성공적으로 취소되었습니다.`);
+                                            setStudents(prev => prev.map(s => s.id === st.id ? { ...s, isNotRiding: true, boardStatus: 'SELF_PICKUP', isOneTimeRide: false, oneTimeType: null, dailyBoardingLocation: null, assignedBusId: null, assignedDepartureBusId: null } : s));
                                             loadInitialState();
                                           } else {
                                             alert(data.message || '일일 탑승 취소에 실패했습니다.');
@@ -8218,8 +8223,8 @@ const parseKindergartenExcelSheet = (sheet) => {
           {/* Draw New Students */}
           {(selectedBusId ? students.filter(s => {
             const bType = getStudentBoardingType(s);
-            if (s.isNotRiding || bType === 'NONE' || s.isAbsence || s.boardStatus === 'ABSENT') {
-              return false; // 결석 또는 미탑승 원아는 해당 호차 탑승자 명단 및 지도에서 제외
+            if (s.isNotRiding || bType === 'NONE' || s.isAbsence || s.boardStatus === 'ABSENT' || s.boardStatus === 'SELF_PICKUP') {
+              return false; // 결석 또는 미탑승/자가하차(취소) 원아는 해당 호차 탑승자 명단 및 지도에서 제외
             }
             if (operationMode === 'MORNING') {
               return s.assignedBusId === selectedBusId && bType !== 'AFTERNOON_ONLY';
@@ -8228,7 +8233,17 @@ const parseKindergartenExcelSheet = (sheet) => {
               return depId === selectedBusId && bType !== 'MORNING_ONLY';
             }
             return s.assignedBusId === selectedBusId || s.assignedDepartureBusId === selectedBusId;
-          }) : students).map(st => {
+          }) : students.filter(s => {
+            // 결석 또는 취소된 자가하차(SELF_PICKUP) 원아는 지도 마커에서 제외
+            if (s.isAbsence || s.boardStatus === 'ABSENT' || s.boardStatus === 'SELF_PICKUP') {
+              return false;
+            }
+            // 미탑승 원아는 범례에서 미탑승(notRiding)이 켜져 있을 때만 노출
+            if (s.isNotRiding && !legendVisibility.notRiding) {
+              return false;
+            }
+            return true;
+          })).map(st => {
             const bType = getStudentBoardingType(st);
 
             // Filter out students who don't ride during the selected operation mode
@@ -8458,7 +8473,7 @@ const parseKindergartenExcelSheet = (sheet) => {
                   </div>
                 )}
 
-                {(isOneTimeStudent || isApprovalPending || st.isOneTimeRide || st.dailyBoardingLocation) && (
+                {(!st.isNotRiding && st.boardStatus !== 'SELF_PICKUP' && (isOneTimeStudent || isApprovalPending || st.isOneTimeRide || Boolean(st.dailyBoardingLocation))) && (
                   <div className="bg-amber-50 text-amber-950 border-2 border-amber-400 text-xs font-bold p-2.5 rounded-xl mb-2 shadow-2xs">
                     <div className="flex items-center justify-between gap-2 mb-1.5">
                       <div className="flex items-center gap-1.5 font-black text-amber-900">
@@ -8484,6 +8499,7 @@ const parseKindergartenExcelSheet = (sheet) => {
                             const data = await res.json();
                             if (res.ok && data.success) {
                               alert(`[${st.name}] 원아의 일일 탑승이 성공적으로 취소되었습니다.`);
+                              setStudents(prev => prev.map(s => s.id === st.id ? { ...s, isNotRiding: true, boardStatus: 'SELF_PICKUP', isOneTimeRide: false, oneTimeType: null, dailyBoardingLocation: null, assignedBusId: null, assignedDepartureBusId: null } : s));
                               loadInitialState();
                             } else {
                               alert(data.message || '일일 탑승 취소에 실패했습니다.');

@@ -1702,14 +1702,23 @@ export class RoutingService implements OnModuleInit {
         ? vehicles.find(v => v.id === effectiveDepartureBusId)
         : null;
 
-      const dailyBoardingLocation = override?.newAddress || st.boardingLocation || '';
-      const dailyDropoffLocation = (override && (!override.direction || override.direction === 'ALL' || override.direction === 'AFTERNOON') && override.newAddress)
-        ? override.newAddress
-        : (st.dropoffLocation || parsedRaw['하차지'] || parsedRaw['하원지'] || dailyBoardingLocation);
+      const isOverrideActive = Boolean(
+        override && (
+          override.overrideType === OverrideType.ONE_TIME_BOARDING ||
+          override.overrideType === OverrideType.CHANGE_LOCATION
+        )
+      );
+
+      const dailyBoardingLocation = isOverrideActive
+        ? (override?.newAddress || (isOneTimeBoarding ? st.boardingLocation : '') || '')
+        : (isOneTimeRide && !isNotRiding ? (st.boardingLocation || '') : '');
+      const dailyDropoffLocation = isOverrideActive
+        ? ((!override.direction || override.direction === 'ALL' || override.direction === 'AFTERNOON') && override.newAddress ? override.newAddress : (st.dropoffLocation || parsedRaw['하차지'] || parsedRaw['하원지'] || dailyBoardingLocation))
+        : (st.dropoffLocation || parsedRaw['하차지'] || parsedRaw['하원지'] || '');
       const studentLat = (override && override.latitude) ? Number(override.latitude) : st.latitude;
       const studentLng = (override && override.longitude) ? Number(override.longitude) : st.longitude;
 
-      const effectiveBoardingType = isOneTimeBoarding || isOneTimeRide
+      const effectiveBoardingType = isOneTimeBoarding || (isOneTimeRide && !isNotRiding)
         ? 'BOTH'
         : (parsedRaw['탑승구분'] || (isNotRiding ? 'NONE' : (st.assignedDepartureVehicle && !st.assignedVehicle ? 'AFTERNOON_ONLY' : (!st.assignedDepartureVehicle && st.assignedVehicle ? 'MORNING_ONLY' : 'BOTH'))));
 
@@ -1721,15 +1730,15 @@ export class RoutingService implements OnModuleInit {
         birthDate: st.birthDate || parsedRaw['생년월일'] || parsedRaw['생일'] || '',
         className: st.className || getStudentClassName(st),
         address: st.address || '',
-        boardingLocation: dailyBoardingLocation,
-        dropoffLocation: dailyDropoffLocation,
-        dailyBoardingLocation,
-        dailyDropoffLocation,
+        boardingLocation: isOverrideActive ? dailyBoardingLocation : (st.boardingLocation || ''),
+        dropoffLocation: isOverrideActive ? dailyDropoffLocation : (st.dropoffLocation || parsedRaw['하차지'] || parsedRaw['하원지'] || ''),
+        dailyBoardingLocation: dailyBoardingLocation || null,
+        dailyDropoffLocation: dailyDropoffLocation || null,
         lat: studentLat,
         lng: studentLng,
         isNotRiding,
         boardingType: effectiveBoardingType,
-        isOneTimeRide,
+        isOneTimeRide: isOneTimeRide && !isNotRiding,
         overrideType: override?.overrideType || (pendingReq ? pendingReq.type : null),
         overrideReason: override?.reason || null,
         isLateness,

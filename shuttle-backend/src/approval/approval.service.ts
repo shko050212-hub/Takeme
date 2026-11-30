@@ -809,16 +809,13 @@ export class ApprovalService {
 
     const todayStr = kstDateString();
 
-    // 1. 오늘 날짜의 일일 탑승(ONE_TIME_BOARDING) 또는 당일 탑승지 변경(CHANGE_LOCATION) 신청서 전수 조회
+    // 1. 오늘 날짜의 해당 원아 결재 신청서 전수 조회 (일일 탑승, 위치 변경 등 당일 접수/승인 건 모두 포함)
     const requests = await this.approvalRepo.createQueryBuilder('ar')
       .where('ar.studentId = :studentId', { studentId: student.id })
       .andWhere(
         '(ar.targetDate::text LIKE :todayPattern OR ar.startDate::text LIKE :todayPattern OR ar.targetDate = :todayStr OR ar.startDate = :todayStr)',
         { todayPattern: `${todayStr}%`, todayStr },
       )
-      .andWhere('ar.type IN (:...types)', {
-        types: [ChangeRequestType.ONE_TIME_BOARDING, ChangeRequestType.CHANGE_LOCATION],
-      })
       .andWhere('ar.status IN (:...statuses)', {
         statuses: [ApprovalStatus.PENDING, ApprovalStatus.APPROVED],
       })
