@@ -156,6 +156,18 @@ class SocketService {
     });
   }
 
+  /// 기사 앱이 정한 정류장 방문 순서(원아 번호 목록). 운행 중 지도 번호표에 쓴다.
+  void onStopOrderUpdated(Function(Map<String, dynamic> data) callback) {
+    _socket?.off('stopOrderUpdated');
+    _socket?.on('stopOrderUpdated', (data) {
+      if (data is Map<String, dynamic>) {
+        callback(data);
+      } else if (data is Map) {
+        callback(Map<String, dynamic>.from(data));
+      }
+    });
+  }
+
   void onRoutePathUpdated(Function(Map<String, dynamic> data) callback) {
     _socket?.off('routePathUpdated');
     _socket?.on('routePathUpdated', (data) {

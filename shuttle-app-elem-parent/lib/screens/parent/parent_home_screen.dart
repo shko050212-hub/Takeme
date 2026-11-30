@@ -50,6 +50,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
   // 기사 앱이 위치와 함께 보내는 값: 현재 속도, 다음 정류장 이름과 그곳까지 남은 시간(초)
   double? _busSpeedKmh;
   String? _nextStopName;
+  List<int> _stopOrder = const []; // 기사 앱이 정한 정류장 방문 순서 (운행 중 지도 번호표)
   int? _nextStopStudentId; // 다음 정류장 원아 번호 (이름 대신 받는다. 내 아이인지 비교용)
   int? _nextStopEtaSec;
   // 운행 상태: null = 아직 모름, true = 운행 중, false = 운행 안 함. 이번 화면에서 운행 중을 본 적이 있는지
@@ -290,6 +291,15 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
                 within: const Duration(hours: 2),
               );
             });
+            SocketService().onStopOrderUpdated((data) {
+              if (!mounted) return;
+              final vid = (data['vehicleId'] as num?)?.toInt();
+              if (vid != null && vid != routeVehicleId) return;
+              final raw = data['order'];
+              setState(() {
+                _stopOrder = raw is List ? [for (final e in raw) if (e is num) e.toInt()] : const [];
+              });
+            });
             SocketService().onVehicleOperatingStatus((data) {
               if (!mounted) return;
               final vid = (data['vehicleId'] as num?)?.toInt();
@@ -316,6 +326,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
                   _nextStopEtaSec = null;
                   _nextStopName = null;
                   _nextStopStudentId = null;
+                  _stopOrder = const [];
                 }
               });
             });
@@ -1832,6 +1843,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
                       stops: _routeData?.stops ?? [],
                       routePoints: _routeData?.routePoints ?? [],
                       actualRoadPath: _roadPath,
+                      stopOrder: _stopOrder,
                       progressIndex: _roadProgress,
                       busLat: _busLat,
                       busLng: _busLng,

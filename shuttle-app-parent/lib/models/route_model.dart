@@ -1,4 +1,5 @@
 class RouteStop {
+  final int? id; // 원아 번호 (기사 앱이 보낸 방문 순서와 맞출 때 쓴다)
   final String name;
   final String? rawName;
   final bool isMyChild;
@@ -8,6 +9,7 @@ class RouteStop {
   final String? expectedTime;
 
   RouteStop({
+    this.id,
     required this.name,
     this.rawName,
     this.isMyChild = false,
@@ -24,6 +26,7 @@ class RouteStop {
     }
 
     return RouteStop(
+      id: int.tryParse('${json['id'] ?? ''}'),
       name: json['name'] ?? json['title'] ?? '',
       rawName: json['rawName'],
       isMyChild: json['isMyChild'] == true,
