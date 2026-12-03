@@ -9430,10 +9430,12 @@ const parseKindergartenExcelSheet = (sheet) => {
       </div>
             {/* Student Addition Modal */}
       {showAddStudentModal && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-[9999] flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden animate-fade-in border border-slate-100">
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4">
+          {/* backdrop-blur를 모달 카드의 형제 레이어로 분리하여 스크롤 시 크롬 컴포지터 흔들림/밀림 방지 */}
+          <div className="absolute inset-0 bg-slate-900/50 backdrop-blur-xs" />
+          <div className="relative z-10 bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden border border-slate-100 isolate">
             {/* Header */}
-            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+            <div className="shrink-0 px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
               <div>
                 <h3 className="text-lg font-bold text-slate-800">
                   {editingStudentId ? '원아 정보 및 주소 수정' : '원아 직접 추가'}
@@ -9456,7 +9458,7 @@ const parseKindergartenExcelSheet = (sheet) => {
             </div>
 
             {/* Form */}
-            <form onSubmit={handleAddStudentSubmit} className="flex-1 overflow-y-auto p-6 space-y-4">
+            <form onSubmit={handleAddStudentSubmit} className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-6 flex flex-col gap-4 [scrollbar-gutter:stable]">
               {/* Section 1: 유치원 및 원아 기본 정보 */}
               <div>
                 <h4 className="text-xs font-bold text-blue-600 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
@@ -9853,79 +9855,79 @@ const parseKindergartenExcelSheet = (sheet) => {
                             해당 요일은 등원/하원 차량 운행을 하지 않는 날입니다 (미등교).
                           </div>
                         ) : (
-                          <div className="grid grid-cols-2 gap-3">
+                          <div className="grid grid-cols-2 gap-3 items-stretch">
                             {/* 등원 컬럼 */}
-                            <div className="bg-white p-2.5 rounded-lg border border-slate-200 space-y-2">
-                              <div className="flex items-center justify-between">
-                                <span className="text-xs font-extrabold text-amber-700">등원 (승차)</span>
+                            <div className="min-w-0 bg-white p-3 rounded-lg border border-slate-200 flex flex-col gap-2.5">
+                              <div className="flex items-center justify-between gap-2 min-h-[20px]">
+                                <span className="text-xs font-extrabold text-amber-700 whitespace-nowrap">등원 (승차)</span>
                                 {studentForm.address && (
                                   <button
                                     type="button"
                                     onClick={() => updateDay('inLocation', studentForm.address)}
-                                    className="text-[10px] text-slate-500 hover:text-blue-600 underline cursor-pointer"
+                                    className="text-[10px] text-slate-500 hover:text-blue-600 underline cursor-pointer whitespace-nowrap shrink-0"
                                   >
                                     도로명 주소 복사
                                   </button>
                                 )}
                               </div>
-                              <div>
-                                <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">승차지 위치</label>
+                              <div className="min-w-0">
+                                <label className="block text-[11px] font-semibold text-slate-600 mb-1 leading-tight">승차지 위치</label>
                                 <input
                                   type="text"
                                   disabled={isMorningDisabled}
                                   placeholder={isMorningDisabled ? "등원 미탑승" : "예: 101동 앞 정문"}
                                   value={curDay.inLocation || ''}
                                   onChange={e => updateDay('inLocation', e.target.value)}
-                                  className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
+                                  className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
                                 />
                               </div>
-                              <div>
-                                <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">탑승 시간</label>
+                              <div className="min-w-0">
+                                <label className="block text-[11px] font-semibold text-slate-600 mb-1 leading-tight">탑승 시간</label>
                                 <input
                                   type="text"
                                   disabled={isMorningDisabled}
                                   placeholder="예: 08:30"
                                   value={curDay.inTime || ''}
                                   onChange={e => updateDay('inTime', e.target.value)}
-                                  className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
+                                  className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
                                 />
                               </div>
                             </div>
 
                             {/* 하원 컬럼 */}
-                            <div className="bg-white p-2.5 rounded-lg border border-slate-200 space-y-2">
-                              <div className="flex items-center justify-between">
-                                <span className="text-xs font-extrabold text-indigo-700">하원 (하차)</span>
+                            <div className="min-w-0 bg-white p-3 rounded-lg border border-slate-200 flex flex-col gap-2.5">
+                              <div className="flex items-center justify-between gap-2 min-h-[20px]">
+                                <span className="text-xs font-extrabold text-indigo-700 whitespace-nowrap">하원 (하차)</span>
                                 {studentForm.address && (
                                   <button
                                     type="button"
                                     onClick={() => updateDay('outLocation', studentForm.address)}
-                                    className="text-[10px] text-slate-500 hover:text-blue-600 underline cursor-pointer"
+                                    className="text-[10px] text-slate-500 hover:text-blue-600 underline cursor-pointer whitespace-nowrap shrink-0"
                                   >
                                     도로명 주소 복사
                                   </button>
                                 )}
                               </div>
-                              <div>
-                                <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">하차지 위치</label>
+                              <div className="min-w-0">
+                                <label className="block text-[11px] font-semibold text-slate-600 mb-1 leading-tight">하차지 위치</label>
                                 <input
                                   type="text"
                                   disabled={isAfternoonDisabled}
                                   placeholder={isAfternoonDisabled ? "하원 미탑승" : "예: 101동 앞 정문"}
                                   value={curDay.outLocation || ''}
                                   onChange={e => updateDay('outLocation', e.target.value)}
-                                  className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
+                                  className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
                                 />
                               </div>
-                              <div>
-                                <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">하차 시간</label>
+                              <div className="min-w-0">
+                                <label className="block text-[11px] font-semibold text-slate-600 mb-1 leading-tight">하차 시간</label>
                                 <input
                                   type="text"
                                   disabled={isAfternoonDisabled}
                                   placeholder="예: 17:00"
                                   value={curDay.outTime || ''}
                                   onChange={e => updateDay('outTime', e.target.value)}
-                                  className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
+                                  className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
                                 />
                               </div>
                             </div>
