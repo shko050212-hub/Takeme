@@ -22,6 +22,13 @@ import { getStudentClassName, kstDateString, cleanStopLocationName } from '../ut
 import { applyBoardVisibility, getLinkedClassNames } from '../utils/board-visibility.util';
 import { resolveMediaRef, resolveMediaRefs } from '../utils/s3.util';
 import { isNotificationEnabled, getUserNotificationSettings } from '../utils/notification.util';
+import {
+  normalizeBirthDate,
+  deriveAgeFromBirthDate,
+  extractAdditionalGuardians,
+  syncGuardiansToRaw,
+  GuardianEntry,
+} from '../utils/guardian.util';
 import { TeacherService } from '../teacher/teacher.service';
 
 @Injectable()
@@ -1053,38 +1060,43 @@ export class ParentService {
 
   private childInfoOf(student: Student) {
     const raw = ParentService.parseRawObj(student.raw);
+    const guardians = extractAdditionalGuardians(raw);
+    const firstAdditional = guardians[0];
+    const birthDate = normalizeBirthDate(student.birthDate || raw['생년월일'] || raw['생일']) || student.birthDate || raw['생년월일'] || raw['생일'] || '';
+    const derivedAge = deriveAgeFromBirthDate(birthDate) || raw['연령'] || '';
+
     const info = {
       studentId: student.id,
       name: student.adminDisplayName || student.name,
       academyName: student.academy?.name || raw['유치원명'] || '',
       className: student.className || raw['반명'] || raw['반'] || '',
       gender: student.gender || raw['성별'] || '',
-      age: raw['연령'] || '',
+      birthDate,
+      age: derivedAge,
       address: raw['주소입력필요'] ? '' : (student.address || ''),
       isNotRiding: !!student.isNotRiding,
       parentName: raw['보호자1 성함'] || raw['보호자 성함'] || raw['학부모성함'] || student.parentUser?.name || '',
       parentRelation: raw['보호자1 관계'] || raw['보호자 관계'] || '',
       parentPhone: raw['보호자1 연락처'] || raw['부모연락처'] || raw['보호자연락처'] || student.parentUser?.phone || student.phone || '',
-      parent2Name: raw['보호자2 성함'] || raw['보호자2성함'] || '',
-      parent2Relation: raw['보호자2 관계'] || raw['보호자2관계'] || '',
-      parent2Phone: raw['보호자2 연락처'] || raw['보호자2연락처'] || raw['비상연락처'] || '',
+      parent2Name: firstAdditional?.name || raw['보호자2 성함'] || raw['보호자2성함'] || '',
+      parent2Relation: firstAdditional?.relation || raw['보호자2 관계'] || raw['보호자2관계'] || '',
+      parent2Phone: firstAdditional?.phone || raw['보호자2 연락처'] || raw['보호자2연락처'] || raw['비상연락처'] || '',
+      guardians,
       allergies: student.allergies || raw['알레르기'] || '',
       parentNote: raw['보호자 전달사항'] || '',
     };
     // 반드시 입력해야 하는 칸 (비어 있으면 학부모 앱이 입력 화면을 먼저 보여준다)
-    const required: Array<[keyof typeof info, string]> = [
-      ['gender', '성별'],
-      ['age', '연령'],
-      ['parentName', '주보호자 성함'],
-      ['parentRelation', '주보호자 관계'],
-      ['parentPhone', '주보호자 연락처'],
-      ['parent2Name', '비상연락망 성함'],
-      ['parent2Relation', '비상연락망 관계'],
-      ['parent2Phone', '비상연락망 연락처'],
-      ['allergies', '알레르기 (없으면 "없음")'],
-    ];
-    if (!info.isNotRiding) required.push(['address', '집 주소']);
-    const missing = required.filter(([k]) => !String(info[k] ?? '').trim()).map(([, label]) => label);
+    const missing: string[] = [];
+    if (!String(info.gender ?? '').trim()) missing.push('성별');
+    if (!String(info.birthDate ?? '').trim() && !String(info.age ?? '').trim()) missing.push('생년월일');
+    if (!String(info.parentName ?? '').trim()) missing.push('주보호자 성함');
+    if (!String(info.parentRelation ?? '').trim()) missing.push('주보호자 관계');
+    if (!String(info.parentPhone ?? '').trim()) missing.push('주보호자 연락처');
+    if (guardians.length === 0 || (!String(info.parent2Name ?? '').trim() && !String(info.parent2Phone ?? '').trim())) {
+      missing.push('보호자 2 (비상연락망)');
+    }
+    if (!String(info.allergies ?? '').trim()) missing.push('알레르기 (없으면 "없음")');
+    if (!info.isNotRiding && !String(info.address ?? '').trim()) missing.push('집 주소');
     return { ...info, missing, isComplete: missing.length === 0 };
   }
 
@@ -1151,6 +1163,7 @@ export class ParentService {
     const phoneOk = (v: string) => /^[0-9+\-\s()]{8,20}$/.test(v);
 
     const gender = clean(data.gender);
+    const birthDateRaw = clean(data.birthDate);
     const age = clean(data.age);
     const parentName = clean(data.parentName);
     const parentRelation = clean(data.parentRelation);
@@ -1163,13 +1176,49 @@ export class ParentService {
     const address = clean(data.address);
 
     if (parentPhone && !phoneOk(parentPhone)) throw new BadRequestException('주보호자 연락처 형식을 확인해 주세요.');
-    if (parent2Phone && !phoneOk(parent2Phone)) throw new BadRequestException('비상연락망 연락처 형식을 확인해 주세요.');
-    if (parentPhone && parent2Phone && parentPhone.replace(/\D/g, '') === parent2Phone.replace(/\D/g, '')) {
-      throw new BadRequestException('비상연락망은 주보호자와 다른 번호로 입력해 주세요.');
+
+    if (Array.isArray(data.guardians)) {
+      const normalizedList: GuardianEntry[] = data.guardians
+        .map((g: any) => ({
+          relation: String(g?.relation || '').trim(),
+          name: String(g?.name || '').trim(),
+          phone: String(g?.phone || '').trim(),
+        }))
+        .filter((g: GuardianEntry) => g.name.length > 0 || g.phone.length > 0);
+      for (let i = 0; i < normalizedList.length; i++) {
+        const g = normalizedList[i];
+        if (g.phone && !phoneOk(g.phone)) {
+          throw new BadRequestException(`보호자 ${i + 2} 연락처 형식을 확인해 주세요.`);
+        }
+      }
+      syncGuardiansToRaw(raw, normalizedList);
+    } else {
+      if (parent2Phone && !phoneOk(parent2Phone)) throw new BadRequestException('비상연락망 연락처 형식을 확인해 주세요.');
+      if (parentPhone && parent2Phone && parentPhone.replace(/\D/g, '') === parent2Phone.replace(/\D/g, '')) {
+        throw new BadRequestException('비상연락망은 주보호자와 다른 번호로 입력해 주세요.');
+      }
+      if (parent2Name !== undefined || parent2Relation !== undefined || parent2Phone !== undefined) {
+        const existing = extractAdditionalGuardians(raw);
+        const first: GuardianEntry = {
+          relation: parent2Relation ?? existing[0]?.relation ?? '',
+          name: parent2Name ?? existing[0]?.name ?? '',
+          phone: parent2Phone ?? existing[0]?.phone ?? '',
+        };
+        const rest = existing.slice(1);
+        syncGuardiansToRaw(raw, [first, ...rest]);
+      }
     }
 
     if (gender !== undefined) { student.gender = gender; raw['성별'] = gender; }
-    if (age !== undefined) raw['연령'] = age;
+    if (birthDateRaw !== undefined) {
+      const normBirth = normalizeBirthDate(birthDateRaw) || birthDateRaw;
+      student.birthDate = normBirth;
+      raw['생년월일'] = normBirth;
+      const derivedAge = deriveAgeFromBirthDate(normBirth);
+      if (derivedAge) raw['연령'] = derivedAge;
+    } else if (age !== undefined) {
+      raw['연령'] = age;
+    }
     if (parentName !== undefined) {
       raw['보호자 성함'] = parentName; raw['보호자성함'] = parentName;
       raw['학부모성함'] = parentName; raw['보호자1 성함'] = parentName;
@@ -1179,12 +1228,6 @@ export class ParentService {
       student.phone = parentPhone;
       raw['부모연락처'] = parentPhone; raw['보호자연락처'] = parentPhone;
       raw['학부모연락처'] = parentPhone; raw['연락처'] = parentPhone; raw['보호자1 연락처'] = parentPhone;
-    }
-    if (parent2Name !== undefined) { raw['보호자2 성함'] = parent2Name; raw['보호자2성함'] = parent2Name; }
-    if (parent2Relation !== undefined) { raw['보호자2 관계'] = parent2Relation; raw['보호자2관계'] = parent2Relation; }
-    if (parent2Phone !== undefined) {
-      raw['보호자2 연락처'] = parent2Phone; raw['보호자2연락처'] = parent2Phone;
-      raw['부모연락처2'] = parent2Phone; raw['비상연락처'] = parent2Phone;
     }
     if (allergies !== undefined) { student.allergies = allergies; raw['알레르기'] = allergies; }
     if (parentNote !== undefined) raw['보호자 전달사항'] = parentNote;

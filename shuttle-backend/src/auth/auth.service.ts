@@ -15,6 +15,14 @@ import { Vehicle } from '../entities/vehicle.entity';
 import { StudentInvite } from '../entities/student-invite.entity';
 import { inviteProblem, normalizeInviteCode } from '../utils/invite-code.util';
 import { loginLevelProblem, normalizeClientLevel } from '../utils/education-level.util';
+import {
+  normalizeBirthDate,
+  deriveAgeFromBirthDate,
+  normalizeGender,
+  normalizePhoneDigits,
+  extractAdditionalGuardians,
+  syncGuardiansToRaw,
+} from '../utils/guardian.util';
 import { JwtService } from '@nestjs/jwt';
 
 @Injectable()
@@ -751,6 +759,7 @@ export class AuthService {
       email,
       passwordHash: hashedPassword,
       name: (userRole === UserRole.TEACHER || userRole === UserRole.HOMEROOM_TEACHER || userRole === UserRole.SHUTTLE_TEACHER) && name ? formatTeacherName(name) : name,
+      phone: String(phone || data.parentPhone || '').trim() || undefined,
       role: userRole,
       isOtpEnabled: false,
     });
@@ -810,26 +819,78 @@ export class AuthService {
           throw new BadRequestException('해당 유치원에서 일치하는 이름의 원아 정보를 찾을 수 없습니다.');
         }
 
-        let student = matchingStudents[0];
-        if (matchingStudents.length > 1) {
-          // 동명이인 처리: 학부모 전화번호가 제공된 경우 전화번호 대조
-          const phoneInput = (data.phone || data.parentPhone || savedUser.phone || '').replace(/[^0-9]/g, '');
-          if (phoneInput) {
-            const foundByPhone = matchingStudents.find(s => {
-              const rawObj = typeof s.raw === 'string' ? JSON.parse(s.raw || '{}') : (s.raw || {});
-              const sPhone = (rawObj['부모연락처'] || rawObj['보호자연락처'] || rawObj['보호자 연락처'] || rawObj['연락처'] || '').replace(/[^0-9]/g, '');
-              return sPhone && (sPhone.endsWith(phoneInput) || phoneInput.endsWith(sPhone));
-            });
-            if (foundByPhone) {
-              student = foundByPhone;
-            } else {
-              const unlinked = matchingStudents.find(s => userRole === UserRole.PARENT ? !s.parentUser : !s.studentUser);
-              if (unlinked) student = unlinked;
-            }
-          } else {
-            const unlinked = matchingStudents.find(s => userRole === UserRole.PARENT ? !s.parentUser : !s.studentUser);
-            if (unlinked) student = unlinked;
+        // 원장이 등록한 정보(원아 이름·성별·생년월일·보호자1 이름/연락처) 대조
+        // 학부모 회원가입 시 보호자 2명을 입력하며, 2명 중 1명이라도 원장 등록 정보와 일치하면 인증 통과
+        const inputGender = normalizeGender(data.gender || data.childGender);
+        const inputBirthDate = normalizeBirthDate(data.birthDate || data.childBirthDate);
+        const g1Name = String(data.name || data.parentName || '').trim();
+        const g1Relation = String(data.parentRelation || '').trim() || '모';
+        const g1Phone = String(data.phone || data.parentPhone || savedUser.phone || '').trim();
+        const g2Name = String(data.guardian2Name || data.parent2Name || '').trim();
+        const g2Relation = String(data.guardian2Relation || data.parent2Relation || '').trim() || '부';
+        const g2Phone = String(data.guardian2Phone || data.parent2Phone || '').trim();
+
+        const signupGuardians = [
+          { name: g1Name, phoneDigits: normalizePhoneDigits(g1Phone) },
+          { name: g2Name, phoneDigits: normalizePhoneDigits(g2Phone) },
+        ].filter(g => g.name || g.phoneDigits);
+
+        const isPhoneMatch = (a: string, b: string) => {
+          if (!a || !b) return false;
+          if (a === b) return true;
+          return a.length >= 8 && b.length >= 8 && (a.endsWith(b) || b.endsWith(a));
+        };
+
+        const matchesStudentRecord = (s: Student): { ok: boolean; reason?: string } => {
+          const rawObj = typeof s.raw === 'string' ? (() => { try { return JSON.parse(s.raw || '{}'); } catch { return {}; } })() : (s.raw || {});
+          const dbGender = normalizeGender(s.gender || rawObj['성별']);
+          if (userRole === UserRole.PARENT && dbGender && inputGender && dbGender !== inputGender) {
+            return { ok: false, reason: '원아 성별이 원장님 등록 정보와 일치하지 않습니다.' };
           }
+          const dbBirth = normalizeBirthDate(s.birthDate || rawObj['생년월일'] || rawObj['생일']);
+          if (userRole === UserRole.PARENT && dbBirth && inputBirthDate && dbBirth !== inputBirthDate) {
+            return { ok: false, reason: '원아 생년월일이 원장님 등록 정보와 일치하지 않습니다.' };
+          }
+
+          if (userRole === UserRole.PARENT && signupGuardians.length > 0) {
+            const dbGuardianName = String(
+              rawObj['보호자1 성함'] || rawObj['보호자 성함'] || rawObj['보호자성함'] || rawObj['학부모 성함'] || rawObj['학부모성함'] || ''
+            ).trim();
+            const dbGuardianPhone = normalizePhoneDigits(
+              s.phone || rawObj['보호자1 연락처'] || rawObj['부모연락처'] || rawObj['보호자연락처'] || rawObj['보호자 연락처'] || rawObj['연락처'] || ''
+            );
+
+            if (dbGuardianName || dbGuardianPhone) {
+              const anyMatches = signupGuardians.some(sg => {
+                const nameOk = !dbGuardianName || (sg.name && sg.name.replace(/\s+/g, '') === dbGuardianName.replace(/\s+/g, ''));
+                const phoneOk = !dbGuardianPhone || isPhoneMatch(sg.phoneDigits, dbGuardianPhone);
+                if (dbGuardianName && dbGuardianPhone) {
+                  return nameOk && phoneOk;
+                }
+                return dbGuardianPhone ? phoneOk : nameOk;
+              });
+              if (!anyMatches) {
+                return { ok: false, reason: '입력하신 보호자 정보(2명 중 1명 이상)가 유치원에 등록된 보호자 성함·연락처와 일치하지 않습니다.' };
+              }
+            }
+          }
+          return { ok: true };
+        };
+
+        let student: Student | null = null;
+        let lastMismatchReason = '';
+        if (userRole === UserRole.PARENT) {
+          const verified = matchingStudents.filter(s => {
+            const check = matchesStudentRecord(s);
+            if (!check.ok && check.reason) lastMismatchReason = check.reason;
+            return check.ok;
+          });
+          if (verified.length === 0) {
+            throw new BadRequestException(lastMismatchReason || '유치원에 등록된 원아·보호자 정보와 일치하지 않습니다.');
+          }
+          student = verified.find(s => !s.parentUser) || verified[0];
+        } else {
+          student = matchingStudents.find(s => !s.studentUser) || matchingStudents[0];
         }
 
         if (userRole === UserRole.STUDENT) {
@@ -840,16 +901,58 @@ export class AuthService {
           student.parentUser = savedUser;
         }
 
+        let rawObj: any = student.raw;
+        if (typeof rawObj === 'string') {
+          try { rawObj = JSON.parse(rawObj); } catch (e) { rawObj = {}; }
+        }
+        if (!rawObj || typeof rawObj !== 'object') rawObj = {};
+
+        if (userRole === UserRole.PARENT) {
+          if (inputGender && !student.gender) {
+            student.gender = inputGender;
+            rawObj['성별'] = inputGender;
+          }
+          if (inputBirthDate) {
+            student.birthDate = inputBirthDate;
+            rawObj['생년월일'] = inputBirthDate;
+            const derivedAge = deriveAgeFromBirthDate(inputBirthDate);
+            if (derivedAge) rawObj['연령'] = derivedAge;
+          }
+          if (g1Name) {
+            rawObj['보호자1 성함'] = g1Name;
+            rawObj['보호자 성함'] = g1Name;
+            rawObj['보호자성함'] = g1Name;
+            rawObj['학부모성함'] = g1Name;
+          }
+          if (g1Relation) {
+            rawObj['보호자1 관계'] = g1Relation;
+            rawObj['보호자 관계'] = g1Relation;
+          }
+          if (g1Phone) {
+            student.phone = g1Phone;
+            rawObj['보호자1 연락처'] = g1Phone;
+            rawObj['부모연락처'] = g1Phone;
+            rawObj['보호자연락처'] = g1Phone;
+            rawObj['연락처'] = g1Phone;
+          }
+          if (g2Name || g2Phone) {
+            const existingAdditional = extractAdditionalGuardians(rawObj);
+            const g2Digits = normalizePhoneDigits(g2Phone);
+            const alreadyExists = existingAdditional.some(
+              g => (g2Digits && normalizePhoneDigits(g.phone) === g2Digits) || (g2Name && g.name === g2Name),
+            );
+            const nextList = alreadyExists
+              ? existingAdditional
+              : [{ relation: g2Relation, name: g2Name, phone: g2Phone }, ...existingAdditional];
+            syncGuardiansToRaw(rawObj, nextList);
+          }
+        }
+
         if (data.allergies) {
           student.allergies = String(data.allergies).trim();
-          let rawObj: any = student.raw;
-          if (typeof rawObj === 'string') {
-            try { rawObj = JSON.parse(rawObj); } catch (e) { rawObj = {}; }
-          }
-          if (!rawObj || typeof rawObj !== 'object') rawObj = {};
           rawObj['알레르기'] = student.allergies;
-          student.raw = rawObj;
         }
+        student.raw = rawObj;
 
         student.approvalStatus = 'PENDING';
         await this.studentRepository.save(student);

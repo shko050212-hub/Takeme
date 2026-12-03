@@ -22,18 +22,22 @@ import { Attendance, AttendanceStatus } from '../entities/attendance.entity';
 import { AttendanceSubmission } from '../entities/attendance-submission.entity';
 import { ChatService } from '../chat/chat.service';
 import { formatTeacherName } from '../utils/teacher.util';
+import { extractAdditionalGuardians } from '../utils/guardian.util';
 
-/** 원아 정보(raw)에 저장된 주보호자·비상연락망(보호자2)·학부모 전달사항 — 웹 [원아 추가]·학부모 앱과 같은 키 */
+/** 원아 정보(raw)에 저장된 주보호자·추가 보호자(보호자2, 3, ...)·학부모 전달사항 — 웹·학부모 앱과 같은 키 */
 function guardianFields(s: Student) {
   let raw: any = s.raw;
   if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch { raw = {}; } }
   raw = raw && typeof raw === 'object' ? raw : {};
+  const additionalGuardians = extractAdditionalGuardians(raw);
+  const firstAdditional = additionalGuardians[0];
   return {
     parentName: raw['보호자1 성함'] || raw['보호자 성함'] || s.parentUser?.name || '',
     parentRelation: raw['보호자1 관계'] || raw['보호자 관계'] || '',
-    emergencyContactName: raw['보호자2 성함'] || raw['보호자2성함'] || '',
-    emergencyContactRelation: raw['보호자2 관계'] || raw['보호자2관계'] || '',
-    emergencyContactPhone: raw['보호자2 연락처'] || raw['보호자2연락처'] || raw['비상연락처'] || '',
+    emergencyContactName: firstAdditional?.name || raw['보호자2 성함'] || raw['보호자2성함'] || '',
+    emergencyContactRelation: firstAdditional?.relation || raw['보호자2 관계'] || raw['보호자2관계'] || '',
+    emergencyContactPhone: firstAdditional?.phone || raw['보호자2 연락처'] || raw['보호자2연락처'] || raw['비상연락처'] || '',
+    guardians: additionalGuardians,
     parentMessage: raw['보호자 전달사항'] || '',
   };
 }
@@ -1220,7 +1224,7 @@ export class TeacherService implements OnModuleInit {
   async dropStudent(
     email: string,
     studentId: number,
-    handover?: { type?: string; name?: string; relation?: string },
+    handover?: { type?: string; name?: string; relation?: string; guardianIndex?: number | string },
   ) {
     const user = await this.getCachedUser(email);
     if (!user) throw new BadRequestException('User not found');
@@ -1255,7 +1259,16 @@ export class TeacherService implements OnModuleInit {
       who = [raw['보호자1 관계'] || raw['보호자 관계'], raw['보호자1 성함'] || raw['보호자 성함'] || student.parentUser?.name]
         .filter(Boolean).join(' ') || '주보호자';
     } else if (type === 'EMERGENCY') {
-      who = [raw['보호자2 관계'] || raw['보호자2관계'], raw['보호자2 성함'] || raw['보호자2성함']].filter(Boolean).join(' ') || '비상연락망 보호자';
+      const list = extractAdditionalGuardians(raw);
+      const g2 = list[0];
+      who = [g2?.relation || raw['보호자2 관계'] || raw['보호자2관계'], g2?.name || raw['보호자2 성함'] || raw['보호자2성함']].filter(Boolean).join(' ') || '비상연락망 보호자';
+    } else if (type === 'GUARDIAN') {
+      const list = extractAdditionalGuardians(raw);
+      const idxNum = handover?.guardianIndex !== undefined ? Number(handover.guardianIndex) : NaN;
+      const matched = Number.isFinite(idxNum) && idxNum >= 2 ? list[idxNum - 2] : null;
+      const gRel = String(handover?.relation || matched?.relation || '').trim();
+      const gName = String(handover?.name || matched?.name || '').trim();
+      who = [gRel, gName].filter(Boolean).join(' ') || (Number.isFinite(idxNum) ? `보호자 ${idxNum}` : '등록 보호자');
     } else if (type === 'OTHER') {
       const n = String(handover?.name || '').trim();
       if (!n) throw new BadRequestException('아이를 받은 분의 이름을 입력해 주세요.');

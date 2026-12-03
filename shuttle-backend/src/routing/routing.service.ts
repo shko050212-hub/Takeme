@@ -23,6 +23,12 @@ import { YearlyZoneMapping } from '../entities/yearly-zone-mapping.entity';
 import { LessThanOrEqual, MoreThanOrEqual } from 'typeorm';
 import * as ExcelJS from 'exceljs';
 import {
+  normalizeBirthDate,
+  deriveAgeFromBirthDate,
+  extractAdditionalGuardians,
+  syncGuardiansToRaw,
+} from '../utils/guardian.util';
+import {
   S3_REF_PREFIX,
   isS3Enabled,
   resolveMediaRef,
@@ -2361,7 +2367,9 @@ export class RoutingService implements OnModuleInit {
         isHomonym,
         phoneLast4,
         gender: st.gender || parsedRaw['성별'] || '',
-        birthDate: st.birthDate || parsedRaw['생년월일'] || parsedRaw['생일'] || '',
+        birthDate: normalizeBirthDate(st.birthDate || parsedRaw['생년월일'] || parsedRaw['생일']) || st.birthDate || parsedRaw['생년월일'] || parsedRaw['생일'] || '',
+        age: deriveAgeFromBirthDate(st.birthDate || parsedRaw['생년월일'] || parsedRaw['생일']) || parsedRaw['연령'] || parsedRaw['학년'] || '',
+        guardians: extractAdditionalGuardians(parsedRaw),
         className: st.className || getStudentClassName(st),
         address: st.address || '',
         boardingLocation: dailyBoardingLocation || st.boardingLocation || '',
@@ -3455,10 +3463,18 @@ export class RoutingService implements OnModuleInit {
         parsedRaw['학교명'] = kName;
       }
     }
-    if (data.age !== undefined) parsedRaw['연령'] = data.age;
+    if (data.age !== undefined && String(data.age).trim()) parsedRaw['연령'] = data.age;
     if (data.birthDate !== undefined) {
-      student.birthDate = data.birthDate;
-      parsedRaw['생년월일'] = data.birthDate;
+      const normBirth = normalizeBirthDate(data.birthDate) || String(data.birthDate || '').trim();
+      student.birthDate = normBirth;
+      parsedRaw['생년월일'] = normBirth;
+      const derivedAge = deriveAgeFromBirthDate(normBirth);
+      if (derivedAge) {
+        parsedRaw['연령'] = derivedAge;
+      }
+    }
+    if (Array.isArray(data.guardians)) {
+      syncGuardiansToRaw(parsedRaw, data.guardians);
     }
     if (data.gender !== undefined) {
       student.gender = data.gender;
@@ -3806,7 +3822,8 @@ export class RoutingService implements OnModuleInit {
     // Preserve existing academy name if present
     const kindergartenName = (academy.name && academy.name.trim()) || studentData.kindergartenName || studentData.schoolName || studentData.raw?.['유치원명'] || studentData.raw?.['소속원명'] || studentData.raw?.['학교명'] || '';
     const parentPhone = studentData.parentPhone || studentData.raw?.['부모연락처'] || studentData.raw?.['보호자연락처'] || studentData.raw?.['보호자 연락처'] || '';
-    const age = studentData.age || studentData.raw?.['연령'] || studentData.raw?.['학년'] || '';
+    const normBirthDate = normalizeBirthDate(studentData.birthDate || studentData.raw?.['생년월일'] || studentData.raw?.['생일']) || String(studentData.birthDate || '').trim();
+    const age = deriveAgeFromBirthDate(normBirthDate) || studentData.age || studentData.raw?.['연령'] || studentData.raw?.['학년'] || '';
     const className = studentData.className || studentData.raw?.['반명'] || '';
 
     // Check if class already has an existing assigned teacher in the system
@@ -3830,6 +3847,7 @@ export class RoutingService implements OnModuleInit {
       '학교명': kindergartenName,
       '연령': age,
       '학년': age,
+      '생년월일': normBirthDate,
       '성별': studentData.gender || studentData.raw?.['성별'] || '',
       '보호자 성함': studentData.parentName || studentData.raw?.['보호자 성함'] || '',
       '보호자1 성함': studentData.parentName || studentData.raw?.['보호자1 성함'] || studentData.raw?.['보호자 성함'] || '',
@@ -3932,6 +3950,7 @@ export class RoutingService implements OnModuleInit {
       name: studentData.name,
       adminDisplayName,
       gender: studentData.gender || raw['성별'] || '',
+      birthDate: normBirthDate || undefined,
       phone: parentPhone || '',
       className: cName,
       address: studentData.address || '',

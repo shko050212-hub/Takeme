@@ -1,12 +1,25 @@
 import 'package:flutter/material.dart';
 import '../../services/api_service.dart';
 
-/// 원아·보호자 정보 입력 화면
+class _GuardianFormRow {
+  final TextEditingController name;
+  final TextEditingController phone;
+  String relation;
+
+  _GuardianFormRow({String name = '', String phone = '', this.relation = '부'})
+      : name = TextEditingController(text: name),
+        phone = TextEditingController(text: phone);
+
+  void dispose() {
+    name.dispose();
+    phone.dispose();
+  }
+}
+
+/// 원아·보호자 정보 입력 및 인계자(보호자 2, 3...) 관리 화면
 ///
-/// 원장 웹의 [원아 추가] 와 같은 칸을 학부모가 직접 채운다.
 /// - required = true: 가입 후 필수 칸이 비어 있을 때 홈 대신 먼저 보여준다. 뒤로 갈 수 없다.
-/// - required = false: 설정에서 열어 고칠 때.
-/// 보호자2(비상연락망)는 주보호자가 전화를 받지 못할 때 차량선생님이 연락할 사람이다.
+/// - required = false: 설정에서 열어 고치거나 추가 보호자/인계자를 자유롭게 추가/삭제할 때.
 class ChildInfoScreen extends StatefulWidget {
   final Map<String, dynamic> info; // 서버 /parent/child-info 응답 한 건
   final bool required;
@@ -18,17 +31,15 @@ class ChildInfoScreen extends StatefulWidget {
 }
 
 class _ChildInfoScreenState extends State<ChildInfoScreen> {
-  static const _relations = ['모', '부', '조모', '조부', '외조모', '외조부', '기타'];
+  static const _relations = ['모', '부', '조모', '조부', '외조모', '외조부', '이모', '고모', '기타'];
 
   late String _gender;
-  late final TextEditingController _age;
+  late String _birthDate;
   late final TextEditingController _address;
   late final TextEditingController _parentName;
   late String _parentRelation;
   late final TextEditingController _parentPhone;
-  late final TextEditingController _parent2Name;
-  late String _parent2Relation;
-  late final TextEditingController _parent2Phone;
+  final List<_GuardianFormRow> _extraGuardians = [];
   late final TextEditingController _allergies;
   late final TextEditingController _note;
   late final bool _addressLocked; // 이미 주소가 있으면 '탑승지 변경 신청'으로만 바꾼다
@@ -37,27 +48,80 @@ class _ChildInfoScreenState extends State<ChildInfoScreen> {
 
   String _s(String key) => widget.info[key]?.toString().trim() ?? '';
 
+  String _deriveAgeLabel(String birthDate) {
+    final parts = birthDate.split('-');
+    if (parts.length != 3) return '';
+    final y = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    final d = int.tryParse(parts[2]);
+    if (y == null || m == null || d == null) return '';
+    final now = DateTime.now();
+    var age = now.year - y;
+    if (now.month < m || (now.month == m && now.day < d)) age -= 1;
+    if (age < 0) age = 0;
+    return '만 $age세';
+  }
+
+  Future<void> _pickBirthDate() async {
+    final initial = DateTime.tryParse(_birthDate) ?? DateTime(DateTime.now().year - 5, 1, 1);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2005),
+      lastDate: DateTime.now(),
+    );
+    if (picked != null) {
+      final y = picked.year.toString().padLeft(4, '0');
+      final m = picked.month.toString().padLeft(2, '0');
+      final d = picked.day.toString().padLeft(2, '0');
+      setState(() => _birthDate = '$y-$m-$d');
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     _gender = _s('gender');
-    _age = TextEditingController(text: _s('age'));
+    _birthDate = _s('birthDate');
     _address = TextEditingController(text: _s('address'));
     _addressLocked = _s('address').isNotEmpty;
     _parentName = TextEditingController(text: _s('parentName'));
     _parentRelation = _s('parentRelation');
     _parentPhone = TextEditingController(text: _s('parentPhone'));
-    _parent2Name = TextEditingController(text: _s('parent2Name'));
-    _parent2Relation = _s('parent2Relation');
-    _parent2Phone = TextEditingController(text: _s('parent2Phone'));
+
+    final rawGuardians = widget.info['guardians'];
+    if (rawGuardians is List && rawGuardians.isNotEmpty) {
+      for (final g in rawGuardians) {
+        if (g is Map) {
+          _extraGuardians.add(_GuardianFormRow(
+            name: g['name']?.toString().trim() ?? '',
+            phone: g['phone']?.toString().trim() ?? '',
+            relation: g['relation']?.toString().trim().isNotEmpty == true ? g['relation'].toString().trim() : '부',
+          ));
+        }
+      }
+    } else if (_s('parent2Name').isNotEmpty || _s('parent2Phone').isNotEmpty) {
+      _extraGuardians.add(_GuardianFormRow(
+        name: _s('parent2Name'),
+        phone: _s('parent2Phone'),
+        relation: _s('parent2Relation').isNotEmpty ? _s('parent2Relation') : '부',
+      ));
+    }
+    if (_extraGuardians.isEmpty) {
+      _extraGuardians.add(_GuardianFormRow(relation: '부'));
+    }
+
     _allergies = TextEditingController(text: _s('allergies'));
     _note = TextEditingController(text: _s('parentNote'));
   }
 
   @override
   void dispose() {
-    for (final c in [_age, _address, _parentName, _parentPhone, _parent2Name, _parent2Phone, _allergies, _note]) {
+    for (final c in [_address, _parentName, _parentPhone, _allergies, _note]) {
       c.dispose();
+    }
+    for (final g in _extraGuardians) {
+      g.dispose();
     }
     super.dispose();
   }
@@ -68,14 +132,15 @@ class _ChildInfoScreenState extends State<ChildInfoScreen> {
   List<String> _missing() {
     final m = <String>[];
     if (_gender.isEmpty) m.add('성별');
-    if (_age.text.trim().isEmpty) m.add('연령');
+    if (_birthDate.isEmpty && _s('age').isEmpty) m.add('생년월일');
     if (_needsAddress && _address.text.trim().isEmpty) m.add('집 주소');
     if (_parentName.text.trim().isEmpty) m.add('주보호자 성함');
     if (_parentRelation.isEmpty) m.add('주보호자 관계');
     if (_parentPhone.text.trim().isEmpty) m.add('주보호자 연락처');
-    if (_parent2Name.text.trim().isEmpty) m.add('비상연락망 성함');
-    if (_parent2Relation.isEmpty) m.add('비상연락망 관계');
-    if (_parent2Phone.text.trim().isEmpty) m.add('비상연락망 연락처');
+    final hasValidExtra = _extraGuardians.any(
+      (g) => g.name.text.trim().isNotEmpty && g.phone.text.trim().isNotEmpty,
+    );
+    if (!hasValidExtra) m.add('보호자 2 (성함·연락처)');
     if (_allergies.text.trim().isEmpty) m.add('알레르기');
     return m;
   }
@@ -90,17 +155,30 @@ class _ChildInfoScreenState extends State<ChildInfoScreen> {
       _saving = true;
       _error = null;
     });
+
+    final guardiansPayload = _extraGuardians
+        .map((g) => {
+              'relation': g.relation.trim(),
+              'name': g.name.text.trim(),
+              'phone': g.phone.text.trim(),
+            })
+        .where((g) => g['name']!.isNotEmpty || g['phone']!.isNotEmpty)
+        .toList();
+
+    final firstExtra = guardiansPayload.isNotEmpty ? guardiansPayload.first : null;
     final res = await ApiService().saveChildInfo({
       'studentId': widget.info['studentId'],
       'gender': _gender,
-      'age': _age.text.trim(),
+      if (_birthDate.isNotEmpty) 'birthDate': _birthDate,
+      if (_deriveAgeLabel(_birthDate).isNotEmpty) 'age': _deriveAgeLabel(_birthDate),
       if (_needsAddress) 'address': _address.text.trim(),
       'parentName': _parentName.text.trim(),
       'parentRelation': _parentRelation,
       'parentPhone': _parentPhone.text.trim(),
-      'parent2Name': _parent2Name.text.trim(),
-      'parent2Relation': _parent2Relation,
-      'parent2Phone': _parent2Phone.text.trim(),
+      'parent2Name': firstExtra?['name'] ?? '',
+      'parent2Relation': firstExtra?['relation'] ?? '',
+      'parent2Phone': firstExtra?['phone'] ?? '',
+      'guardians': guardiansPayload,
       'allergies': _allergies.text.trim(),
       'parentNote': _note.text.trim(),
     });
@@ -134,7 +212,10 @@ class _ChildInfoScreenState extends State<ChildInfoScreen> {
       ),
     );
     if (ok != true || !mounted) return;
-    setState(() { _saving = true; _error = null; });
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
     final res = await ApiService().unlinkChild(int.tryParse('${widget.info['studentId']}') ?? 0);
     if (!mounted) return;
     setState(() => _saving = false);
@@ -148,9 +229,7 @@ class _ChildInfoScreenState extends State<ChildInfoScreen> {
     }
   }
 
-  // ───────────── 화면 조각 ─────────────
-
-  Widget _section(String title, {String? help, required List<Widget> children}) {
+  Widget _section(String title, {String? help, Widget? trailing, required List<Widget> children}) {
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
       padding: const EdgeInsets.all(16),
@@ -162,7 +241,15 @@ class _ChildInfoScreenState extends State<ChildInfoScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: Color(0xFF0F172A))),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Text(title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: Color(0xFF0F172A))),
+              ),
+              if (trailing != null) trailing,
+            ],
+          ),
           if (help != null) ...[
             const SizedBox(height: 4),
             Text(help, style: const TextStyle(fontSize: 13, color: Color(0xFF64748B), height: 1.4)),
@@ -213,7 +300,6 @@ class _ChildInfoScreenState extends State<ChildInfoScreen> {
         ),
       );
 
-  /// 관계: 목록에 없는 값(예: 이모)이 저장돼 있으면 그대로 보여준다
   List<String> _relationOptions(String current) =>
       current.isEmpty || _relations.contains(current) ? _relations : [..._relations, current];
 
@@ -222,6 +308,7 @@ class _ChildInfoScreenState extends State<ChildInfoScreen> {
     final name = _s('name');
     final className = _s('className');
     final academy = _s('academyName');
+    final ageBadge = _deriveAgeLabel(_birthDate);
 
     return PopScope(
       canPop: !widget.required,
@@ -257,8 +344,49 @@ class _ChildInfoScreenState extends State<ChildInfoScreen> {
                 const SizedBox(height: 10),
                 _label('성별'),
                 _choices(const ['남', '여'], _gender, (v) => _gender = v),
-                _label('연령'),
-                _field(_age, '예: 만 4세 (6세반)'),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    _label('생년월일'),
+                    if (ageBadge.isNotEmpty)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFEFF6FF),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFFBFDBFE)),
+                        ),
+                        child: Text(ageBadge, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: Color(0xFF1D4ED8))),
+                      ),
+                  ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: InkWell(
+                    onTap: _pickBirthDate,
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: const Color(0xFF94A3B8)),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            _birthDate.isEmpty ? '생년월일 선택 (YYYY-MM-DD)' : _birthDate,
+                            style: TextStyle(
+                              fontSize: 16,
+                              color: _birthDate.isEmpty ? const Color(0xFF94A3B8) : const Color(0xFF0F172A),
+                            ),
+                          ),
+                          const Icon(Icons.calendar_today_rounded, size: 18, color: Color(0xFF64748B)),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
                 _label('집 주소', required: _needsAddress),
                 if (_addressLocked)
                   Padding(
@@ -277,7 +405,7 @@ class _ChildInfoScreenState extends State<ChildInfoScreen> {
                   _field(_address, '도로명 주소 (예: 경기도 양주시 광사로 61 101동 101호)'),
               ]),
 
-              _section('주보호자', help: '평소 연락받는 보호자입니다.', children: [
+              _section('보호자 1 (주보호자)', help: '평소 연락받는 가입자 보호자입니다.', children: [
                 _label('성함'),
                 _field(_parentName, '예: 김영희'),
                 _label('관계'),
@@ -286,14 +414,61 @@ class _ChildInfoScreenState extends State<ChildInfoScreen> {
                 _field(_parentPhone, '010-0000-0000', keyboard: TextInputType.phone),
               ]),
 
-              _section('비상연락망', help: '주보호자가 전화를 받지 못할 때 선생님이 연락할 분입니다. 주보호자와 다른 번호를 입력해 주세요.', children: [
-                _label('성함'),
-                _field(_parent2Name, '예: 김철수'),
-                _label('관계'),
-                _choices(_relationOptions(_parent2Relation), _parent2Relation, (v) => _parent2Relation = v),
-                _label('연락처'),
-                _field(_parent2Phone, '010-0000-0000', keyboard: TextInputType.phone),
-              ]),
+              _section(
+                '추가 보호자 및 인계자 (보호자 2, 3...)',
+                help: '등록된 보호자는 원장 웹 상세보기와 차량선생님 하차 인계 목록에 자동으로 표시됩니다.',
+                trailing: TextButton.icon(
+                  onPressed: () {
+                    setState(() {
+                      _extraGuardians.add(_GuardianFormRow(relation: '조모'));
+                    });
+                  },
+                  icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
+                  label: const Text('인계자 추가', style: TextStyle(fontWeight: FontWeight.w800)),
+                ),
+                children: [
+                  for (int i = 0; i < _extraGuardians.length; i++)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                '보호자 ${i + 2}${i == 0 ? ' (비상연락망)' : ' (인계자)'}',
+                                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: Color(0xFF1E293B)),
+                              ),
+                              if (_extraGuardians.length > 1)
+                                TextButton(
+                                  onPressed: () {
+                                    setState(() {
+                                      final removed = _extraGuardians.removeAt(i);
+                                      removed.dispose();
+                                    });
+                                  },
+                                  child: const Text('삭제', style: TextStyle(color: Color(0xFFDC2626), fontWeight: FontWeight.w700)),
+                                ),
+                            ],
+                          ),
+                          _label('성함', required: i == 0),
+                          _field(_extraGuardians[i].name, '예: 홍판서'),
+                          _label('관계', required: i == 0),
+                          _choices(_relationOptions(_extraGuardians[i].relation), _extraGuardians[i].relation, (v) => _extraGuardians[i].relation = v),
+                          _label('연락처', required: i == 0),
+                          _field(_extraGuardians[i].phone, '010-0000-0000', keyboard: TextInputType.phone),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
 
               _section('건강·전달사항', children: [
                 _label('알레르기'),

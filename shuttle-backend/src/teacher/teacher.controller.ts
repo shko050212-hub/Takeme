@@ -147,7 +147,7 @@ export class TeacherController {
   @Post('drop-student')
   async dropStudent(
     @AuthEmail() email: string,
-    @Body() body: { studentId: number; handover?: { type?: string; name?: string; relation?: string } },
+    @Body() body: { studentId: number; handover?: { type?: string; name?: string; relation?: string; guardianIndex?: number | string } },
   ) {
     if (!email) throw new BadRequestException('이메일이 필요합니다.');
     return this.teacherService.dropStudent(email, Number(body?.studentId), body?.handover);

@@ -384,6 +384,7 @@ class _StaffDashboardScreenState extends State<StaffDashboardScreen> {
           emergencyContactName: student.emergencyContactName,
           emergencyContactRelation: student.emergencyContactRelation,
           emergencyContactPhone: student.emergencyContactPhone,
+          guardians: student.guardians,
           boarded: true,
           absent: false,
           dropped: false,
@@ -469,6 +470,7 @@ class _StaffDashboardScreenState extends State<StaffDashboardScreen> {
               emergencyContactName: student.emergencyContactName,
               emergencyContactRelation: student.emergencyContactRelation,
               emergencyContactPhone: student.emergencyContactPhone,
+              guardians: student.guardians,
               boarded: false,
               absent: false,
               dropped: true,
@@ -523,17 +525,28 @@ class _StaffDashboardScreenState extends State<StaffDashboardScreen> {
     }
   }
 
-  /// "누가 아이를 받았나요?" 주보호자 / 비상연락망 / 다른 분(이름·관계 입력) / 유치원 선생님께 인계
+  /// "누가 아이를 받았나요?" 주보호자(보호자1) / 등록된 추가 보호자(보호자2, 3...) / 다른 분(직접 입력) / 유치원 선생님께 인계
   Future<Map<String, String>?> _askHandover(StudentModel st) async {
     String join(List<String> parts) => parts.where((e) => e.trim().isNotEmpty).join(' ');
     final primary = join([st.parentRelation, st.parentName]);
-    final emergency = join([st.emergencyContactRelation, st.emergencyContactName]);
+    final additionalGuardians = st.guardians.isNotEmpty
+        ? st.guardians
+        : ((st.emergencyContactName.isNotEmpty || st.emergencyContactPhone.isNotEmpty)
+            ? [
+                GuardianInfo(
+                  relation: st.emergencyContactRelation,
+                  name: st.emergencyContactName,
+                  phone: st.emergencyContactPhone,
+                )
+              ]
+            : const <GuardianInfo>[]);
 
-    final choice = await showModalBottomSheet<String>(
+    final choice = await showModalBottomSheet<Map<String, String>>(
       context: context,
+      isScrollControlled: true,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) {
-        Widget option(String value, IconData icon, String title, String? sub) => ListTile(
+        Widget option(Map<String, String> value, IconData icon, String title, String? sub) => ListTile(
               minTileHeight: 60,
               leading: Icon(icon, size: 26, color: const Color(0xFF7C3AED)),
               title: Text(title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
@@ -541,33 +554,52 @@ class _StaffDashboardScreenState extends State<StaffDashboardScreen> {
               onTap: () => Navigator.pop(ctx, value),
             );
         return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 18, 20, 4),
-                child: Text('${st.name} 원아를 누가 받았나요?',
-                    style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w900)),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.75),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 18, 20, 4),
+                    child: Text('${st.name} 원아를 누가 받았나요?',
+                        style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w900)),
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
+                    child: Text('인수한 분을 기록하고 학부모님께 함께 알려드려요.',
+                        style: TextStyle(fontSize: 14, color: Color(0xFF64748B))),
+                  ),
+                  option({'type': 'PRIMARY'}, Icons.person, '보호자 1 (주보호자)', primary.isEmpty ? null : primary),
+                  for (int i = 0; i < additionalGuardians.length; i++)
+                    option(
+                      {
+                        'type': 'GUARDIAN',
+                        'guardianIndex': '${i + 2}',
+                        'name': additionalGuardians[i].name,
+                        'relation': additionalGuardians[i].relation,
+                      },
+                      Icons.contact_phone,
+                      '보호자 ${i + 2}${i == 0 ? ' (비상연락망)' : ' (등록 인계자)'}',
+                      join([
+                        additionalGuardians[i].relation,
+                        additionalGuardians[i].name,
+                        if (additionalGuardians[i].phone.isNotEmpty) '(${additionalGuardians[i].phone})',
+                      ]),
+                    ),
+                  option({'type': 'OTHER'}, Icons.person_add_alt_1, '다른 분', '이름과 관계를 직접 입력해요'),
+                  option({'type': 'ACADEMY'}, Icons.school, '유치원 선생님께 인계', '등원해서 유치원에 도착했을 때'),
+                  const SizedBox(height: 8),
+                ],
               ),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
-                child: Text('인수한 분을 기록하고 학부모님께 함께 알려드려요.',
-                    style: TextStyle(fontSize: 14, color: Color(0xFF64748B))),
-              ),
-              option('PRIMARY', Icons.person, '주보호자', primary.isEmpty ? null : primary),
-              if (st.emergencyContactPhone.isNotEmpty || emergency.isNotEmpty)
-                option('EMERGENCY', Icons.contact_phone, '비상연락망 보호자', emergency.isEmpty ? null : emergency),
-              option('OTHER', Icons.person_add_alt_1, '다른 분', '이름과 관계를 입력해요'),
-              option('ACADEMY', Icons.school, '유치원 선생님께 인계', '등원해서 유치원에 도착했을 때'),
-              const SizedBox(height: 8),
-            ],
+            ),
           ),
         );
       },
     );
     if (choice == null || !mounted) return null;
-    if (choice != 'OTHER') return {'type': choice};
+    if (choice['type'] != 'OTHER') return choice;
 
     final nameCtrl = TextEditingController();
     final relCtrl = TextEditingController();

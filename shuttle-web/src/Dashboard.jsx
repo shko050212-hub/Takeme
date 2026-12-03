@@ -4630,6 +4630,20 @@ const parseKindergartenExcelSheet = (sheet) => {
     });
   };
 
+  const calcAgeFromBirthDate = (birthStr) => {
+    const digits = String(birthStr || '').replace(/[^0-9]/g, '');
+    if (digits.length !== 8) return '';
+    const y = Number(digits.slice(0, 4));
+    const m = Number(digits.slice(4, 6));
+    const d = Number(digits.slice(6, 8));
+    if (y < 1990 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return '';
+    const now = new Date();
+    let age = now.getFullYear() - y;
+    if (now.getMonth() + 1 < m || (now.getMonth() + 1 === m && now.getDate() < d)) age -= 1;
+    if (age < 0) age = 0;
+    return `만 ${age}세`;
+  };
+
   const deriveDayBoardingType = (dayObj = {}, fallbackType = 'BOTH') => {
     if (dayObj.boardingType) return dayObj.boardingType;
     if (dayObj.enabled === false) return 'NONE';
@@ -4841,6 +4855,7 @@ const parseKindergartenExcelSheet = (sheet) => {
       const inTime = firstActiveDay.inTime?.trim() || studentForm.inTime?.trim() || '';
       const outTime = firstActiveDay.outTime?.trim() || studentForm.outTime?.trim() || '';
 
+      const derivedAgeStr = calcAgeFromBirthDate(studentForm.birthDate) || studentForm.age.trim();
       const payload = {
         id: editingStudentId || undefined,
         editingStudentId: editingStudentId || undefined,
@@ -4858,18 +4873,22 @@ const parseKindergartenExcelSheet = (sheet) => {
         outBusId: assignedDepartureBusId,
         boardingType: bType,
         isNotRiding: isNone,
-        className: studentForm.className.trim(),
-        kindergartenName: studentForm.kindergartenName?.trim() || academy?.name || '',
-        schoolName: studentForm.kindergartenName?.trim() || academy?.name || '',
-        age: studentForm.age.trim(),
+        // 기존 수정 시 반관리에서 배정된 반명·담임명·유치원명이 지워지지 않도록 값이 있을 때만 유지 전송
+        ...(editingStudentId
+          ? {
+              ...(studentForm.className?.trim() ? { className: studentForm.className.trim() } : {}),
+              ...(studentForm.teacherName?.trim() ? { teacherName: formatTeacherName(studentForm.teacherName.trim()) } : {}),
+            }
+          : {
+              kindergartenName: academy?.name || '',
+              schoolName: academy?.name || '',
+            }),
+        birthDate: (studentForm.birthDate || '').trim(),
+        age: derivedAgeStr,
         gender: studentForm.gender,
         parentName: studentForm.parentName.trim(),
         parentPhone: studentForm.parentPhone.trim(),
         parentRelation: studentForm.parentRelation?.trim() || '모',
-        parent2Name: studentForm.parent2Name?.trim() || '',
-        parent2Phone: studentForm.parent2Phone?.trim() || '',
-        parent2Relation: studentForm.parent2Relation?.trim() || '부',
-        teacherName: formatTeacherName(studentForm.teacherName.trim()),
         departureType: studentForm.departureType || '정규하원',
         inLocation: inLoc,
         outLocation: outLoc,
@@ -4996,6 +5015,7 @@ const parseKindergartenExcelSheet = (sheet) => {
       outLocation: '',
       className: '',
       kindergartenName: academy?.name || '',
+      birthDate: '',
       age: '',
       gender: '남',
       parentName: '',
@@ -5076,7 +5096,11 @@ const parseKindergartenExcelSheet = (sheet) => {
       outLocation: initialWeekly.MON.outLocation || baseOutLoc,
       className: student.className || raw['반명'] || raw['반'] || '',
       kindergartenName: raw['유치원명'] || raw['소속원명'] || raw['학교명'] || academy?.name || '',
-      age: raw['연령'] !== undefined && raw['연령'] !== null ? String(raw['연령']) : (raw['학년'] ? String(raw['학년']) : ''),
+      birthDate: (() => {
+        const b = String(student.birthDate || raw['생년월일'] || raw['생일'] || '').replace(/[^0-9]/g, '');
+        return b.length === 8 ? `${b.slice(0, 4)}-${b.slice(4, 6)}-${b.slice(6, 8)}` : (student.birthDate || raw['생년월일'] || '');
+      })(),
+      age: student.age || (raw['연령'] !== undefined && raw['연령'] !== null ? String(raw['연령']) : (raw['학년'] ? String(raw['학년']) : '')),
       gender: student.gender || raw['성별'] || '남',
       parentName: raw['보호자 성함'] || raw['학부모 성함'] || raw['학부모명'] || raw['보호자1 성함'] || student.parentName || '',
       parentPhone: raw['부모연락처'] || raw['보호자연락처'] || raw['보호자 연락처'] || raw['보호자1 연락처'] || student.parentPhone || '',
@@ -6803,29 +6827,55 @@ const parseKindergartenExcelSheet = (sheet) => {
                 {isExpanded && (
                   <div className="mt-2.5 pt-2.5 border-t border-slate-100 text-xs text-slate-700 bg-slate-50 p-3 rounded-xl border border-slate-200 animate-fade-in space-y-2">
                     <div className="grid grid-cols-2 gap-x-3 gap-y-2 text-[12.5px]">
-                      <div className="col-span-2 flex flex-wrap items-center gap-x-4 gap-y-1 bg-white p-2 rounded-lg border border-slate-200/80">
+                      {(() => {
+                        const additionalGuardians = Array.isArray(st.guardians) && st.guardians.length > 0
+                          ? st.guardians
+                          : (Array.isArray(st.raw?.guardians) && st.raw.guardians.length > 0
+                              ? st.raw.guardians
+                              : ((st.raw?.['보호자2 성함'] || st.raw?.['보호자2 연락처'])
+                                  ? [{
+                                      relation: st.raw?.['보호자2 관계'] || st.raw?.['보호자2관계'] || '',
+                                      name: st.raw?.['보호자2 성함'] || st.raw?.['보호자2성함'] || '',
+                                      phone: st.raw?.['보호자2 연락처'] || st.raw?.['보호자2연락처'] || st.raw?.['부모연락처2'] || st.raw?.['비상연락처'] || '',
+                                    }]
+                                  : []));
+                        return (
+                          <div className="col-span-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 bg-white p-2 rounded-lg border border-slate-200/80">
+                            <div>
+                              <span className="text-slate-500 font-medium">보호자1{st.raw?.['보호자 관계'] || st.raw?.['보호자1 관계'] ? `(${st.raw['보호자 관계'] || st.raw['보호자1 관계']})` : ''}: </span>
+                              <span className="font-bold text-slate-900">
+                                {st.raw?.['보호자1 성함'] || st.raw?.['보호자 성함'] || st.raw?.['학부모 성함'] || st.parentName || '-'}
+                              </span>
+                              <span className="text-slate-600 font-semibold ml-1 text-xs">
+                                {maskPhoneNumber(st.raw?.['보호자1 연락처'] || st.raw?.['부모연락처'] || st.raw?.['보호자연락처'] || st.raw?.['보호자 연락처'] || st.phone || st.parentPhone)}
+                              </span>
+                            </div>
+                            {additionalGuardians.map((g, gIdx) => (
+                              <div key={gIdx} className="border-l border-slate-200 pl-3">
+                                <span className="text-slate-500 font-medium">
+                                  보호자{gIdx + 2}{g.relation ? `(${g.relation})` : ''}:{' '}
+                                </span>
+                                <span className="font-bold text-slate-900">{g.name || '-'}</span>
+                                {g.phone && (
+                                  <span className="text-slate-600 font-semibold ml-1 text-xs">
+                                    {maskPhoneNumber(g.phone)}
+                                  </span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      })()}
+                      {(st.birthDate || st.raw?.['생년월일']) && (
                         <div>
-                          <span className="text-slate-500 font-medium">보호자1{st.raw?.['보호자 관계'] || st.raw?.['보호자1 관계'] ? `(${st.raw['보호자 관계'] || st.raw['보호자1 관계']})` : ''}: </span>
+                          <span className="text-slate-500 font-medium">생년월일: </span>
                           <span className="font-bold text-slate-900">
-                            {st.raw?.['보호자 성함'] || st.raw?.['학부모 성함'] || st.parentName || '-'}
-                          </span>
-                          <span className="text-slate-600 font-semibold ml-1 text-xs">
-                            {maskPhoneNumber(st.raw?.['부모연락처'] || st.raw?.['보호자연락처'] || st.raw?.['보호자 연락처'] || st.phone || st.parentPhone)}
+                            {st.birthDate || st.raw?.['생년월일']}
+                            {calcAgeFromBirthDate(st.birthDate || st.raw?.['생년월일']) ? ` (${calcAgeFromBirthDate(st.birthDate || st.raw?.['생년월일'])})` : ''}
                           </span>
                         </div>
-                        {(st.raw?.['보호자2 성함'] || st.raw?.['보호자2 연락처']) && (
-                          <div className="border-l border-slate-200 pl-3">
-                            <span className="text-slate-500 font-medium">보호자2{st.raw?.['보호자2 관계'] ? `(${st.raw['보호자2 관계']})` : ''}: </span>
-                            <span className="font-bold text-slate-900">
-                              {st.raw['보호자2 성함'] || '-'}
-                            </span>
-                            <span className="text-slate-600 font-semibold ml-1 text-xs">
-                              {maskPhoneNumber(st.raw['보호자2 연락처'] || st.raw['부모연락처2'] || st.raw['비상연락처'])}
-                            </span>
-                          </div>
-                        )}
-                      </div>
-                      {rawAge && (
+                      )}
+                      {rawAge && !(st.birthDate || st.raw?.['생년월일']) && (
                         <div>
                           <span className="text-slate-500 font-medium">연령/학년: </span>
                           <span className="font-bold text-slate-900">{rawAge}</span>
@@ -10117,51 +10167,27 @@ const parseKindergartenExcelSheet = (sheet) => {
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">연령</label>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center justify-between">
+                      <span>생년월일</span>
+                      {calcAgeFromBirthDate(studentForm.birthDate) && (
+                        <span className="text-[10px] font-bold text-blue-600 bg-blue-50 px-1.5 py-0.2 rounded">
+                          {calcAgeFromBirthDate(studentForm.birthDate)}
+                        </span>
+                      )}
+                    </label>
                     <input
-                      type="text"
-                      placeholder="예: 만 4세 (6세반)"
-                      value={studentForm.age}
-                      onChange={e => setStudentForm({ ...studentForm, age: e.target.value })}
-                      className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+                      type="date"
+                      value={studentForm.birthDate || ''}
+                      onChange={e => {
+                        const bd = e.target.value;
+                        setStudentForm({ ...studentForm, birthDate: bd, age: calcAgeFromBirthDate(bd) || studentForm.age });
+                      }}
+                      className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 bg-white"
                     />
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-3 mt-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">소속 유치원명</label>
-                    <input
-                      type="text"
-                      placeholder={academy?.name || '예: 해솔유치원'}
-                      value={studentForm.kindergartenName}
-                      onChange={e => setStudentForm({ ...studentForm, kindergartenName: e.target.value })}
-                      className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">반명</label>
-                    <input
-                      type="text"
-                      placeholder="예: 햇살반, 열매반"
-                      value={studentForm.className}
-                      onChange={e => setStudentForm({ ...studentForm, className: e.target.value })}
-                      className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">담임명</label>
-                    <input
-                      type="text"
-                      placeholder="예: 박선생님"
-                      value={studentForm.teacherName}
-                      onChange={e => setStudentForm({ ...studentForm, teacherName: e.target.value })}
-                      className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
-                    />
-                  </div>
-                </div>
-
-                {/* 거주지 주소 (소속 유치원 / 반명 바로 아래 배치) */}
+                {/* 거주지 주소 */}
                 <div className="mt-3">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     거주지 주소
@@ -10185,25 +10211,25 @@ const parseKindergartenExcelSheet = (sheet) => {
                 </div>
               </div>
 
-              {/* Section 2: 학부모 (보호자 2인 등록) & 하원 구분 */}
+              {/* Section 2: 학부모 정보 (가입자 1인) & 하원 구분 */}
               <div className="pt-2.5 border-t border-slate-100">
-                <div className="flex items-center justify-between mb-2">
+                <div className="flex items-center justify-between mb-2 flex-wrap gap-1">
                   <h4 className="text-xs font-bold text-blue-600 uppercase tracking-wider flex items-center gap-1.5">
                     <span className="w-1.5 h-1.5 rounded-full bg-blue-600"></span>
-                    학부모 (보호자 2인 정보)
+                    학부모 정보 (가입자 1인)
                   </h4>
-                  <span className="text-[11px] text-slate-500 font-medium">※ 비상 연락 및 하원 인계를 위해 2인 등록 지원</span>
+                  <span className="text-[11px] text-slate-500 font-medium">※ 추가 보호자(보호자 2, 3...)는 학부모 앱에서 등록 시 상세보기에 자동 표시됩니다</span>
                 </div>
 
-                {/* 보호자 1 (주보호자) */}
+                {/* 보호자 1 (주보호자 / 회원가입 인증 기준) */}
                 <div className="bg-slate-50/90 p-3 rounded-xl border border-slate-200/80 mb-2.5">
                   <div className="flex items-center justify-between mb-2">
                     <span className="text-xs font-black text-slate-800 flex items-center gap-1.5">
                       <span className="w-2 h-2 rounded-full bg-blue-600"></span>
-                      보호자 1 (주보호자)
+                      보호자 1 (가입자 / 주보호자)
                     </span>
                     <span className="text-[10px] text-blue-700 font-bold bg-blue-100/80 px-2 py-0.5 rounded border border-blue-200">
-                      주 연락망
+                      회원가입 인증 기준
                     </span>
                   </div>
                   <div className="grid grid-cols-5 gap-2.5">
@@ -10234,52 +10260,6 @@ const parseKindergartenExcelSheet = (sheet) => {
                         placeholder="010-0000-0000"
                         value={studentForm.parentPhone}
                         onChange={e => setStudentForm({ ...studentForm, parentPhone: formatPhoneNumber(e.target.value) })}
-                        maxLength={13}
-                        className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 bg-white font-medium"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* 보호자 2 (부보호자 / 비상연락처) */}
-                <div className="bg-slate-50/90 p-3 rounded-xl border border-slate-200/80 mb-2.5">
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs font-black text-slate-800 flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-indigo-500"></span>
-                      보호자 2 (부보호자 / 비상연락)
-                    </span>
-                    <span className="text-[10px] text-slate-600 font-bold bg-white px-2 py-0.5 rounded border border-slate-200">
-                      비상 연락망
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-5 gap-2.5">
-                    <div className="col-span-1">
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">관계</label>
-                      <input
-                        type="text"
-                        placeholder="예: 부, 조모"
-                        value={studentForm.parent2Relation}
-                        onChange={e => setStudentForm({ ...studentForm, parent2Relation: e.target.value })}
-                        className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 bg-white font-medium"
-                      />
-                    </div>
-                    <div className="col-span-2">
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">보호자2 성함</label>
-                      <input
-                        type="text"
-                        placeholder="예: 홍판서"
-                        value={studentForm.parent2Name}
-                        onChange={e => setStudentForm({ ...studentForm, parent2Name: e.target.value })}
-                        className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 bg-white font-medium"
-                      />
-                    </div>
-                    <div className="col-span-2">
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">연락처2</label>
-                      <input
-                        type="text"
-                        placeholder="010-0000-0000"
-                        value={studentForm.parent2Phone}
-                        onChange={e => setStudentForm({ ...studentForm, parent2Phone: formatPhoneNumber(e.target.value) })}
                         maxLength={13}
                         className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 bg-white font-medium"
                       />

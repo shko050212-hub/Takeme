@@ -294,6 +294,13 @@ class ApiService {
     required String targetName,
     required String authCode,
     required String role,
+    String? gender,
+    String? birthDate,
+    String? phone,
+    String? parentRelation,
+    String? guardian2Name,
+    String? guardian2Relation,
+    String? guardian2Phone,
     String? allergies,
     String? assignedClass,
   }) async {
@@ -306,6 +313,16 @@ class ApiService {
       'authCode': authCode.trim(),
       'role': role,
     };
+    if (gender != null && gender.trim().isNotEmpty) body['gender'] = gender.trim();
+    if (birthDate != null && birthDate.trim().isNotEmpty) body['birthDate'] = birthDate.trim();
+    if (phone != null && phone.trim().isNotEmpty) {
+      body['phone'] = phone.trim();
+      body['parentPhone'] = phone.trim();
+    }
+    if (parentRelation != null && parentRelation.trim().isNotEmpty) body['parentRelation'] = parentRelation.trim();
+    if (guardian2Name != null && guardian2Name.trim().isNotEmpty) body['guardian2Name'] = guardian2Name.trim();
+    if (guardian2Relation != null && guardian2Relation.trim().isNotEmpty) body['guardian2Relation'] = guardian2Relation.trim();
+    if (guardian2Phone != null && guardian2Phone.trim().isNotEmpty) body['guardian2Phone'] = guardian2Phone.trim();
     if (allergies != null && allergies.trim().isNotEmpty) {
       body['allergies'] = allergies.trim();
     }

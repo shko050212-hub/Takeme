@@ -1,3 +1,19 @@
+class GuardianInfo {
+  final String relation;
+  final String name;
+  final String phone;
+
+  const GuardianInfo({this.relation = '', this.name = '', this.phone = ''});
+
+  factory GuardianInfo.fromJson(Map<String, dynamic> json) {
+    return GuardianInfo(
+      relation: json['relation']?.toString().trim() ?? '',
+      name: json['name']?.toString().trim() ?? '',
+      phone: json['phone']?.toString().trim() ?? '',
+    );
+  }
+}
+
 class StudentModel {
   final int id;
   final String name;
@@ -16,6 +32,8 @@ class StudentModel {
   final String emergencyContactName;
   final String emergencyContactRelation;
   final String emergencyContactPhone;
+  /// 학부모가 앱에서 추가한 모든 보호자/인계자 목록 (보호자 2, 보호자 3, ...)
+  final List<GuardianInfo> guardians;
   final bool boarded;
   final bool absent;
   /// 이번 운행에서 하차함
@@ -47,6 +65,7 @@ class StudentModel {
     this.emergencyContactName = '',
     this.emergencyContactRelation = '',
     this.emergencyContactPhone = '',
+    this.guardians = const [],
     this.boarded = false,
     this.absent = false,
     this.dropped = false,
@@ -69,6 +88,22 @@ class StudentModel {
       return double.tryParse(val.toString());
     }
 
+    final rawEmergencyName = json['emergencyContactName']?.toString().trim() ?? '';
+    final rawEmergencyRel = json['emergencyContactRelation']?.toString().trim() ?? '';
+    final rawEmergencyPhone = json['emergencyContactPhone']?.toString().trim() ?? '';
+    final parsedGuardians = <GuardianInfo>[];
+    if (json['guardians'] is List) {
+      for (final item in (json['guardians'] as List)) {
+        if (item is Map) {
+          final g = GuardianInfo.fromJson(Map<String, dynamic>.from(item));
+          if (g.name.isNotEmpty || g.phone.isNotEmpty) parsedGuardians.add(g);
+        }
+      }
+    }
+    if (parsedGuardians.isEmpty && (rawEmergencyName.isNotEmpty || rawEmergencyPhone.isNotEmpty)) {
+      parsedGuardians.add(GuardianInfo(relation: rawEmergencyRel, name: rawEmergencyName, phone: rawEmergencyPhone));
+    }
+
     return StudentModel(
       id: json['id'] is int ? json['id'] : (int.tryParse(json['id']?.toString() ?? '0') ?? 0),
       name: json['name'] ?? '',
@@ -81,9 +116,10 @@ class StudentModel {
       allergies: json['allergies'] ?? '',
       parentName: json['parentName']?.toString() ?? '',
       parentRelation: json['parentRelation']?.toString() ?? '',
-      emergencyContactName: json['emergencyContactName']?.toString() ?? '',
-      emergencyContactRelation: json['emergencyContactRelation']?.toString() ?? '',
-      emergencyContactPhone: json['emergencyContactPhone']?.toString() ?? '',
+      emergencyContactName: rawEmergencyName,
+      emergencyContactRelation: rawEmergencyRel,
+      emergencyContactPhone: rawEmergencyPhone,
+      guardians: parsedGuardians,
       gender: (json['gender']?.toString().trim().isEmpty ?? true) ? null : json['gender'].toString().trim(),
       boarded: json['boarded'] == true || json['boardStatus'] == 'BOARDED',
       absent: json['absent'] == true || json['boardStatus'] == 'ABSENT',

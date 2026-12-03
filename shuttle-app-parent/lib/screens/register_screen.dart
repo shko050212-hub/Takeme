@@ -9,10 +9,20 @@ class RegisterScreen extends StatefulWidget {
 }
 
 class _RegisterScreenState extends State<RegisterScreen> {
+  static const _relations = ['모', '부', '조모', '조부', '외조모', '외조부', '기타'];
+
   String _selectedRole = 'PARENT';
+  String _childGender = '남';
+  String _childBirthDate = '';
+  String _parent1Relation = '모';
+  String _parent2Relation = '부';
+
   final _authCodeController = TextEditingController();
   final _nameController = TextEditingController();
   final _parentNameController = TextEditingController();
+  final _parentPhoneController = TextEditingController();
+  final _guardian2NameController = TextEditingController();
+  final _guardian2PhoneController = TextEditingController();
   final _allergiesController = TextEditingController();
   final _emailController = TextEditingController();
   final _verifyCodeController = TextEditingController();
@@ -23,11 +33,44 @@ class _RegisterScreenState extends State<RegisterScreen> {
   bool _isEmailVerified = false;
   bool _isLoading = false;
 
+  String _deriveAgeLabel(String birthDate) {
+    final parts = birthDate.split('-');
+    if (parts.length != 3) return '';
+    final y = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    final d = int.tryParse(parts[2]);
+    if (y == null || m == null || d == null) return '';
+    final now = DateTime.now();
+    var age = now.year - y;
+    if (now.month < m || (now.month == m && now.day < d)) age -= 1;
+    if (age < 0) age = 0;
+    return '만 $age세';
+  }
+
+  Future<void> _pickBirthDate() async {
+    final initial = DateTime.tryParse(_childBirthDate) ?? DateTime(DateTime.now().year - 5, 1, 1);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2005),
+      lastDate: DateTime.now(),
+    );
+    if (picked != null) {
+      final y = picked.year.toString().padLeft(4, '0');
+      final m = picked.month.toString().padLeft(2, '0');
+      final d = picked.day.toString().padLeft(2, '0');
+      setState(() => _childBirthDate = '$y-$m-$d');
+    }
+  }
+
   @override
   void dispose() {
     _authCodeController.dispose();
     _nameController.dispose();
     _parentNameController.dispose();
+    _parentPhoneController.dispose();
+    _guardian2NameController.dispose();
+    _guardian2PhoneController.dispose();
     _allergiesController.dispose();
     _emailController.dispose();
     _verifyCodeController.dispose();
@@ -111,9 +154,19 @@ class _RegisterScreenState extends State<RegisterScreen> {
       }
       return;
     }
-    if (_selectedRole == 'PARENT' && _parentNameController.text.trim().isEmpty) {
-      _showMessage('학부모 본인 이름을 입력해주세요.');
-      return;
+    if (_selectedRole == 'PARENT') {
+      if (_childBirthDate.trim().isEmpty) {
+        _showMessage('원아 생년월일을 선택해주세요.');
+        return;
+      }
+      if (_parentNameController.text.trim().isEmpty || _parentPhoneController.text.trim().isEmpty) {
+        _showMessage('보호자 1(본인) 성함과 연락처를 모두 입력해주세요.');
+        return;
+      }
+      if (_guardian2NameController.text.trim().isEmpty || _guardian2PhoneController.text.trim().isEmpty) {
+        _showMessage('보호자 2(비상연락망) 성함과 연락처를 모두 입력해주세요.');
+        return;
+      }
     }
     final pw = _passwordController.text;
     if (!_validatePassword(pw)) {
@@ -135,6 +188,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
       targetName: _nameController.text.trim(),
       authCode: _authCodeController.text.trim(),
       role: _selectedRole,
+      gender: _selectedRole == 'PARENT' ? _childGender : null,
+      birthDate: _selectedRole == 'PARENT' ? _childBirthDate : null,
+      phone: _selectedRole == 'PARENT' ? _parentPhoneController.text.trim() : null,
+      parentRelation: _selectedRole == 'PARENT' ? _parent1Relation : null,
+      guardian2Name: _selectedRole == 'PARENT' ? _guardian2NameController.text.trim() : null,
+      guardian2Relation: _selectedRole == 'PARENT' ? _parent2Relation : null,
+      guardian2Phone: _selectedRole == 'PARENT' ? _guardian2PhoneController.text.trim() : null,
       allergies: _selectedRole == 'PARENT' ? _allergiesController.text.trim() : null,
     );
 
@@ -285,11 +345,119 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   ),
                   const SizedBox(height: 16),
 
-                  // Parent Name (if parent)
+                  // Parent & Child verification fields (if parent)
                   if (_selectedRole == 'PARENT') ...[
-                    const Text('학부모 본인 이름', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF334155))),
+                    // 원아 성별
+                    const Text('원아 성별', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF334155))),
                     const SizedBox(height: 6),
-                    _buildTextField(_parentNameController, '학부모님의 성명을 입력해주세요 (예: 김철수)'),
+                    Wrap(
+                      spacing: 8,
+                      children: ['남', '여'].map((g) => ChoiceChip(
+                        label: Text(g, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                        selected: _childGender == g,
+                        onSelected: (_) => setState(() => _childGender = g),
+                      )).toList(),
+                    ),
+                    const SizedBox(height: 14),
+
+                    // 원아 생년월일 (나이 자동 유추)
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text('원아 생년월일', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF334155))),
+                        if (_deriveAgeLabel(_childBirthDate).isNotEmpty)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFEFF6FF),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: const Color(0xFFBFDBFE)),
+                            ),
+                            child: Text(
+                              _deriveAgeLabel(_childBirthDate),
+                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF1D4ED8)),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    InkWell(
+                      onTap: _pickBirthDate,
+                      borderRadius: BorderRadius.circular(12),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: const Color(0xFFE2E8F0)),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              _childBirthDate.isEmpty ? '생년월일 선택 (YYYY-MM-DD)' : _childBirthDate,
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: _childBirthDate.isEmpty ? const Color(0xFF94A3B8) : const Color(0xFF0F172A),
+                                fontWeight: _childBirthDate.isEmpty ? FontWeight.normal : FontWeight.w700,
+                              ),
+                            ),
+                            const Icon(Icons.calendar_today_rounded, size: 18, color: Color(0xFF64748B)),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // 보호자 2인 안내
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFFCBD5E1)),
+                      ),
+                      child: const Text(
+                        '보호자 2명을 입력해 주세요. 2명 중 1명이라도 유치원에 등록된 보호자 정보와 일치하면 본인 인증이 완료됩니다.',
+                        style: TextStyle(fontSize: 11, color: Color(0xFF475569), height: 1.4),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    // 보호자 1 (가입자 본인)
+                    const Text('보호자 1 (가입자 본인)', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: Color(0xFF1E40AF))),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: _relations.map((r) => ChoiceChip(
+                        label: Text(r, style: const TextStyle(fontSize: 12)),
+                        selected: _parent1Relation == r,
+                        onSelected: (_) => setState(() => _parent1Relation = r),
+                      )).toList(),
+                    ),
+                    const SizedBox(height: 8),
+                    _buildTextField(_parentNameController, '보호자 1 성함 (예: 김영희)'),
+                    const SizedBox(height: 8),
+                    _buildTextField(_parentPhoneController, '보호자 1 연락처 (예: 010-1234-5678)', keyboardType: TextInputType.phone),
+                    const SizedBox(height: 16),
+
+                    // 보호자 2 (추가 보호자 / 비상연락망)
+                    const Text('보호자 2 (추가 보호자 / 비상연락망)', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: Color(0xFF4338CA))),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: _relations.map((r) => ChoiceChip(
+                        label: Text(r, style: const TextStyle(fontSize: 12)),
+                        selected: _parent2Relation == r,
+                        onSelected: (_) => setState(() => _parent2Relation = r),
+                      )).toList(),
+                    ),
+                    const SizedBox(height: 8),
+                    _buildTextField(_guardian2NameController, '보호자 2 성함 (예: 홍판서)'),
+                    const SizedBox(height: 8),
+                    _buildTextField(_guardian2PhoneController, '보호자 2 연락처 (예: 010-9876-5432)', keyboardType: TextInputType.phone),
                     const SizedBox(height: 16),
 
                     // Allergy Input
