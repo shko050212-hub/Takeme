@@ -1222,6 +1222,8 @@ export default function Dashboard({ initialEducationLevel } = {}) {
   const [operatingBuses, setOperatingBuses] = useState({}); // { [busId]: boolean }
   const [isUnassignedCollapsed, setIsUnassignedCollapsed] = useState(true); // 미배정 원아 셀 접이식 기본값 true
   const [isExtraBusCollapsed, setIsExtraBusCollapsed] = useState(false); // 증차 필요 원아 셀 접이식 기본값 false (눈에 잘 띄게 펼침)
+  const [isOutsideRadiusCollapsed, setIsOutsideRadiusCollapsed] = useState(true); // 구역 외 미배정 원아 셀 접이식 기본값 true
+  const [isNotRidingCollapsed, setIsNotRidingCollapsed] = useState(true); // 미탑승 원아 셀 접이식 기본값 true
   const [selectedExtraBusStudentIds, setSelectedExtraBusStudentIds] = useState(new Set());
 
   // Substitute Driver & Teacher Modal State
@@ -5829,6 +5831,40 @@ const parseKindergartenExcelSheet = (sheet) => {
 
               const extraBusList = students.filter(isExtraBusStudent);
 
+              // 구역 외 미배정 원아 (학원 설정 반경 밖 + 모든 기존 구역 밖 -> 원장 수동 구역 확장 대기)
+              const outsideRadiusList = students
+                .map(st => {
+                  const bType = getStudentBoardingType(st);
+                  const isOneTime = Boolean(
+                    st.isOneTimeRide || st.oneTimeType || st.raw?.isTemporaryRide || st.raw?.rideType === 'TODAY_ONLY' || st.raw?.isTemporaryLocation
+                  );
+                  if (st.isNotRiding || bType === 'NONE' || isOneTime) return null;
+                  if (operationMode === 'MORNING' && bType === 'AFTERNOON_ONLY') return null;
+                  if (operationMode === 'AFTERNOON' && bType === 'MORNING_ONLY') return null;
+                  const slot = resolveStudentSlot(st, operationMode, selectedDay);
+                  if (selectedDay !== 'ALL' && slot.isSlotOff) return null;
+                  if (!Number.isFinite(slot.lat) || !Number.isFinite(slot.lng) || (slot.lat === 0 && slot.lng === 0)) return null;
+                  const sixKm = checkSixKmRule({ lat: slot.lat, lng: slot.lng }, buses, academy, academyRadiusKm);
+                  if (!sixKm.isOutside6km) return null;
+                  return { st, distKm: sixKm.distKm, stopName: slot.stopName };
+                })
+                .filter(Boolean);
+
+              // 미탑승 원아 (자발적 도보/자차 미탑승 또는 선택 요일 미탑승, 당일 1회 탑승 제외)
+              const notRidingList = students.filter(st => {
+                const isOneTime = Boolean(
+                  st.isOneTimeRide || st.oneTimeType || st.raw?.isTemporaryRide || st.raw?.rideType === 'TODAY_ONLY' || st.raw?.isTemporaryLocation
+                );
+                if (isOneTime) return false;
+                const bType = getStudentBoardingType(st);
+                if (st.isNotRiding || bType === 'NONE') return true;
+                if (selectedDay !== 'ALL') {
+                  const slot = resolveStudentSlot(st, operationMode, selectedDay);
+                  if (slot.isSlotOff) return true;
+                }
+                return false;
+              });
+
               const allExtraSelected = extraBusList.length > 0 && (
                 selectedExtraBusStudentIds.size === 0 ||
                 (!selectedExtraBusStudentIds.has('__NONE__') && extraBusList.every(s => selectedExtraBusStudentIds.has(s.id)))
@@ -6122,6 +6158,155 @@ const parseKindergartenExcelSheet = (sheet) => {
                                 );
                               })}
                             </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 구역 외 미배정 원아 아코디언 (지도 범례 '구역 외 미배정' slate-600 색상 매칭) */}
+                  <div className="mt-2.5 p-3 bg-slate-200/75 border border-slate-400 rounded-2xl shadow-xs shrink-0 transition-all">
+                    <div
+                      onClick={() => setIsOutsideRadiusCollapsed(!isOutsideRadiusCollapsed)}
+                      className="flex items-center justify-between cursor-pointer select-none"
+                      title={isOutsideRadiusCollapsed ? '클릭하여 구역 외 미배정 원아 명단 펼치기' : '클릭하여 접기'}
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="w-3 h-3 rounded-full bg-slate-600 border border-white shadow-xs shrink-0"></span>
+                        <h4 className="font-extrabold text-slate-900 text-xs">
+                          구역 외 미배정 {terms.student} ({outsideRadiusList.length}명)
+                        </h4>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                        <span className="text-[11px] bg-slate-300/80 hover:bg-slate-300 px-2 py-0.5 rounded-md border border-slate-400/80 transition-colors">
+                          {isOutsideRadiusCollapsed ? '+ 펼치기' : '− 접기'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {!isOutsideRadiusCollapsed && (
+                      <div className="mt-2.5 pt-2 border-t border-slate-300 animate-fade-in">
+                        {outsideRadiusList.length === 0 ? (
+                          <p className="text-[11px] text-slate-600 font-medium py-1">
+                            현재 반경({academyRadiusKm}km) 외 미배정 대기 중인 {terms.student}이 없습니다.
+                          </p>
+                        ) : (
+                          <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
+                            {outsideRadiusList.map(({ st, distKm, stopName }) => {
+                              const homonym = getHomonymInfo(st, students);
+                              const isHomonym = Boolean(homonym?.isHomonym);
+                              return (
+                                <div key={st.id} className={`flex items-center justify-between p-2 rounded-xl text-xs shadow-2xs ${isHomonym ? 'bg-amber-50/70 border-2 border-amber-400 ring-1 ring-amber-300' : 'bg-white border border-slate-300'}`}>
+                                  <div className="min-w-0 pr-2">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span
+                                        onClick={() => handleStudentMapClick(st)}
+                                        className="font-extrabold text-slate-900 hover:text-blue-600 underline cursor-pointer truncate"
+                                        title="지도에서 위치 보기"
+                                      >
+                                        {isHomonym ? homonym.baseName : st.name}
+                                        {isHomonym && homonym.phoneLast4 && (
+                                          <span className="ml-1 text-amber-700 font-bold">({homonym.phoneLast4})</span>
+                                        )}
+                                      </span>
+                                      <span className="text-[10px] font-bold text-slate-700 bg-slate-200 border border-slate-300 px-1.5 py-0.2 rounded shrink-0">
+                                        {distKm.toFixed(1)}km · 반경 외
+                                      </span>
+                                    </div>
+                                    <span className="text-[10px] text-slate-500 block truncate font-medium">
+                                      {stopName || st.address || '주소 미등록'}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStudentMapClick(st)}
+                                    className="text-[10px] font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 px-2 py-1 rounded-lg shrink-0 transition cursor-pointer"
+                                  >
+                                    위치보기
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 미탑승 원아 아코디언 (지도 범례 '미탑승 (도보/자차)' slate-400 색상 매칭) */}
+                  <div className="mt-2.5 p-3 bg-slate-100/85 border border-slate-300 rounded-2xl shadow-xs shrink-0 transition-all">
+                    <div
+                      onClick={() => setIsNotRidingCollapsed(!isNotRidingCollapsed)}
+                      className="flex items-center justify-between cursor-pointer select-none"
+                      title={isNotRidingCollapsed ? '클릭하여 미탑승 원아 명단 펼치기' : '클릭하여 접기'}
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="w-3 h-3 rounded-full bg-slate-400 border border-white shadow-xs shrink-0"></span>
+                        <h4 className="font-extrabold text-slate-700 text-xs">
+                          미탑승 {terms.student} ({notRidingList.length}명)
+                        </h4>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-slate-600">
+                        <span className="text-[11px] bg-slate-200/80 hover:bg-slate-200 px-2 py-0.5 rounded-md border border-slate-300 transition-colors">
+                          {isNotRidingCollapsed ? '+ 펼치기' : '− 접기'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {!isNotRidingCollapsed && (
+                      <div className="mt-2.5 pt-2 border-t border-slate-200 animate-fade-in">
+                        {notRidingList.length === 0 ? (
+                          <p className="text-[11px] text-slate-500 font-medium py-1">현재 미탑승 {terms.student}이 없습니다.</p>
+                        ) : (
+                          <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
+                            {notRidingList.map(st => {
+                              const homonym = getHomonymInfo(st, students);
+                              const isHomonym = Boolean(homonym?.isHomonym);
+                              const isPureWalk = st.isNotRiding || getStudentBoardingType(st) === 'NONE';
+                              const dayLabels = { MON: '월', TUE: '화', WED: '수', THU: '목', FRI: '금' };
+                              return (
+                                <div key={st.id} className={`flex items-center justify-between p-2 rounded-xl text-xs shadow-2xs ${isHomonym ? 'bg-amber-50/70 border-2 border-amber-400 ring-1 ring-amber-300' : 'bg-white border border-slate-200'}`}>
+                                  <div className="min-w-0 pr-2">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span
+                                        onClick={() => handleStudentMapClick(st)}
+                                        className="font-extrabold text-slate-700 hover:text-blue-600 underline cursor-pointer truncate"
+                                        title="지도에서 위치 보기"
+                                      >
+                                        {isHomonym ? homonym.baseName : st.name}
+                                        {isHomonym && homonym.phoneLast4 && (
+                                          <span className="ml-1 text-amber-700 font-bold">({homonym.phoneLast4})</span>
+                                        )}
+                                      </span>
+                                      <span className="text-[10px] font-bold text-slate-600 bg-slate-100 border border-slate-200 px-1.5 py-0.2 rounded shrink-0">
+                                        {isPureWalk ? '도보/자차' : `${dayLabels[selectedDay] || ''}요일 미탑승`}
+                                      </span>
+                                    </div>
+                                    <span className="text-[10px] text-slate-500 block truncate font-medium">
+                                      {st.address || st.boardingLocation || '주소 미등록'}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    {st.lat && st.lng && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleStudentMapClick(st)}
+                                        className="text-[10px] font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 px-2 py-1 rounded-lg transition cursor-pointer"
+                                      >
+                                        위치
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenEditStudentModal(st)}
+                                      className="text-[10px] font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 px-2 py-1 rounded-lg transition cursor-pointer"
+                                    >
+                                      수정
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
                           </div>
                         )}
                       </div>
