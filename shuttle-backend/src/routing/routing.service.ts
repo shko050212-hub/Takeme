@@ -2418,19 +2418,32 @@ export class RoutingService implements OnModuleInit {
       const dy = p2[0] - p1[0];
       const dx = p2[1] - p1[1];
       const len = Math.sqrt(dy * dy + dx * dx) || 1e-6;
-      const d = 0.0007; // ~70m corridor half-width along the route
+      const d = 0.0007; // ~70m corridor half-width & endpoint padding
       const perpY = (-dx / len) * d;
       const perpX = (dy / len) * d;
+      const alongY = (dy / len) * d;
+      const alongX = (dx / len) * d;
       return [
-        [p1[0] + perpY, p1[1] + perpX],
-        [p2[0] + perpY, p2[1] + perpX],
-        [p2[0] - perpY, p2[1] - perpX],
-        [p1[0] - perpY, p1[1] - perpX]
+        [p1[0] - alongY + perpY, p1[1] - alongX + perpX],
+        [p2[0] + alongY + perpY, p2[1] + alongX + perpX],
+        [p2[0] + alongY - perpY, p2[1] + alongX - perpX],
+        [p1[0] - alongY - perpY, p1[1] - alongX - perpX]
       ];
     }
 
     const hull = this.computeConvexHull(uniquePoints);
-    return hull && hull.length >= 3 ? hull : uniquePoints.slice(0, 4);
+    if (!hull || hull.length < 3) return uniquePoints.slice(0, 4);
+
+    // 외곽 경계 원아가 폴리곤 꼭짓점/변 위에 걸쳐 구역 밖으로 판정되지 않도록 소폭(~70m) 바깥 버퍼 적용
+    const cLat = hull.reduce((sum, p) => sum + p[0], 0) / hull.length;
+    const cLng = hull.reduce((sum, p) => sum + p[1], 0) / hull.length;
+    const pad = 0.0007;
+    return hull.map(([lat, lng]) => {
+      const dy = lat - cLat;
+      const dx = lng - cLng;
+      const dist = Math.sqrt(dy * dy + dx * dx) || 1e-6;
+      return [lat + (dy / dist) * pad, lng + (dx / dist) * pad] as [number, number];
+    });
   }
 
   // Sutherland-Hodgman polygon clipping against a perpendicular bisector half-plane
