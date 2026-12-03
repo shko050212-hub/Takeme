@@ -155,33 +155,17 @@ const checkSixKmRule = (st, buses = [], academy = null, maxRadiusKm = 6.0) => {
   return { isOutside6km: true, distKm };
 };
 
-// 증차 필요 원아 판별 헬퍼 (지도 마커 및 사이드바/원아관리 목록 100% 동기화)
-export const getStudentExtraBusInfo = (st, buses = [], students = [], operationMode = 'ALL', selectedDay = 'ALL', academy = null, academyRadiusKm = 6.0) => {
-  if (!st) return { needsExtraBus: false };
-  const bType = getStudentBoardingType(st);
-
-  // Filter out students who don't ride during the selected operation mode
-  if (operationMode === 'MORNING' && bType === 'AFTERNOON_ONLY') return { needsExtraBus: false };
-  if (operationMode === 'AFTERNOON' && bType === 'MORNING_ONLY') return { needsExtraBus: false };
-
-  let displayLat = Number(st.lat !== undefined ? st.lat : st.latitude);
-  let displayLng = Number(st.lng !== undefined ? st.lng : st.longitude);
-  let displayBusId = (operationMode === 'AFTERNOON')
-    ? (st.assignedDepartureBusId || st.assignedBusId)
-    : st.assignedBusId;
-
-  if (selectedDay !== 'ALL') {
-    const weekly = st.raw?.['요일별일정'] || st.raw?.weeklySchedules || st.weeklySchedules;
-    if (weekly && weekly[selectedDay] && weekly[selectedDay].enabled === false) {
-      return { needsExtraBus: false };
-    }
-    const sched = st.schedules?.find(s => s.dayOfWeek === selectedDay);
-    if (sched && sched.latitude && sched.longitude) {
-      displayLat = Number(sched.latitude);
-      displayLng = Number(sched.longitude);
-      displayBusId = sched.assignedVehicle ? sched.assignedVehicle.id : null;
-    }
+// 요일(MON~FRI) × 방향(MORNING/AFTERNOON) 슬롯 단위 원아 좌표·차량·탑승 여부 해석 헬퍼
+export const resolveStudentSlot = (st, operationMode = 'ALL', selectedDay = 'ALL') => {
+  if (!st) {
+    return { isRiding: false, isSlotOff: true, lat: NaN, lng: NaN, busId: null, stopName: '', time: '', isCustomLocation: false, hasVaryingSchedule: false };
   }
+
+  const bType = getStudentBoardingType(st);
+  const baseLat = Number(st.lat !== undefined ? st.lat : st.latitude);
+  const baseLng = Number(st.lng !== undefined ? st.lng : st.longitude);
+  const weekly = st.raw?.['요일별일정'] || st.raw?.weeklySchedules || st.weeklySchedules || null;
+  const schedules = Array.isArray(st.schedules) ? st.schedules : [];
 
   const isOneTimeStudent = Boolean(
     st.isOneTimeRide ||
@@ -191,7 +175,169 @@ export const getStudentExtraBusInfo = (st, buses = [], students = [], operationM
     st.raw?.isTemporaryLocation
   );
 
-  const sixKmCheck = checkSixKmRule(st, buses, academy, academyRadiusKm);
+  // 요일별 상이 여부 요약 계산 (전체 보기 팝업 안내용)
+  const hasVaryingSchedule = (() => {
+    const days = ['MON', 'TUE', 'WED', 'THU', 'FRI'];
+    const locSet = new Set();
+    const busSet = new Set();
+    let hasOffDay = false;
+    for (const d of days) {
+      const scIn = schedules.find(s => s.dayOfWeek === d && s.type === 'BOARDING');
+      const scOut = schedules.find(s => s.dayOfWeek === d && s.type === 'ALIGHTING');
+      const w = weekly?.[d];
+      if (w?.enabled === false || (scIn && scIn.isRiding === false && scOut && scOut.isRiding === false)) {
+        hasOffDay = true;
+        continue;
+      }
+      if (scIn?.isCustomLocation || scOut?.isCustomLocation) return true;
+      if (w?.inLocation) locSet.add(String(w.inLocation).trim());
+      if (scIn?.assignedVehicle?.id) busSet.add(scIn.assignedVehicle.id);
+    }
+    return hasOffDay || locSet.size > 1 || busSet.size > 1;
+  })();
+
+  if (selectedDay !== 'ALL') {
+    const wDay = weekly?.[selectedDay] || null;
+    const scIn = schedules.find(s => s.dayOfWeek === selectedDay && s.type === 'BOARDING');
+    const scOut = schedules.find(s => s.dayOfWeek === selectedDay && s.type === 'ALIGHTING');
+
+    const inRiding =
+      !st.isNotRiding &&
+      bType !== 'NONE' &&
+      bType !== 'AFTERNOON_ONLY' &&
+      wDay?.enabled !== false &&
+      wDay?.inEnabled !== false &&
+      (scIn ? scIn.isRiding !== false : true);
+    const outRiding =
+      !st.isNotRiding &&
+      bType !== 'NONE' &&
+      bType !== 'MORNING_ONLY' &&
+      wDay?.enabled !== false &&
+      wDay?.outEnabled !== false &&
+      (scOut ? scOut.isRiding !== false : true);
+
+    const pickMorning =
+      operationMode === 'MORNING'
+        ? true
+        : operationMode === 'AFTERNOON'
+        ? false
+        : (inRiding || !outRiding);
+
+    const isRiding = isOneTimeStudent
+      ? true
+      : operationMode === 'MORNING'
+      ? inRiding
+      : operationMode === 'AFTERNOON'
+      ? outRiding
+      : (inRiding || outRiding);
+
+    const activeSched = pickMorning ? scIn : scOut;
+    const latCandidate =
+      activeSched && activeSched.latitude != null && Number(activeSched.latitude) !== 0
+        ? Number(activeSched.latitude)
+        : (pickMorning
+          ? (wDay?.inLat != null ? Number(wDay.inLat) : baseLat)
+          : (wDay?.outLat != null ? Number(wDay.outLat) : baseLat));
+    const lngCandidate =
+      activeSched && activeSched.longitude != null && Number(activeSched.longitude) !== 0
+        ? Number(activeSched.longitude)
+        : (pickMorning
+          ? (wDay?.inLng != null ? Number(wDay.inLng) : baseLng)
+          : (wDay?.outLng != null ? Number(wDay.outLng) : baseLng));
+
+    let busId = null;
+    if (isRiding) {
+      if (activeSched) {
+        busId = activeSched.assignedVehicle ? activeSched.assignedVehicle.id : (activeSched.assignedVehicleId || null);
+      } else if (pickMorning && wDay && wDay.resolvedInBusId !== undefined) {
+        busId = wDay.resolvedInBusId || null;
+      } else if (!pickMorning && wDay && wDay.resolvedOutBusId !== undefined) {
+        busId = wDay.resolvedOutBusId || null;
+      } else {
+        busId = pickMorning ? st.assignedBusId : (st.assignedDepartureBusId || st.assignedBusId);
+      }
+    }
+
+    const stopName = pickMorning
+      ? (activeSched?.stopName || activeSched?.address || wDay?.inLocation || st.boardingLocation || st.address || '')
+      : (activeSched?.stopName || activeSched?.address || wDay?.outLocation || st.dropoffLocation || st.boardingLocation || st.address || '');
+    const time = pickMorning
+      ? (activeSched?.time || wDay?.inTime || st.boardingTime || st.raw?.['등원시간'] || '')
+      : (activeSched?.time || wDay?.outTime || st.dropoffTime || st.raw?.['하원시간'] || '');
+
+    return {
+      isRiding,
+      isSlotOff: !isRiding && !st.isNotRiding && bType !== 'NONE',
+      lat: Number.isFinite(latCandidate) ? latCandidate : baseLat,
+      lng: Number.isFinite(lngCandidate) ? lngCandidate : baseLng,
+      busId,
+      stopName,
+      time,
+      isCustomLocation: Boolean(activeSched?.isCustomLocation),
+      hasVaryingSchedule,
+    };
+  }
+
+  // selectedDay === 'ALL'
+  const isAfternoon = operationMode === 'AFTERNOON';
+  const isMorning = operationMode === 'MORNING';
+  const isRiding = isOneTimeStudent
+    ? true
+    : (!st.isNotRiding && bType !== 'NONE' && !(isMorning && bType === 'AFTERNOON_ONLY') && !(isAfternoon && bType === 'MORNING_ONLY'));
+  const busId = !isRiding
+    ? null
+    : isAfternoon
+    ? (st.assignedDepartureBusId || st.assignedBusId)
+    : isMorning
+    ? st.assignedBusId
+    : (st.assignedBusId || st.assignedDepartureBusId);
+  const stopName = isAfternoon
+    ? (st.dropoffLocation || st.boardingLocation || st.address || '')
+    : (st.boardingLocation || st.address || '');
+  const time = isAfternoon
+    ? (st.dropoffTime || st.raw?.['하원시간'] || '')
+    : (st.boardingTime || st.raw?.['등원시간'] || '');
+
+  return {
+    isRiding,
+    isSlotOff: false,
+    lat: baseLat,
+    lng: baseLng,
+    busId,
+    stopName,
+    time,
+    isCustomLocation: false,
+    hasVaryingSchedule,
+  };
+};
+
+// 증차 필요 원아 판별 헬퍼 (지도 마커 및 사이드바/원아관리 목록 100% 동기화 · 요일/방향 슬롯 반영)
+export const getStudentExtraBusInfo = (st, buses = [], students = [], operationMode = 'ALL', selectedDay = 'ALL', academy = null, academyRadiusKm = 6.0) => {
+  if (!st) return { needsExtraBus: false };
+  const bType = getStudentBoardingType(st);
+
+  // Filter out students who don't ride during the selected operation mode
+  if (operationMode === 'MORNING' && bType === 'AFTERNOON_ONLY') return { needsExtraBus: false };
+  if (operationMode === 'AFTERNOON' && bType === 'MORNING_ONLY') return { needsExtraBus: false };
+
+  const slot = resolveStudentSlot(st, operationMode, selectedDay);
+  if (selectedDay !== 'ALL' && slot.isSlotOff) {
+    return { needsExtraBus: false, isSlotOff: true };
+  }
+
+  const displayLat = slot.lat;
+  const displayLng = slot.lng;
+  const displayBusId = slot.busId;
+
+  const isOneTimeStudent = Boolean(
+    st.isOneTimeRide ||
+    st.oneTimeType ||
+    st.raw?.isTemporaryRide ||
+    st.raw?.rideType === 'TODAY_ONLY' ||
+    st.raw?.isTemporaryLocation
+  );
+
+  const sixKmCheck = checkSixKmRule({ lat: displayLat, lng: displayLng }, buses, academy, academyRadiusKm);
   const isOutside6kmNotRiding = Boolean(sixKmCheck.isOutside6km && !st.isNotRiding && bType !== 'NONE' && !isOneTimeStudent);
   const isPureNotRiding = Boolean((st.isNotRiding || bType === 'NONE' || isOutside6kmNotRiding) && !isOneTimeStudent);
 
@@ -209,7 +355,8 @@ export const getStudentExtraBusInfo = (st, buses = [], students = [], operationM
       isOutside6kmNotRiding,
       displayLat,
       displayLng,
-      displayBusId
+      displayBusId,
+      slot
     };
   }
 
@@ -223,23 +370,34 @@ export const getStudentExtraBusInfo = (st, buses = [], students = [], operationM
     }
   }
 
-  const currentBusRiders = displayBusId
-    ? students.filter(s => {
-        const sBType = getStudentBoardingType(s);
-        if (sBType === 'NONE' || s.isNotRiding || s.isAbsence || s.boardStatus === 'ABSENT') return false;
-        if (operationMode === 'MORNING') {
-          if (sBType === 'AFTERNOON_ONLY') return false;
-          return s.assignedBusId === displayBusId;
-        } else if (operationMode === 'AFTERNOON') {
-          if (sBType === 'MORNING_ONLY') return false;
-          const sDep = s.assignedDepartureBusId || s.assignedBusId;
-          return sDep === displayBusId;
-        }
-        return (s.assignedBusId === displayBusId || s.assignedDepartureBusId === displayBusId);
-      })
-    : [];
+  // 정원 초과는 현재 선택된 (요일, 오전/오후) 슬롯 기준으로 정확히 산출
+  const countRidersForBus = (busId) => {
+    if (!busId) return 0;
+    if (selectedDay !== 'ALL') {
+      return students.filter(s => {
+        if (s.isAbsence || s.boardStatus === 'ABSENT') return false;
+        const sSlot = resolveStudentSlot(s, operationMode, selectedDay);
+        return sSlot.isRiding && sSlot.busId === busId;
+      }).length;
+    }
+    const days = ['MON', 'TUE', 'WED', 'THU', 'FRI'];
+    const dirs = operationMode === 'ALL' ? ['MORNING', 'AFTERNOON'] : [operationMode];
+    let peak = 0;
+    for (const d of days) {
+      for (const dir of dirs) {
+        const cnt = students.filter(s => {
+          if (s.isAbsence || s.boardStatus === 'ABSENT') return false;
+          const sSlot = resolveStudentSlot(s, dir, d);
+          return sSlot.isRiding && sSlot.busId === busId;
+        }).length;
+        if (cnt > peak) peak = cnt;
+      }
+    }
+    return peak;
+  };
 
-  const isOverCapacity = currentBusRiders.length > (assignedBus?.capacity || 25);
+  const currentBusRiderCount = countRidersForBus(displayBusId);
+  const isOverCapacity = currentBusRiderCount > (assignedBus?.capacity || 25);
   const isUnassigned = !displayBusId;
 
   let needsExtraBus = Boolean(st.needsExtraBus || st.raw?.needsExtraBus || st.raw?.['증차필요'] || st.raw?.['중차필요']);
@@ -247,12 +405,11 @@ export const getStudentExtraBusInfo = (st, buses = [], students = [], operationM
 
   if (isOverCapacity) {
     needsExtraBus = true;
-    reason = `정원 초과 (${assignedBus?.name || '배정 차량'} ${currentBusRiders.length}/${assignedBus?.capacity || 25}명)`;
+    reason = `정원 초과 (${assignedBus?.name || '배정 차량'} ${currentBusRiderCount}/${assignedBus?.capacity || 25}명)`;
   } else if (isUnassigned || !isInsideAssignedZone) {
     const hasAvailableNearbyBus = buses.some(b => {
       if (b.id === assignedBus?.id) return false;
-      const riders = students.filter(s => !s.isNotRiding && (s.assignedBusId === b.id || s.assignedVehicle?.id === b.id));
-      if (riders.length >= (b.capacity || 25)) return false;
+      if (countRidersForBus(b.id) >= (b.capacity || 25)) return false;
       return calcDistToBusKm(displayLat, displayLng, b) <= 5.0;
     });
     if (!hasAvailableNearbyBus) {
@@ -274,11 +431,12 @@ export const getStudentExtraBusInfo = (st, buses = [], students = [], operationM
     displayLat,
     displayLng,
     displayBusId,
-    assignedBus
+    assignedBus,
+    slot
   };
 };
 
-// 차량별 정규 탑승자와 당일 1회 탑승자 분류 및 총 탑승 인원 산출 헬퍼
+// 차량별 정규 탑승자와 당일 1회 탑승자 분류 및 총 탑승 인원 산출 헬퍼 (요일·방향 슬롯 반영)
 export const getBusRiderDetails = (bus, studentList = [], operationMode = 'ALL', selectedDay = 'ALL') => {
   if (!bus || !Array.isArray(studentList)) {
     return { totalRiders: [], regularStudents: [], oneTimeStudents: [], isFull: false, totalCount: 0, capacity: 25 };
@@ -286,14 +444,6 @@ export const getBusRiderDetails = (bus, studentList = [], operationMode = 'ALL',
   const capacity = Number(bus.capacity) || 25;
 
   const totalRiders = studentList.filter(st => {
-    // 요일 필터가 선택된 경우 해당 요일 미등교(enabled: false) 원아는 탑승 명단 및 인원에서 제외
-    if (selectedDay !== 'ALL') {
-      const weekly = st.raw?.['요일별일정'] || st.raw?.weeklySchedules;
-      if (weekly && weekly[selectedDay] && weekly[selectedDay].enabled === false) {
-        return false;
-      }
-    }
-
     const bType = getStudentBoardingType(st);
     const isOneTime = Boolean(
       st.isOneTimeRide ||
@@ -305,6 +455,29 @@ export const getBusRiderDetails = (bus, studentList = [], operationMode = 'ALL',
 
     if ((bType === 'NONE' || st.isNotRiding || st.isAbsence || st.boardStatus === 'ABSENT') && !isOneTime) return false;
 
+    if (selectedDay !== 'ALL') {
+      if (operationMode === 'ALL') {
+        const mSlot = resolveStudentSlot(st, 'MORNING', selectedDay);
+        const aSlot = resolveStudentSlot(st, 'AFTERNOON', selectedDay);
+        return (mSlot.isRiding && mSlot.busId === bus.id) || (aSlot.isRiding && aSlot.busId === bus.id);
+      }
+      const slot = resolveStudentSlot(st, operationMode, selectedDay);
+      return slot.isRiding && slot.busId === bus.id;
+    }
+
+    // selectedDay === 'ALL': 기본 배차 또는 월~금 중 하루라도 이 차량을 타는 원아 포함
+    const days = ['MON', 'TUE', 'WED', 'THU', 'FRI'];
+    if (Array.isArray(st.schedules) && st.schedules.length > 0) {
+      const dirs = operationMode === 'ALL' ? ['MORNING', 'AFTERNOON'] : [operationMode];
+      for (const d of days) {
+        for (const dir of dirs) {
+          const sSlot = resolveStudentSlot(st, dir, d);
+          if (sSlot.isRiding && sSlot.busId === bus.id) return true;
+        }
+      }
+      return false;
+    }
+
     if (operationMode === 'MORNING') {
       if (bType === 'AFTERNOON_ONLY') return false;
       return st.assignedBusId === bus.id;
@@ -313,7 +486,6 @@ export const getBusRiderDetails = (bus, studentList = [], operationMode = 'ALL',
       const depBusId = st.assignedDepartureBusId || st.assignedBusId;
       return depBusId === bus.id;
     } else {
-      // 'ALL'
       const matchesMorning = st.assignedBusId === bus.id && bType !== 'AFTERNOON_ONLY';
       const depBusId = st.assignedDepartureBusId || st.assignedBusId;
       const matchesAfternoon = depBusId === bus.id && bType !== 'MORNING_ONLY';
@@ -333,7 +505,25 @@ export const getBusRiderDetails = (bus, studentList = [], operationMode = 'ALL',
   });
 
   const regularStudents = totalRiders.filter(st => !oneTimeStudents.includes(st));
-  const isFull = totalRiders.length >= capacity;
+
+  // 만석 판정: 특정 요일 선택 시 해당 요일 인원 기준, 전체 선택 시 월~금 슬롯 중 최대(피크) 탑승 인원 기준
+  let effectiveLoadCount = totalRiders.length;
+  if (selectedDay === 'ALL') {
+    const days = ['MON', 'TUE', 'WED', 'THU', 'FRI'];
+    const dirs = operationMode === 'ALL' ? ['MORNING', 'AFTERNOON'] : [operationMode];
+    let peak = 0;
+    for (const d of days) {
+      for (const dir of dirs) {
+        const cnt = totalRiders.filter(st => {
+          const sSlot = resolveStudentSlot(st, dir, d);
+          return sSlot.isRiding && sSlot.busId === bus.id;
+        }).length;
+        if (cnt > peak) peak = cnt;
+      }
+    }
+    effectiveLoadCount = peak;
+  }
+  const isFull = effectiveLoadCount >= capacity;
 
   return {
     totalRiders,
@@ -341,6 +531,7 @@ export const getBusRiderDetails = (bus, studentList = [], operationMode = 'ALL',
     oneTimeStudents,
     isFull,
     totalCount: totalRiders.length,
+    peakCount: effectiveLoadCount,
     capacity
   };
 };
@@ -4665,17 +4856,19 @@ const parseKindergartenExcelSheet = (sheet) => {
         if (Array.isArray(stateData.students)) {
           setStudents(stateData.students.map(s => {
             if (s.id === (editingStudentId || resData.student?.id)) {
-              const rawObj = { ...(s.raw || {}), '요일별일정': studentForm.weeklySchedules, weeklySchedules: studentForm.weeklySchedules };
+              const serverWeekly = s.raw?.['요일별일정'] || s.raw?.weeklySchedules || resData.student?.raw?.['요일별일정'] || studentForm.weeklySchedules;
+              const rawObj = { ...(s.raw || {}), '요일별일정': serverWeekly, weeklySchedules: serverWeekly };
               return { ...s, boardingType: bType, isNotRiding: isNone, raw: rawObj };
             }
             return s;
           }));
         }
       } else if (resData.student) {
+        const mergedWeekly = resData.student?.raw?.['요일별일정'] || resData.student?.raw?.weeklySchedules || studentForm.weeklySchedules;
         setStudents(prev =>
           editingStudentId
-            ? prev.map(s => s.id === editingStudentId ? { ...s, ...resData.student, boardingType: bType, isNotRiding: isNone, raw: { ...(s.raw || {}), '요일별일정': studentForm.weeklySchedules, weeklySchedules: studentForm.weeklySchedules } } : s)
-            : [...prev, { ...resData.student, boardingType: bType, isNotRiding: isNone, raw: { ...(resData.student?.raw || {}), '요일별일정': studentForm.weeklySchedules, weeklySchedules: studentForm.weeklySchedules } }]
+            ? prev.map(s => s.id === editingStudentId ? { ...s, ...resData.student, boardingType: bType, isNotRiding: isNone, raw: { ...(s.raw || {}), ...(resData.student?.raw || {}), '요일별일정': mergedWeekly, weeklySchedules: mergedWeekly } } : s)
+            : [...prev, { ...resData.student, boardingType: bType, isNotRiding: isNone, raw: { ...(resData.student?.raw || {}), '요일별일정': mergedWeekly, weeklySchedules: mergedWeekly } }]
         );
       }
 
@@ -4733,11 +4926,11 @@ const parseKindergartenExcelSheet = (sheet) => {
     setEditingStudentId(null);
     setScheduleDayTab('MON');
     const defaultWeekly = {
-      MON: { enabled: true, inLocation: '', outLocation: '', inTime: '08:30', outTime: '17:00' },
-      TUE: { enabled: true, inLocation: '', outLocation: '', inTime: '08:30', outTime: '17:00' },
-      WED: { enabled: true, inLocation: '', outLocation: '', inTime: '08:30', outTime: '17:00' },
-      THU: { enabled: true, inLocation: '', outLocation: '', inTime: '08:30', outTime: '17:00' },
-      FRI: { enabled: true, inLocation: '', outLocation: '', inTime: '08:30', outTime: '17:00' }
+      MON: { enabled: true, inEnabled: true, outEnabled: true, inLocation: '', outLocation: '', inTime: '08:30', outTime: '17:00', inBusId: '', outBusId: '' },
+      TUE: { enabled: true, inEnabled: true, outEnabled: true, inLocation: '', outLocation: '', inTime: '08:30', outTime: '17:00', inBusId: '', outBusId: '' },
+      WED: { enabled: true, inEnabled: true, outEnabled: true, inLocation: '', outLocation: '', inTime: '08:30', outTime: '17:00', inBusId: '', outBusId: '' },
+      THU: { enabled: true, inEnabled: true, outEnabled: true, inLocation: '', outLocation: '', inTime: '08:30', outTime: '17:00', inBusId: '', outBusId: '' },
+      FRI: { enabled: true, inEnabled: true, outEnabled: true, inLocation: '', outLocation: '', inTime: '08:30', outTime: '17:00', inBusId: '', outBusId: '' }
     };
     setStudentForm({
       name: '',
@@ -4783,25 +4976,38 @@ const parseKindergartenExcelSheet = (sheet) => {
 
     const initialWeekly = {};
     ['MON', 'TUE', 'WED', 'THU', 'FRI'].forEach(d => {
-      if (existingWeekly && existingWeekly[d]) {
-        initialWeekly[d] = {
-          enabled: existingWeekly[d].enabled !== undefined ? Boolean(existingWeekly[d].enabled) : true,
-          inLocation: existingWeekly[d].inLocation ?? baseInLoc,
-          outLocation: existingWeekly[d].outLocation ?? baseOutLoc,
-          inTime: existingWeekly[d].inTime ?? baseInTime,
-          outTime: existingWeekly[d].outTime ?? baseOutTime
-        };
-      } else {
-        const dbBoarding = student.schedules?.find(s => s.dayOfWeek === d && s.type === 'BOARDING');
-        const dbAlighting = student.schedules?.find(s => s.dayOfWeek === d && s.type === 'ALIGHTING');
-        initialWeekly[d] = {
-          enabled: true,
-          inLocation: dbBoarding?.address || baseInLoc,
-          outLocation: dbAlighting?.address || baseOutLoc,
-          inTime: baseInTime,
-          outTime: baseOutTime
-        };
-      }
+      const dbBoarding = student.schedules?.find(s => s.dayOfWeek === d && s.type === 'BOARDING');
+      const dbAlighting = student.schedules?.find(s => s.dayOfWeek === d && s.type === 'ALIGHTING');
+      const ex = existingWeekly?.[d] || null;
+      const inEnabled = ex?.inEnabled !== undefined
+        ? Boolean(ex.inEnabled)
+        : (dbBoarding ? dbBoarding.isRiding !== false : true);
+      const outEnabled = ex?.outEnabled !== undefined
+        ? Boolean(ex.outEnabled)
+        : (dbAlighting ? dbAlighting.isRiding !== false : true);
+      const enabled = ex?.enabled !== undefined
+        ? Boolean(ex.enabled)
+        : (dbBoarding || dbAlighting ? (inEnabled || outEnabled) : true);
+
+      initialWeekly[d] = {
+        enabled,
+        inEnabled,
+        outEnabled,
+        inLocation: dbBoarding?.stopName || dbBoarding?.address || ex?.inLocation || baseInLoc,
+        outLocation: dbAlighting?.stopName || dbAlighting?.address || ex?.outLocation || baseOutLoc,
+        inTime: dbBoarding?.time || ex?.inTime || baseInTime,
+        outTime: dbAlighting?.time || ex?.outTime || baseOutTime,
+        inBusId: dbBoarding?.isManualVehicle && dbBoarding?.assignedVehicle?.id
+          ? String(dbBoarding.assignedVehicle.id)
+          : (ex?.inBusId ? String(ex.inBusId) : ''),
+        outBusId: dbAlighting?.isManualVehicle && dbAlighting?.assignedVehicle?.id
+          ? String(dbAlighting.assignedVehicle.id)
+          : (ex?.outBusId ? String(ex.outBusId) : ''),
+        resolvedInBusId: dbBoarding?.assignedVehicle?.id ?? ex?.resolvedInBusId ?? null,
+        resolvedInBusName: dbBoarding?.assignedVehicle?.busNumber ?? ex?.resolvedInBusName ?? null,
+        resolvedOutBusId: dbAlighting?.assignedVehicle?.id ?? ex?.resolvedOutBusId ?? null,
+        resolvedOutBusName: dbAlighting?.assignedVehicle?.busNumber ?? ex?.resolvedOutBusName ?? null,
+      };
     });
 
     setStudentForm({
@@ -8477,12 +8683,21 @@ const parseKindergartenExcelSheet = (sheet) => {
             </Fragment>
           )})}
 
-          {/* Draw New Students (동일 좌표 다중 탑승지는 1개 마커로 묶고 명단형 팝업 표시) */}
+          {/* Draw New Students (동일 좌표 다중 탑승지는 1개 마커로 묶고 명단형 팝업 표시 · 요일/방향 슬롯 반영) */}
           {(() => {
             const visibleStudents = selectedBusId ? students.filter(s => {
               const bType = getStudentBoardingType(s);
               if (s.isNotRiding || bType === 'NONE' || s.isAbsence || s.boardStatus === 'ABSENT') {
                 return false; // 결석 또는 미탑승 원아는 해당 호차 탑승자 명단 및 지도에서 제외
+              }
+              if (selectedDay !== 'ALL') {
+                if (operationMode === 'ALL') {
+                  const mSlot = resolveStudentSlot(s, 'MORNING', selectedDay);
+                  const aSlot = resolveStudentSlot(s, 'AFTERNOON', selectedDay);
+                  return (mSlot.isRiding && mSlot.busId === selectedBusId) || (aSlot.isRiding && aSlot.busId === selectedBusId);
+                }
+                const slot = resolveStudentSlot(s, operationMode, selectedDay);
+                return slot.isRiding && slot.busId === selectedBusId;
               }
               if (operationMode === 'MORNING') {
                 return s.assignedBusId === selectedBusId && bType !== 'AFTERNOON_ONLY';
@@ -8505,31 +8720,18 @@ const parseKindergartenExcelSheet = (sheet) => {
               if (operationMode === 'MORNING' && bType === 'AFTERNOON_ONLY') continue;
               if (operationMode === 'AFTERNOON' && bType === 'MORNING_ONLY') continue;
 
-              let displayLat = st.lat;
-              let displayLng = st.lng;
-              let displayBusId = (operationMode === 'AFTERNOON')
-                ? (st.assignedDepartureBusId || st.assignedBusId)
-                : st.assignedBusId;
-              let showStudent = true;
-
-              if (selectedDay !== 'ALL') {
-                const weekly = st.raw?.['요일별일정'] || st.raw?.weeklySchedules || st.weeklySchedules;
-                if (weekly && weekly[selectedDay] && weekly[selectedDay].enabled === false) {
-                  continue;
-                }
-                const sched = st.schedules?.find(s => s.dayOfWeek === selectedDay);
-                if (sched && sched.latitude && sched.longitude) {
-                  displayLat = sched.latitude;
-                  displayLng = sched.longitude;
-                  displayBusId = sched.assignedVehicle ? sched.assignedVehicle.id : null;
-                } else if (!st.lat || !st.lng) {
-                  showStudent = false;
-                }
+              const slot = resolveStudentSlot(st, operationMode, selectedDay);
+              if (selectedDay !== 'ALL' && slot.isSlotOff) {
+                continue; // 해당 요일·방향 미탑승 원아는 해당 요일 지도에서 제외
               }
+
+              let displayLat = slot.lat;
+              let displayLng = slot.lng;
+              let displayBusId = slot.busId;
 
               const numDisplayLat = Number(displayLat);
               const numDisplayLng = Number(displayLng);
-              if (!showStudent || !Number.isFinite(numDisplayLat) || !Number.isFinite(numDisplayLng) || (numDisplayLat === 0 && numDisplayLng === 0)) continue;
+              if (!Number.isFinite(numDisplayLat) || !Number.isFinite(numDisplayLng) || (numDisplayLat === 0 && numDisplayLng === 0)) continue;
               displayLat = numDisplayLat;
               displayLng = numDisplayLng;
 
@@ -8898,7 +9100,7 @@ const parseKindergartenExcelSheet = (sheet) => {
                 isHomonym,
                 isHighlighted,
               } = group.items[0];
-              const sixKmCheck = checkSixKmRule(st, buses, academy, academyRadiusKm);
+              const sixKmCheck = checkSixKmRule({ lat: displayLat, lng: displayLng }, buses, academy, academyRadiusKm);
               const studentIcon = L.divIcon({
               className: isApprovalPending
                 ? 'custom-student-marker-approval-pending'
@@ -9154,20 +9356,35 @@ const parseKindergartenExcelSheet = (sheet) => {
                 <div className="bg-slate-50 p-2 rounded border border-slate-100 text-xs mb-2">
                   <div className="mb-1"><b>주소:</b> {st.address}</div>
                   {(() => {
-                    const weekly = st.raw?.['요일별일정'] || st.raw?.weeklySchedules || st.weeklySchedules;
-                    const dayKey = selectedDay !== 'ALL' ? selectedDay : null;
-                    const daySched = dayKey && weekly ? weekly[dayKey] : null;
-                    const curLoc = daySched 
-                      ? (operationMode === 'AFTERNOON' ? (daySched.outLocation || daySched.inLocation) : (daySched.inLocation || daySched.outLocation))
-                      : (operationMode === 'AFTERNOON' ? (st.dropoffLocation || st.boardingLocation) : st.boardingLocation);
-                    const curTime = daySched
-                      ? (operationMode === 'AFTERNOON' ? daySched.outTime : daySched.inTime)
-                      : (operationMode === 'AFTERNOON' ? st.dropoffTime : st.boardingTime);
-                    return curLoc ? (
-                      <div className="mb-1 text-blue-600 font-bold">
-                        <b>{operationMode === 'AFTERNOON' ? '하차지:' : '탑승지:'}</b> {curLoc} {curTime ? `(${curTime})` : ''}
-                      </div>
-                    ) : null;
+                    const slotInfo = extraBusInfo.slot || resolveStudentSlot(st, operationMode, selectedDay);
+                    const curLoc = slotInfo.stopName;
+                    const curTime = slotInfo.time;
+                    const dayLabels = { MON: '월', TUE: '화', WED: '수', THU: '목', FRI: '금' };
+                    return (
+                      <>
+                        {curLoc ? (
+                          <div className="mb-1 text-blue-600 font-bold">
+                            <b>{selectedDay !== 'ALL' ? `${dayLabels[selectedDay] || ''} ` : ''}{operationMode === 'AFTERNOON' ? '하차지:' : '탑승지:'}</b> {curLoc} {curTime ? `(${curTime})` : ''}
+                          </div>
+                        ) : null}
+                        {slotInfo.hasVaryingSchedule && (
+                          <div className="mb-1 text-[11px] bg-indigo-50 text-indigo-700 border border-indigo-200 rounded px-1.5 py-1">
+                            <div className="font-bold mb-0.5">요일별 상이 일정 (상단 요일 필터로 위치 확인):</div>
+                            <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[10px]">
+                              {['MON', 'TUE', 'WED', 'THU', 'FRI'].map(dk => {
+                                const ds = resolveStudentSlot(st, operationMode === 'AFTERNOON' ? 'AFTERNOON' : 'MORNING', dk);
+                                const bName = ds.busId ? (buses.find(b => b.id === ds.busId)?.name || '') : '';
+                                return (
+                                  <span key={dk} className={ds.isSlotOff ? 'text-slate-400 line-through' : 'text-indigo-800'}>
+                                    {dayLabels[dk]}: {ds.isSlotOff ? '미탑승' : `${ds.stopName || '기본'}${bName ? `(${bName})` : ''}`}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    );
                   })()}
                   <div className="mb-1">
                     <b>탑승구분:</b> {bType === 'MORNING_ONLY' ? '등원만 탑승' : bType === 'AFTERNOON_ONLY' ? '하원만 탑승' : bType === 'NONE' ? '차량 미탑승' : '등·하원 모두 탑승'}
@@ -9916,6 +10133,10 @@ const parseKindergartenExcelSheet = (sheet) => {
                               outLocation: mon.outLocation || '',
                               inTime: mon.inTime || '',
                               outTime: mon.outTime || '',
+                              inEnabled: mon.inEnabled !== false,
+                              outEnabled: mon.outEnabled !== false,
+                              inBusId: mon.inBusId || '',
+                              outBusId: mon.outBusId || '',
                               enabled: mon.enabled !== false
                             };
                           });
@@ -9969,8 +10190,20 @@ const parseKindergartenExcelSheet = (sheet) => {
                   {(() => {
                     const curDay = studentForm.weeklySchedules?.[scheduleDayTab] || {};
                     const isMon = scheduleDayTab === 'MON';
-                    const isMorningDisabled = studentForm.boardingType === 'AFTERNOON_ONLY' || studentForm.boardingType === 'NONE' || studentForm.isNotRiding || curDay.enabled === false;
-                    const isAfternoonDisabled = studentForm.boardingType === 'MORNING_ONLY' || studentForm.boardingType === 'NONE' || studentForm.isNotRiding || curDay.enabled === false;
+                    const isMorningDisabled =
+                      studentForm.boardingType === 'AFTERNOON_ONLY' ||
+                      studentForm.boardingType === 'NONE' ||
+                      studentForm.isNotRiding ||
+                      curDay.enabled === false ||
+                      curDay.inEnabled === false;
+                    const isAfternoonDisabled =
+                      studentForm.boardingType === 'MORNING_ONLY' ||
+                      studentForm.boardingType === 'NONE' ||
+                      studentForm.isNotRiding ||
+                      curDay.enabled === false ||
+                      curDay.outEnabled === false;
+                    const autoInBusLabel = curDay.resolvedInBusName || (curDay.resolvedInBusId ? buses.find(b => b.id === Number(curDay.resolvedInBusId))?.name : '');
+                    const autoOutBusLabel = curDay.resolvedOutBusName || (curDay.resolvedOutBusId ? buses.find(b => b.id === Number(curDay.resolvedOutBusId))?.name : '');
 
                     const updateDay = (field, val) => {
                       setStudentForm(prev => {
@@ -10025,7 +10258,16 @@ const parseKindergartenExcelSheet = (sheet) => {
                             {/* 등원 컬럼 */}
                             <div className="min-w-0 bg-white p-3 rounded-lg border border-slate-200 flex flex-col gap-2.5">
                               <div className="flex items-center justify-between gap-2 min-h-[20px]">
-                                <span className="text-xs font-extrabold text-amber-700 whitespace-nowrap">등원 (승차)</span>
+                                <label className="flex items-center gap-1.5 text-xs font-extrabold text-amber-700 whitespace-nowrap cursor-pointer select-none">
+                                  <input
+                                    type="checkbox"
+                                    disabled={studentForm.boardingType === 'AFTERNOON_ONLY' || studentForm.boardingType === 'NONE' || studentForm.isNotRiding}
+                                    checked={curDay.inEnabled !== false && studentForm.boardingType !== 'AFTERNOON_ONLY' && studentForm.boardingType !== 'NONE' && !studentForm.isNotRiding}
+                                    onChange={e => updateDay('inEnabled', e.target.checked)}
+                                    className="w-3.5 h-3.5 text-amber-600 rounded border-slate-300 cursor-pointer"
+                                  />
+                                  <span>등원 (승차)</span>
+                                </label>
                                 {studentForm.address && (
                                   <button
                                     type="button"
@@ -10037,11 +10279,11 @@ const parseKindergartenExcelSheet = (sheet) => {
                                 )}
                               </div>
                               <div className="min-w-0">
-                                <label className="block text-[11px] font-semibold text-slate-600 mb-1 leading-tight">승차지 위치</label>
+                                <label className="block text-[11px] font-semibold text-slate-600 mb-1 leading-tight">승차지 위치 (요일별 다른 주소 가능)</label>
                                 <input
                                   type="text"
                                   disabled={isMorningDisabled}
-                                  placeholder={isMorningDisabled ? "등원 미탑승" : "예: 101동 앞 정문"}
+                                  placeholder={isMorningDisabled ? "등원 미탑승" : "예: 경동대 정문 / 덕계역"}
                                   value={curDay.inLocation || ''}
                                   onChange={e => updateDay('inLocation', e.target.value)}
                                   className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
@@ -10058,12 +10300,35 @@ const parseKindergartenExcelSheet = (sheet) => {
                                   className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
                                 />
                               </div>
+                              <div className="min-w-0">
+                                <label className="block text-[11px] font-semibold text-slate-600 mb-1 leading-tight">요일 등원 차량</label>
+                                <select
+                                  disabled={isMorningDisabled}
+                                  value={curDay.inBusId || ''}
+                                  onChange={e => updateDay('inBusId', e.target.value)}
+                                  className="w-full h-8 px-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
+                                >
+                                  <option value="">자동 배정 (위치 기반{autoInBusLabel ? ` · 현재 ${autoInBusLabel}` : ''})</option>
+                                  {sortedBuses.map(b => (
+                                    <option key={b.id} value={String(b.id)}>{b.name}</option>
+                                  ))}
+                                </select>
+                              </div>
                             </div>
 
                             {/* 하원 컬럼 */}
                             <div className="min-w-0 bg-white p-3 rounded-lg border border-slate-200 flex flex-col gap-2.5">
                               <div className="flex items-center justify-between gap-2 min-h-[20px]">
-                                <span className="text-xs font-extrabold text-indigo-700 whitespace-nowrap">하원 (하차)</span>
+                                <label className="flex items-center gap-1.5 text-xs font-extrabold text-indigo-700 whitespace-nowrap cursor-pointer select-none">
+                                  <input
+                                    type="checkbox"
+                                    disabled={studentForm.boardingType === 'MORNING_ONLY' || studentForm.boardingType === 'NONE' || studentForm.isNotRiding}
+                                    checked={curDay.outEnabled !== false && studentForm.boardingType !== 'MORNING_ONLY' && studentForm.boardingType !== 'NONE' && !studentForm.isNotRiding}
+                                    onChange={e => updateDay('outEnabled', e.target.checked)}
+                                    className="w-3.5 h-3.5 text-indigo-600 rounded border-slate-300 cursor-pointer"
+                                  />
+                                  <span>하원 (하차)</span>
+                                </label>
                                 {studentForm.address && (
                                   <button
                                     type="button"
@@ -10075,11 +10340,11 @@ const parseKindergartenExcelSheet = (sheet) => {
                                 )}
                               </div>
                               <div className="min-w-0">
-                                <label className="block text-[11px] font-semibold text-slate-600 mb-1 leading-tight">하차지 위치</label>
+                                <label className="block text-[11px] font-semibold text-slate-600 mb-1 leading-tight">하차지 위치 (요일별 다른 주소 가능)</label>
                                 <input
                                   type="text"
                                   disabled={isAfternoonDisabled}
-                                  placeholder={isAfternoonDisabled ? "하원 미탑승" : "예: 101동 앞 정문"}
+                                  placeholder={isAfternoonDisabled ? "하원 미탑승" : "예: 덕정역 / 태권도학원"}
                                   value={curDay.outLocation || ''}
                                   onChange={e => updateDay('outLocation', e.target.value)}
                                   className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
@@ -10095,6 +10360,20 @@ const parseKindergartenExcelSheet = (sheet) => {
                                   onChange={e => updateDay('outTime', e.target.value)}
                                   className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
                                 />
+                              </div>
+                              <div className="min-w-0">
+                                <label className="block text-[11px] font-semibold text-slate-600 mb-1 leading-tight">요일 하원 차량</label>
+                                <select
+                                  disabled={isAfternoonDisabled}
+                                  value={curDay.outBusId || ''}
+                                  onChange={e => updateDay('outBusId', e.target.value)}
+                                  className="w-full h-8 px-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
+                                >
+                                  <option value="">자동 배정 (위치 기반{autoOutBusLabel ? ` · 현재 ${autoOutBusLabel}` : ''})</option>
+                                  {sortedBuses.map(b => (
+                                    <option key={b.id} value={String(b.id)}>{b.name}</option>
+                                  ))}
+                                </select>
                               </div>
                             </div>
                           </div>

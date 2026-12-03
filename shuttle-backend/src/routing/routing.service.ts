@@ -1209,6 +1209,43 @@ export class RoutingService implements OnModuleInit {
         return { lat: Number(addrMatch.latitude), lng: Number(addrMatch.longitude) };
       }
     }
+
+    // student_schedules 테이블의 요일별 커스텀 정류장 좌표도 함께 조회하여 동일 탑승지 좌표 일관성 보장
+    try {
+      const scheduleRepo = this.studentRepository.manager.getRepository(StudentSchedule);
+      const existingSchedules = await scheduleRepo
+        .createQueryBuilder('sc')
+        .innerJoin('sc.student', 'st')
+        .where('st.academyId = :academyId', { academyId })
+        .andWhere('sc.latitude IS NOT NULL AND sc.longitude IS NOT NULL')
+        .select(['sc.id', 'sc.address', 'sc.stopName', 'sc.latitude', 'sc.longitude'])
+        .getMany();
+
+      const validSchedules = existingSchedules.filter(
+        sc =>
+          Number.isFinite(Number(sc.latitude)) &&
+          Number.isFinite(Number(sc.longitude)) &&
+          !(Number(sc.latitude) === 0 && Number(sc.longitude) === 0),
+      );
+
+      if (normStop) {
+        const scStopMatch = validSchedules.find(
+          sc => this.normalizeStopKey(sc.stopName || sc.address) === normStop,
+        );
+        if (scStopMatch) {
+          return { lat: Number(scStopMatch.latitude), lng: Number(scStopMatch.longitude) };
+        }
+      }
+      if (normAddr) {
+        const scAddrMatch = validSchedules.find(
+          sc => String(sc.address || '').replace(/\s+/g, ' ').trim().toLowerCase() === normAddr,
+        );
+        if (scAddrMatch) {
+          return { lat: Number(scAddrMatch.latitude), lng: Number(scAddrMatch.longitude) };
+        }
+      }
+    } catch (_) {}
+
     return null;
   }
 
@@ -1267,6 +1304,299 @@ export class RoutingService implements OnModuleInit {
       distKm,
       radiusKm,
     };
+  }
+
+  /**
+   * 원아의 요일별(월~금) × 방향별(등원 BOARDING / 하원 ALIGHTING) 일정을 student_schedules 테이블에 동기화합니다.
+   * - 요일·방향별 미탑승(enabled=false, inEnabled=false, outEnabled=false) 정확 반영
+   * - 서로 다른 장소(예: 월 경동대 / 화 덕계역 / 수 덕정역)는 중복 제거 후 공유 정류장 조회 -> 지오코딩
+   * - 각 슬롯 좌표를 차량 구역 폴리곤 및 학원 운행 반경(operatingRadiusKm)·슬롯별 정원(25명) 기준으로 자동 배차
+   * - 운행 회차(round)는 기본 1차로 유지해 기존 로직과 충돌하지 않도록 보호
+   */
+  private async syncStudentSchedulesFromWeekly(
+    student: Student,
+    academy: Academy,
+    vehicles: Vehicle[],
+    weeklySchedules: Record<string, any> | null | undefined,
+  ): Promise<StudentSchedule[]> {
+    const scheduleRepo = this.studentRepository.manager.getRepository(StudentSchedule);
+    const existingRows = await scheduleRepo.find({
+      where: { student: { id: student.id } },
+      relations: { assignedVehicle: true },
+    });
+
+    const parsedRaw: any =
+      typeof student.raw === 'string'
+        ? (() => { try { return JSON.parse(student.raw); } catch { return {}; } })()
+        : (student.raw && typeof student.raw === 'object' ? { ...student.raw } : {});
+
+    const effectiveWeekly =
+      weeklySchedules && typeof weeklySchedules === 'object'
+        ? weeklySchedules
+        : (parsedRaw['요일별일정'] || parsedRaw.weeklySchedules || null);
+
+    if (!effectiveWeekly || typeof effectiveWeekly !== 'object') {
+      return existingRows;
+    }
+
+    const bType = this.getEffectiveBoardingType(student, parsedRaw);
+    const baseAddrNorm = String(student.address || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    const baseStopKey = this.normalizeStopKey(student.boardingLocation || student.address);
+    const baseLat = student.latitude !== null && student.latitude !== undefined ? Number(student.latitude) : null;
+    const baseLng = student.longitude !== null && student.longitude !== undefined ? Number(student.longitude) : null;
+    const hasValidBaseCoords =
+      baseLat !== null && baseLng !== null && Number.isFinite(baseLat) && Number.isFinite(baseLng) && !(baseLat === 0 && baseLng === 0);
+
+    // 학원 내 타 원아들의 (차량, 요일, 방향)별 탑승 인원 집계 (슬롯 정원 25명 체크용)
+    const slotCountMap = new Map<string, number>();
+    try {
+      const otherStudents = await this.studentRepository.find({
+        where: { academy: { id: academy.id } },
+        relations: { assignedVehicle: true, assignedDepartureVehicle: true, schedules: { assignedVehicle: true } },
+      });
+      const daysAll = ['MON', 'TUE', 'WED', 'THU', 'FRI'];
+      for (const other of otherStudents) {
+        if (other.id === student.id) continue;
+        const oRaw = typeof other.raw === 'string' ? (() => { try { return JSON.parse(other.raw); } catch { return {}; } })() : (other.raw || {});
+        const oType = this.getEffectiveBoardingType(other, oRaw);
+        if (other.isNotRiding || oType === 'NONE') continue;
+        const oWeekly = oRaw['요일별일정'] || oRaw.weeklySchedules || null;
+
+        for (const d of daysAll) {
+          for (const dir of ['BOARDING', 'ALIGHTING'] as const) {
+            if (dir === 'BOARDING' && oType === 'AFTERNOON_ONLY') continue;
+            if (dir === 'ALIGHTING' && oType === 'MORNING_ONLY') continue;
+            const sc = other.schedules?.find(x => x.dayOfWeek === d && x.type === dir);
+            if (sc) {
+              if (sc.isRiding === false) continue;
+              const vId = sc.assignedVehicle?.id;
+              if (vId) {
+                const k = `${vId}:${d}:${dir}`;
+                slotCountMap.set(k, (slotCountMap.get(k) || 0) + 1);
+              }
+            } else {
+              if (oWeekly && oWeekly[d] && oWeekly[d].enabled === false) continue;
+              const vId = dir === 'BOARDING'
+                ? other.assignedVehicle?.id
+                : (other.assignedDepartureVehicle?.id || other.assignedVehicle?.id);
+              if (vId) {
+                const k = `${vId}:${d}:${dir}`;
+                slotCountMap.set(k, (slotCountMap.get(k) || 0) + 1);
+              }
+            }
+          }
+        }
+      }
+    } catch (_) {}
+
+    const vehiclePolyInfo = vehicles.map(v => {
+      const poly = this.parseVehiclePolygon(v.polygonCoordinates);
+      let cLat = 0, cLng = 0;
+      if (poly.length > 0) {
+        cLat = poly.reduce((s, p) => s + p[0], 0) / poly.length;
+        cLng = poly.reduce((s, p) => s + p[1], 0) / poly.length;
+      }
+      return { vehicle: v, poly, cLat, cLng, capacity: v.capacity || 25 };
+    });
+
+    const geocodeCache = new Map<string, { lat: number; lng: number } | null>();
+    const days = ['MON', 'TUE', 'WED', 'THU', 'FRI'];
+    const enrichedWeekly: Record<string, any> = { ...effectiveWeekly };
+    const savedRows: StudentSchedule[] = [];
+
+    for (const day of days) {
+      const dayObj = effectiveWeekly[day] && typeof effectiveWeekly[day] === 'object' ? { ...effectiveWeekly[day] } : {};
+      const dayEnabled = dayObj.enabled !== false;
+
+      for (const dir of ['BOARDING', 'ALIGHTING'] as const) {
+        const isMorning = dir === 'BOARDING';
+        const dirEnabledFlag = isMorning ? (dayObj.inEnabled !== false) : (dayObj.outEnabled !== false);
+        const isRiding =
+          !student.isNotRiding &&
+          bType !== 'NONE' &&
+          dayEnabled &&
+          dirEnabledFlag &&
+          !(isMorning && bType === 'AFTERNOON_ONLY') &&
+          !(!isMorning && bType === 'MORNING_ONLY');
+
+        const rawLoc = cleanStopLocationName(
+          isMorning
+            ? (dayObj.inLocation || student.boardingLocation || student.address || '')
+            : (dayObj.outLocation || student.dropoffLocation || student.boardingLocation || student.address || ''),
+        );
+        const timeStr = String(
+          isMorning
+            ? (dayObj.inTime || parsedRaw['등원시간'] || '')
+            : (dayObj.outTime || parsedRaw['하원시간'] || ''),
+        ).trim();
+
+        const existingRow = existingRows.find(r => r.dayOfWeek === day && r.type === dir);
+
+        const locNorm = String(rawLoc || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        const locKey = this.normalizeStopKey(rawLoc);
+        const isSameAsBase =
+          !locNorm ||
+          (baseAddrNorm && locNorm === baseAddrNorm) ||
+          (baseStopKey && locKey === baseStopKey);
+
+        let slotLat: number | null = hasValidBaseCoords ? baseLat : null;
+        let slotLng: number | null = hasValidBaseCoords ? baseLng : null;
+        let isCustomLocation = false;
+
+        if (!isSameAsBase && rawLoc) {
+          isCustomLocation = true;
+          const prevLocKey = existingRow ? this.normalizeStopKey(existingRow.stopName || existingRow.address) : '';
+          const prevHasValidCoords =
+            existingRow &&
+            existingRow.latitude !== null &&
+            existingRow.latitude !== undefined &&
+            existingRow.longitude !== null &&
+            existingRow.longitude !== undefined &&
+            Number.isFinite(Number(existingRow.latitude)) &&
+            Number.isFinite(Number(existingRow.longitude)) &&
+            !(Number(existingRow.latitude) === 0 && Number(existingRow.longitude) === 0);
+
+          if (prevHasValidCoords && prevLocKey && prevLocKey === locKey) {
+            slotLat = Number(existingRow!.latitude);
+            slotLng = Number(existingRow!.longitude);
+          } else {
+            const cacheKey = locKey || locNorm;
+            if (!geocodeCache.has(cacheKey)) {
+              let resolved = await this.findSharedStopCoords(academy.id, rawLoc, rawLoc);
+              if (!resolved) {
+                const geo = await this.geocodeAddress(rawLoc);
+                if (geo && Number.isFinite(geo.lat) && Number.isFinite(geo.lng)) {
+                  resolved = { lat: geo.lat, lng: geo.lng };
+                }
+              }
+              geocodeCache.set(cacheKey, resolved);
+            }
+            const cached = geocodeCache.get(cacheKey);
+            if (cached) {
+              slotLat = cached.lat;
+              slotLng = cached.lng;
+            }
+          }
+        }
+
+        // 슬롯별 배정 차량 결정
+        const explicitSlotBusRaw = isMorning ? dayObj.inBusId : dayObj.outBusId;
+        const explicitSlotBusId =
+          explicitSlotBusRaw !== undefined && explicitSlotBusRaw !== null && String(explicitSlotBusRaw).trim() !== ''
+            ? Number(explicitSlotBusRaw)
+            : null;
+
+        let assignedVehicle: Vehicle | null = null;
+        let isManualVehicle = false;
+
+        if (!isRiding) {
+          assignedVehicle = null;
+          isManualVehicle = false;
+        } else if (explicitSlotBusId && !isNaN(explicitSlotBusId)) {
+          assignedVehicle = vehicles.find(v => v.id === explicitSlotBusId) || null;
+          isManualVehicle = Boolean(assignedVehicle);
+        } else if (!isCustomLocation) {
+          assignedVehicle = isMorning
+            ? (student.assignedVehicle || null)
+            : (student.assignedDepartureVehicle || student.assignedVehicle || null);
+          isManualVehicle = false;
+        } else if (slotLat !== null && slotLng !== null) {
+          // 요일·방향별 커스텀 위치(예: 화 덕계역 / 수 덕정역) -> 해당 좌표가 속한 차량 구역 또는 5km 내 여유 차량 자동 매칭
+          const radiusCheck = this.isOutsideAcademyRadiusAndZones(slotLat, slotLng, academy, vehicles);
+          if (radiusCheck.isInsideExistingZone && radiusCheck.matchedVehicle) {
+            const vId = radiusCheck.matchedVehicle.id;
+            const curCnt = slotCountMap.get(`${vId}:${day}:${dir}`) || 0;
+            const cap = radiusCheck.matchedVehicle.capacity || 25;
+            if (curCnt < cap) {
+              assignedVehicle = radiusCheck.matchedVehicle;
+            } else {
+              assignedVehicle = null; // 해당 요일·방향 정원 초과 -> 증차 필요
+            }
+          } else if (radiusCheck.isOutside) {
+            // 학원 운행 반경 밖 & 모든 구역 밖 -> 구역 외 미배정 대기
+            assignedVehicle = null;
+          } else {
+            // 학원 운행 반경 이내 & 구역 밖 -> 5km 내 여유 차량 중 최단 거리 배정
+            let bestV: Vehicle | null = null;
+            let bestDist = Infinity;
+            for (const vp of vehiclePolyInfo) {
+              const curCnt = slotCountMap.get(`${vp.vehicle.id}:${day}:${dir}`) || 0;
+              if (curCnt >= vp.capacity) continue;
+              let dKm = Infinity;
+              if (vp.poly.length > 0) {
+                for (const pt of vp.poly) {
+                  const d = this.getDistanceKm(slotLat, slotLng, pt[0], pt[1]);
+                  if (d < dKm) dKm = d;
+                }
+                const dc = this.getDistanceKm(slotLat, slotLng, vp.cLat, vp.cLng);
+                if (dc < dKm) dKm = dc;
+              } else {
+                const aLat = parseFloat(academy.latitude);
+                const aLng = parseFloat(academy.longitude);
+                if (!isNaN(aLat) && !isNaN(aLng)) {
+                  dKm = this.getDistanceKm(slotLat, slotLng, aLat, aLng);
+                }
+              }
+              if (dKm <= 5.0 && dKm < bestDist) {
+                bestDist = dKm;
+                bestV = vp.vehicle;
+              }
+            }
+            assignedVehicle = bestV;
+          }
+        }
+
+        if (assignedVehicle) {
+          const k = `${assignedVehicle.id}:${day}:${dir}`;
+          slotCountMap.set(k, (slotCountMap.get(k) || 0) + 1);
+        }
+
+        const row = existingRow || scheduleRepo.create({ student, dayOfWeek: day, type: dir });
+        row.address = rawLoc || student.address || '';
+        row.stopName = rawLoc || null;
+        row.latitude = slotLat;
+        row.longitude = slotLng;
+        row.time = timeStr || null;
+        row.isRiding = isRiding;
+        row.round = existingRow?.round || 1;
+        row.isCustomLocation = isCustomLocation;
+        row.isManualVehicle = isManualVehicle;
+        row.assignedVehicle = assignedVehicle;
+
+        const savedRow = await scheduleRepo.save(row);
+        savedRows.push(savedRow);
+
+        if (isMorning) {
+          dayObj.inEnabled = dirEnabledFlag;
+          dayObj.inLocation = rawLoc;
+          dayObj.inTime = timeStr;
+          dayObj.inLat = slotLat;
+          dayObj.inLng = slotLng;
+          dayObj.inBusId = isManualVehicle && assignedVehicle ? assignedVehicle.id : (dayObj.inBusId || '');
+          dayObj.resolvedInBusId = assignedVehicle ? assignedVehicle.id : null;
+          dayObj.resolvedInBusName = assignedVehicle ? assignedVehicle.busNumber : null;
+        } else {
+          dayObj.outEnabled = dirEnabledFlag;
+          dayObj.outLocation = rawLoc;
+          dayObj.outTime = timeStr;
+          dayObj.outLat = slotLat;
+          dayObj.outLng = slotLng;
+          dayObj.outBusId = isManualVehicle && assignedVehicle ? assignedVehicle.id : (dayObj.outBusId || '');
+          dayObj.resolvedOutBusId = assignedVehicle ? assignedVehicle.id : null;
+          dayObj.resolvedOutBusName = assignedVehicle ? assignedVehicle.busNumber : null;
+        }
+      }
+
+      dayObj.enabled = dayEnabled;
+      enrichedWeekly[day] = dayObj;
+    }
+
+    parsedRaw['요일별일정'] = enrichedWeekly;
+    parsedRaw.weeklySchedules = enrichedWeekly;
+    student.raw = parsedRaw;
+    await this.studentRepository.save(student);
+
+    return savedRows;
   }
 
   async expandZonesToStudents(academyId?: number, userId?: number) {
@@ -1675,19 +2005,48 @@ export class RoutingService implements OnModuleInit {
         }
         await this.studentRepository.save(st);
 
-        // Update schedule assignedVehicleId (등원만/하원만 정확히 분리 반영)
+        // Update schedule assignedVehicleId (요일별 커스텀 위치/수동 차량/미탑승 슬롯은 보존하고 기본 슬롯만 동기화)
         const inVehId = st.assignedVehicle ? st.assignedVehicle.id : null;
         await this.studentRepository.query(
-          `UPDATE student_schedules SET "assignedVehicleId" = $1 WHERE "studentId" = $2 AND "type" = 'BOARDING'`,
+          `UPDATE student_schedules SET "assignedVehicleId" = $1 WHERE "studentId" = $2 AND "type" = 'BOARDING' AND COALESCE("isCustomLocation", false) = false AND COALESCE("isManualVehicle", false) = false AND COALESCE("isRiding", true) = true`,
           [inVehId, st.id]
         ).catch(() => {});
         const outVehId = st.assignedDepartureVehicle ? st.assignedDepartureVehicle.id : null;
         await this.studentRepository.query(
-          `UPDATE student_schedules SET "assignedVehicleId" = $1 WHERE "studentId" = $2 AND "type" = 'ALIGHTING'`,
+          `UPDATE student_schedules SET "assignedVehicleId" = $1 WHERE "studentId" = $2 AND "type" = 'ALIGHTING' AND COALESCE("isCustomLocation", false) = false AND COALESCE("isManualVehicle", false) = false AND COALESCE("isRiding", true) = true`,
           [outVehId, st.id]
         ).catch(() => {});
       }
     }
+
+    // 요일별 커스텀 위치(예: 화 덕계역 / 수 덕정역) 슬롯은 해당 슬롯 자체 좌표로 갱신된 구역 폴리곤에 재매칭
+    try {
+      const scheduleRepo = this.studentRepository.manager.getRepository(StudentSchedule);
+      const updatedVehicles = vehicleStates.map(vs => vs.vehicle);
+      const customSlots = await scheduleRepo
+        .createQueryBuilder('sc')
+        .innerJoin('sc.student', 'st')
+        .leftJoinAndSelect('sc.assignedVehicle', 'av')
+        .where('st.academyId = :academyId', { academyId: academy.id })
+        .andWhere('sc.isCustomLocation = true')
+        .andWhere('COALESCE(sc.isManualVehicle, false) = false')
+        .andWhere('COALESCE(sc.isRiding, true) = true')
+        .andWhere('sc.latitude IS NOT NULL AND sc.longitude IS NOT NULL')
+        .getMany();
+
+      for (const slot of customSlots) {
+        const sLat = Number(slot.latitude);
+        const sLng = Number(slot.longitude);
+        if (!Number.isFinite(sLat) || !Number.isFinite(sLng)) continue;
+        const rCheck = this.isOutsideAcademyRadiusAndZones(sLat, sLng, academy, updatedVehicles);
+        if (rCheck.isInsideExistingZone && rCheck.matchedVehicle) {
+          slot.assignedVehicle = rCheck.matchedVehicle;
+        } else if (rCheck.isOutside) {
+          slot.assignedVehicle = null;
+        }
+        await scheduleRepo.save(slot);
+      }
+    } catch (_) {}
 
     // Notify connected clients via websocket
     this.notifyRouteUpdated(academy.id);
@@ -2291,11 +2650,49 @@ export class RoutingService implements OnModuleInit {
   }
 
   async updateVehicleZone(vehicleId: number, email: string, polygonCoordinates: any[]) {
-    const vehicle = await this.vehicleRepository.findOne({ where: { id: vehicleId } });
+    const vehicle = await this.vehicleRepository.findOne({ where: { id: vehicleId }, relations: { academy: true } });
     if (!vehicle) throw new BadRequestException('차량을 찾을 수 없습니다.');
 
     vehicle.polygonCoordinates = JSON.stringify(polygonCoordinates);
     await this.vehicleRepository.save(vehicle);
+
+    // 수동 확장된 구역 내부로 새로 들어온 요일별 커스텀 미배정 슬롯(구역 외 미배정 포함) 자동 배정
+    try {
+      const parsedPoly = this.parseVehiclePolygon(polygonCoordinates);
+      if (parsedPoly.length >= 3 && vehicle.academy?.id) {
+        const scheduleRepo = this.studentRepository.manager.getRepository(StudentSchedule);
+        const unassignedSlots = await scheduleRepo
+          .createQueryBuilder('sc')
+          .innerJoin('sc.student', 'st')
+          .where('st.academyId = :academyId', { academyId: vehicle.academy.id })
+          .andWhere('sc."assignedVehicleId" IS NULL')
+          .andWhere('COALESCE(sc."isRiding", true) = true')
+          .andWhere('COALESCE(sc."isManualVehicle", false) = false')
+          .andWhere('sc.latitude IS NOT NULL AND sc.longitude IS NOT NULL')
+          .getMany();
+
+        const cap = vehicle.capacity || 25;
+        for (const slot of unassignedSlots) {
+          const sLat = Number(slot.latitude);
+          const sLng = Number(slot.longitude);
+          if (!Number.isFinite(sLat) || !Number.isFinite(sLng)) continue;
+          if (!this.isPointInPolygon([sLat, sLng], parsedPoly)) continue;
+
+          const curCount = await scheduleRepo.count({
+            where: {
+              assignedVehicle: { id: vehicle.id },
+              dayOfWeek: slot.dayOfWeek,
+              type: slot.type,
+              isRiding: true,
+            },
+          });
+          if (curCount < cap) {
+            slot.assignedVehicle = vehicle;
+            await scheduleRepo.save(slot);
+          }
+        }
+      }
+    } catch (_) {}
 
     // Log this change so admin can see it in Calendar Log
     const todayStr = kstDateString();
@@ -3232,8 +3629,42 @@ export class RoutingService implements OnModuleInit {
       }
     }
 
+    // 요일별(월~금) × 방향별(등원/하원) 슬롯 좌표 지오코딩 및 구역별 차량 매칭 동기화
+    let syncedSchedules: StudentSchedule[] = [];
+    try {
+      const latestVehicles = await this.vehicleRepository.find({ where: { academy: { id: academy.id } } });
+      const refreshedStudent = await this.studentRepository.findOne({
+        where: { id: student.id },
+        relations: { assignedVehicle: true, assignedDepartureVehicle: true },
+      });
+      if (refreshedStudent) {
+        syncedSchedules = await this.syncStudentSchedulesFromWeekly(
+          refreshedStudent,
+          academy,
+          latestVehicles,
+          data.weeklySchedules,
+        );
+        student.raw = refreshedStudent.raw;
+        student.assignedVehicle = refreshedStudent.assignedVehicle;
+        student.assignedDepartureVehicle = refreshedStudent.assignedDepartureVehicle;
+        (student as any).schedules = syncedSchedules;
+      }
+    } catch (e: any) {
+      console.warn('syncStudentSchedulesFromWeekly on updateStudent:', e?.message || e);
+    }
+
     this.notifyRouteUpdated(academy.id);
-    return { success: true, student };
+    return {
+      success: true,
+      student: {
+        ...student,
+        lat: student.latitude,
+        lng: student.longitude,
+        assignedBusId: student.assignedVehicle ? student.assignedVehicle.id : null,
+        assignedDepartureBusId: student.assignedDepartureVehicle ? student.assignedDepartureVehicle.id : null,
+        schedules: syncedSchedules,
+      },
+    };
   }
 
   async addStudent(studentData: any, academyId?: number, userId?: number) {
@@ -3491,6 +3922,27 @@ export class RoutingService implements OnModuleInit {
       }
     }
 
+    // 요일별(월~금) × 방향별(등원/하원) 슬롯 동기화
+    let syncedSchedules: StudentSchedule[] = [];
+    try {
+      const latestVehicles = await this.vehicleRepository.find({ where: { academy: { id: academy.id } } });
+      const refreshedSaved = await this.studentRepository.findOne({
+        where: { id: saved.id },
+        relations: { assignedVehicle: true, assignedDepartureVehicle: true },
+      });
+      if (refreshedSaved) {
+        syncedSchedules = await this.syncStudentSchedulesFromWeekly(
+          refreshedSaved,
+          academy,
+          latestVehicles,
+          studentData.weeklySchedules,
+        );
+        saved.raw = refreshedSaved.raw;
+      }
+    } catch (e: any) {
+      console.warn('syncStudentSchedulesFromWeekly on addStudent:', e?.message || e);
+    }
+
     this.notifyRouteUpdated(academy.id);
 
     return {
@@ -3502,11 +3954,14 @@ export class RoutingService implements OnModuleInit {
         realName: saved.name,
         address: saved.address,
         boardingLocation: saved.boardingLocation,
+        dropoffLocation: saved.dropoffLocation,
         lat: saved.latitude,
         lng: saved.longitude,
         assignedBusId: vehicle ? vehicle.id : null,
+        assignedDepartureBusId: depVehicle ? depVehicle.id : null,
         color: vehicle?.colorHex || '#64748b',
         raw: typeof saved.raw === 'string' ? JSON.parse(saved.raw) : saved.raw,
+        schedules: syncedSchedules,
         isRegistered: false,
         approvalStatus: saved.approvalStatus
       }

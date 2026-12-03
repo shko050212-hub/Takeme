@@ -49,9 +49,18 @@ function applyOverrideLocation(s: Student, o: ScheduleOverride) {
     (s as any).overrideLongitude = Number(o.longitude);
   }
 }
-const effectiveAddress = (s: Student) => ((s as any).overrideAddress as string | undefined) || s.address;
-const effectiveLatitude = (s: Student) => ((s as any).overrideLatitude as number | undefined) ?? s.latitude;
-const effectiveLongitude = (s: Student) => ((s as any).overrideLongitude as number | undefined) ?? s.longitude;
+const effectiveAddress = (s: Student) =>
+  ((s as any).overrideAddress as string | undefined) ||
+  ((s as any).slotAddress as string | undefined) ||
+  s.address;
+const effectiveLatitude = (s: Student) =>
+  ((s as any).overrideLatitude as number | undefined) ??
+  ((s as any).slotLatitude as number | undefined) ??
+  s.latitude;
+const effectiveLongitude = (s: Student) =>
+  ((s as any).overrideLongitude as number | undefined) ??
+  ((s as any).slotLongitude as number | undefined) ??
+  s.longitude;
 
 @Injectable()
 export class TeacherService implements OnModuleInit {
@@ -192,6 +201,7 @@ export class TeacherService implements OnModuleInit {
     const dayMap = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
     const todayDayKey = dayMap[nowKst.getUTCDay()];
     const isMorning = mode ? (mode === 'MORNING') : (nowKst.getUTCHours() < 12);
+    const schedType = isMorning ? 'BOARDING' : 'ALIGHTING';
 
     const defaultStudents = await this.studentRepository.find({ 
       where: isMorning 
@@ -200,8 +210,41 @@ export class TeacherService implements OnModuleInit {
             { assignedDepartureVehicle: { id: vehicleId } },
             { assignedVehicle: { id: vehicleId } }
           ],
-      relations: { parentUser: true, assignedVehicle: true, assignedDepartureVehicle: true }
+      relations: { parentUser: true, assignedVehicle: true, assignedDepartureVehicle: true, schedules: { assignedVehicle: true } }
     });
+
+    // 오늘 요일 × 등/하원 슬롯이 이 차량에 별도 배정된 원아도 함께 조회 (예: 평소 7호차지만 화요일 덕계역 2호차 탑승)
+    let slotMatchedRows: StudentSchedule[] = [];
+    try {
+      if (this.studentScheduleRepository && typeof this.studentScheduleRepository.find === 'function') {
+        slotMatchedRows = await this.studentScheduleRepository.find({
+          where: {
+            dayOfWeek: todayDayKey,
+            type: schedType,
+            assignedVehicle: { id: vehicleId },
+            isRiding: true,
+          },
+          relations: {
+            student: { parentUser: true, assignedVehicle: true, assignedDepartureVehicle: true, schedules: { assignedVehicle: true } },
+            assignedVehicle: true,
+          },
+        });
+      }
+    } catch (_) {
+      slotMatchedRows = [];
+    }
+
+    const candidateMap = new Map<number, Student>();
+    for (const s of defaultStudents) {
+      candidateMap.set(s.id, s);
+    }
+    for (const row of slotMatchedRows) {
+      if (row.student && !candidateMap.has(row.student.id)) {
+        candidateMap.set(row.student.id, row.student);
+      }
+    }
+    const candidateStudents = Array.from(candidateMap.values());
+
     const overrides = await this.getActiveOverridesForToday();
     
     const absentTypes = [
@@ -211,22 +254,51 @@ export class TeacherService implements OnModuleInit {
       OverrideType.NO_SHUTTLE,
     ];
 
-    // Students originally in this vehicle
-    const currentStudents = defaultStudents
+    // Students scheduled in this vehicle today (3-tier priority: Override > Today StudentSchedule Slot > Student Default)
+    const currentStudents = candidateStudents
       .filter(s => {
         const raw = s.raw || {};
         const weekly = raw['요일별일정'] || raw.weeklySchedules;
-        if (weekly && weekly[todayDayKey] && weekly[todayDayKey].enabled === false) {
-          return false;
-        }
+        const todaySlot = s.schedules?.find(sc => sc.dayOfWeek === todayDayKey && sc.type === schedType);
 
-        const bType = raw['탑승구분'] || (s.isNotRiding ? 'NONE' : 'BOTH');
         // 오늘 유효한 일일 탑승(ONE_TIME_BOARDING) 승인 건이 있는지 확인
         const hasTodayBoardingOverride = overrides.some(
           o => o.student?.id === s.id &&
                o.overrideType === OverrideType.ONE_TIME_BOARDING &&
                (!o.newVehicleId || o.newVehicleId === vehicleId)
         );
+
+        // 2순위: 오늘 요일×방향 정규 슬롯(student_schedules)이 존재하면 슬롯 기준으로 탑승 여부·배정 차량 판정
+        if (todaySlot) {
+          if (!hasTodayBoardingOverride && todaySlot.isRiding === false) {
+            return false;
+          }
+          const slotVehId = todaySlot.assignedVehicle?.id || null;
+          if (!hasTodayBoardingOverride) {
+            if (slotVehId !== vehicleId) return false;
+          }
+          // 슬롯 좌표·장소·시간을 학생 임시 필드에 바인딩 (1순위 Override가 있으면 아래 .map에서 덮어씀)
+          if (todaySlot.latitude != null && todaySlot.longitude != null && !(Number(todaySlot.latitude) === 0 && Number(todaySlot.longitude) === 0)) {
+            (s as any).slotLatitude = Number(todaySlot.latitude);
+            (s as any).slotLongitude = Number(todaySlot.longitude);
+          }
+          if (todaySlot.stopName || todaySlot.address) {
+            (s as any).slotAddress = todaySlot.stopName || todaySlot.address;
+          }
+          if (todaySlot.time) {
+            (s as any).slotTime = todaySlot.time;
+          }
+          return true;
+        }
+
+        // 3순위: student_schedules가 아직 없는 기존 원아 하위 호환
+        if (weekly && weekly[todayDayKey]) {
+          if (weekly[todayDayKey].enabled === false) return false;
+          if (isMorning && weekly[todayDayKey].inEnabled === false) return false;
+          if (!isMorning && weekly[todayDayKey].outEnabled === false) return false;
+        }
+
+        const bType = raw['탑승구분'] || (s.isNotRiding ? 'NONE' : 'BOTH');
         if (!hasTodayBoardingOverride && (s.isNotRiding || bType === 'NONE')) return false;
 
         if (isMorning) {
@@ -577,13 +649,13 @@ export class TeacherService implements OnModuleInit {
 
         const mornStop = daySched?.inLocation || s.boardingLocation || raw['등원지'] || raw['탑승지'] || s.address;
         const aftStop = daySched?.outLocation || s.dropoffLocation || raw['하차지'] || raw['하원지'] || s.address;
-        // 그날 승인된 위치 변경·일회성 탑승 주소가 있으면 그 주소가 가장 먼저
-        const stopAddress = (s as any).overrideAddress || ((!isMorning && aftStop) ? aftStop : mornStop);
+        // 그날 승인된 위치 변경·일회성 탑승 주소가 1순위, 요일·방향 정규 슬롯 주소가 2순위, 기본 주소가 3순위
+        const stopAddress = (s as any).overrideAddress || (s as any).slotAddress || ((!isMorning && aftStop) ? aftStop : mornStop);
 
         const defaultTime = isMorning ? '08:30' : '17:00';
-        const expectedTime = isMorning
+        const expectedTime = (s as any).slotTime || (isMorning
           ? (daySched?.inTime || raw['등원시간'] || raw['예상탑승시간'] || defaultTime)
-          : (daySched?.outTime || raw['하원시간'] || raw['예상탑승시간'] || defaultTime);
+          : (daySched?.outTime || raw['하원시간'] || raw['예상탑승시간'] || defaultTime));
 
         const isOneTime = Boolean((s as any).isOneTimeBoarding || (s as any).overrideType === 'ONE_TIME_BOARDING');
         const studentDisplayName = s.adminDisplayName || s.name;
