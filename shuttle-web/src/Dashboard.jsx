@@ -608,7 +608,8 @@ export default function Dashboard({ initialEducationLevel } = {}) {
       if (!token) return;
       try {
         const res = await fetch(`${API_BASE_URL}/auth/session-check`);
-        if (res.status === 401) {
+        if (res.status === 401 && !window._isAuthRedirecting) {
+          window._isAuthRedirecting = true;
           localStorage.removeItem('takeme_token');
           localStorage.removeItem('takeme_refresh_token');
           localStorage.removeItem('takeme_user');

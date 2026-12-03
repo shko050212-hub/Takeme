@@ -42,7 +42,11 @@ export class JwtAuthGuard implements CanActivate {
       payload = await this.jwtService.verifyAsync<JwtPayload>(token);
     } catch (err: any) {
       if (err?.name === 'TokenExpiredError') {
-        throw new UnauthorizedException('토큰 초기화 되어 다시 로그인이 필요합니다.');
+        throw new UnauthorizedException({
+          statusCode: 401,
+          code: 'TOKEN_EXPIRED',
+          message: '액세스 토큰이 만료되었습니다.',
+        });
       }
       throw new UnauthorizedException('토큰 초기화 되어 다시 로그인이 필요합니다.');
     }
