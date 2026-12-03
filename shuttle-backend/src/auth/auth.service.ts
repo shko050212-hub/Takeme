@@ -370,7 +370,8 @@ export class AuthService {
       }
     }
 
-    if (user.role === UserRole.ACADEMY_ADMIN) {
+    const enableOtp = process.env.ENABLE_OTP !== 'false';
+    if (enableOtp && user.role === UserRole.ACADEMY_ADMIN) {
       if (user.isOtpEnabled) {
         if (!otpToken) return { success: false, requireOtp: true, userId: user.id };
 

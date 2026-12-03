@@ -38,8 +38,12 @@ export class JwtAuthGuard implements CanActivate {
     }
 
     let payload: JwtPayload;
+    const disableJwtExpiration = process.env.DISABLE_JWT_EXPIRATION === 'true';
     try {
-      payload = await this.jwtService.verifyAsync<JwtPayload>(token);
+      payload = await this.jwtService.verifyAsync<JwtPayload>(
+        token,
+        disableJwtExpiration ? { ignoreExpiration: true } : undefined,
+      );
     } catch (err: any) {
       if (err?.name === 'TokenExpiredError') {
         throw new UnauthorizedException({
