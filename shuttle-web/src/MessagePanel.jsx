@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, useMap, useMapEvents } from './map/MapKit';
 import L from 'leaflet';
 import { API_BASE_URL } from './config';
@@ -494,6 +494,8 @@ export default function MessagePanel({ currentUser, selectedAcademyId, socket, i
   }, [activeRoom]);
 
   const messagesEndRef = useRef(null);
+  const messagesContainerRef = useRef(null);
+  const shouldSnapToBottomRef = useRef(true);
   const activeRoomRef = useRef(null);
   activeRoomRef.current = activeRoom;
 
@@ -642,10 +644,14 @@ export default function MessagePanel({ currentUser, selectedAcademyId, socket, i
       }
     }
 
+    // 채팅방 진입/전환 시 위에서 스크롤되어 내려오지 않고 즉시 최하단(최근 대화)부터 보이도록 설정
+    shouldSnapToBottomRef.current = true;
+
     // 인메모리 캐시에서 해당 방의 직전 메시지 즉시 렌더링 (0초 전환)
     if (messagesCacheRef.current.has(activeRoom.id)) {
       setMessages(messagesCacheRef.current.get(activeRoom.id));
-      scrollToBottom();
+    } else {
+      setMessages([]);
     }
 
     markRoomAsRead(activeRoom.id);
@@ -658,10 +664,38 @@ export default function MessagePanel({ currentUser, selectedAcademyId, socket, i
     };
   }, [activeRoom?.id]);
 
+  // DOM 업데이트 직후 페인트 전에 스크롤을 최하단으로 즉시 고정 (위에서 내려오는 현상 제거)
+  useLayoutEffect(() => {
+    if (!shouldSnapToBottomRef.current) return;
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    if (messages.length > 0) {
+      shouldSnapToBottomRef.current = false;
+    }
+  }, [messages, activeRoom?.id, showBookmarksOnly]);
+
   const scrollToBottom = () => {
-    setTimeout(() => {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }, 80);
+    shouldSnapToBottomRef.current = true;
+    const el = messagesContainerRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+    requestAnimationFrame(() => {
+      const container = messagesContainerRef.current;
+      if (container) {
+        container.scrollTop = container.scrollHeight;
+      }
+    });
+  };
+
+  const handleMessageMediaLoad = () => {
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (shouldSnapToBottomRef.current || distanceFromBottom < 300) {
+      el.scrollTop = el.scrollHeight;
+    }
   };
 
   const getAuthHeaders = () => {
@@ -749,12 +783,19 @@ export default function MessagePanel({ currentUser, selectedAcademyId, socket, i
       });
       if (res.ok) {
         const data = await res.json();
-        setMessages(data);
         messagesCacheRef.current.set(roomId, data);
+        if (activeRoomRef.current && Number(activeRoomRef.current.id) !== Number(roomId)) {
+          return;
+        }
+        const el = messagesContainerRef.current;
+        const isNearBottom = !el || (el.scrollHeight - el.scrollTop - el.clientHeight < 120);
+        if (shouldSnapToBottomRef.current || isNearBottom) {
+          shouldSnapToBottomRef.current = true;
+        }
+        setMessages(data);
         setRooms((prev) =>
           prev.map((r) => (Number(r.id) === Number(roomId) ? { ...r, unreadCount: 0 } : r))
         );
-        scrollToBottom();
       }
     } catch (e) {
       console.error('Failed to load messages', e);
@@ -2263,7 +2304,7 @@ export default function MessagePanel({ currentUser, selectedAcademyId, socket, i
             )}
 
             {/* Kakao-style Messages Viewport */}
-            <div className="flex-1 overflow-y-auto p-6 space-y-4 bg-slate-100">
+            <div ref={messagesContainerRef} className="flex-1 overflow-y-auto p-6 space-y-4 bg-slate-100">
               {messages.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center text-slate-500">
                   <div className="p-3 bg-white/70 backdrop-blur-xs rounded-full shadow-xs mb-2">
@@ -3183,6 +3224,7 @@ export default function MessagePanel({ currentUser, selectedAcademyId, socket, i
                                     alt={payload.filename || '첨부 사진'}
                                     className="max-w-xs max-h-64 rounded-xl object-cover cursor-pointer hover:opacity-95 transition bg-slate-900/10"
                                     onClick={() => setPreviewImageUrl(resolveImageUrl(payload.imageUrl))}
+                                    onLoad={handleMessageMediaLoad}
                                     loading="lazy"
                                   />
                                   {payload.filename && (
@@ -3220,6 +3262,7 @@ export default function MessagePanel({ currentUser, selectedAcademyId, socket, i
                                         alt={payload.filename || '첨부 사진'}
                                         className="max-w-xs max-h-64 rounded-xl object-cover cursor-pointer hover:opacity-95 transition bg-slate-100"
                                         onClick={() => setPreviewImageUrl(resolveImageUrl(payload.imageUrl))}
+                                        onLoad={handleMessageMediaLoad}
                                         loading="lazy"
                                       />
                                       {payload.filename && (
