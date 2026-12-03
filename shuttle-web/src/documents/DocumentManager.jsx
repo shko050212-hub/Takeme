@@ -19,7 +19,6 @@ import {
 } from './documentStorage';
 import { openPrintDocument } from './pdfDocumentGenerator';
 import { API_BASE_URL } from '../config';
-import StudentAttendanceViewer from './StudentAttendanceViewer';
 
 const CATEGORIES = [
   { id: 'all', label: '전체 서류' },
@@ -112,7 +111,7 @@ export default function DocumentManager({
     }
   };
 
-  // Sub Navigation Tabs: 'templates' (법정 서식 자동 발급) | 'expiry' (만료일 신호등 현황) | 'documents' (등록 서류 보관함) | 'attendance' (원아 출결서류)
+  // Sub Navigation Tabs: 'templates' (법정 서식 자동 발급) | 'expiry' (만료일 신호등 현황) | 'documents' (등록 서류 보관함)
   const [activeSubTab, setActiveSubTab] = useState('templates');
 
   // Form states for upload modal
@@ -605,19 +604,6 @@ export default function DocumentManager({
             <span className="bg-slate-200/80 text-slate-700 text-[10px] px-1.5 py-0.2 rounded-full font-bold">
               {documents.length}
             </span>
-          </button>
-          <button
-            onClick={() => setActiveSubTab('attendance')}
-            className={`py-2 px-4 text-xs font-extrabold rounded-lg transition-all flex items-center gap-2 cursor-pointer ${
-              activeSubTab === 'attendance'
-                ? 'bg-white text-blue-600 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
-            </svg>
-            <span>원아 출결서류</span>
           </button>
         </div>
       </div>
@@ -1310,18 +1296,6 @@ export default function DocumentManager({
           </div>
         )}
           </div>
-        )}
-
-        {/* TAB 4: Student Attendance & Location Document Section (원아 출결서류) */}
-        {activeSubTab === 'attendance' && (
-          <StudentAttendanceViewer
-            academyId={academyId}
-            currentUser={currentUser}
-            students={students}
-            activeEducationLevel={currentEducationLevel}
-            socket={socket}
-            isOverlay={false}
-          />
         )}
       </div>
 
