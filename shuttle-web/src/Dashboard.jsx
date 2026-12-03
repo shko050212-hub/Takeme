@@ -8311,96 +8311,429 @@ const parseKindergartenExcelSheet = (sheet) => {
             </Fragment>
           )})}
 
-          {/* Draw New Students */}
-          {(selectedBusId ? students.filter(s => {
-            const bType = getStudentBoardingType(s);
-            if (s.isNotRiding || bType === 'NONE' || s.isAbsence || s.boardStatus === 'ABSENT') {
-              return false; // 결석 또는 미탑승 원아는 해당 호차 탑승자 명단 및 지도에서 제외
-            }
-            if (operationMode === 'MORNING') {
-              return s.assignedBusId === selectedBusId && bType !== 'AFTERNOON_ONLY';
-            } else if (operationMode === 'AFTERNOON') {
-              const depId = s.assignedDepartureBusId || s.assignedBusId;
-              return depId === selectedBusId && bType !== 'MORNING_ONLY';
-            }
-            return s.assignedBusId === selectedBusId || s.assignedDepartureBusId === selectedBusId;
-          }) : students).map(st => {
-            const bType = getStudentBoardingType(st);
-
-            // Filter out students who don't ride during the selected operation mode
-            if (operationMode === 'MORNING' && bType === 'AFTERNOON_ONLY') return null;
-            if (operationMode === 'AFTERNOON' && bType === 'MORNING_ONLY') return null;
-
-            let displayLat = st.lat;
-            let displayLng = st.lng;
-            let displayBusId = (operationMode === 'AFTERNOON')
-              ? (st.assignedDepartureBusId || st.assignedBusId)
-              : st.assignedBusId;
-            let showStudent = true;
-
-            if (selectedDay !== 'ALL') {
-              // 요일별 일정에서 해당 요일 등교/운행 여부(enabled) 확인
-              const weekly = st.raw?.['요일별일정'] || st.raw?.weeklySchedules || st.weeklySchedules;
-              if (weekly && weekly[selectedDay] && weekly[selectedDay].enabled === false) {
-                return null;
+          {/* Draw New Students (동일 좌표 다중 탑승지는 1개 마커로 묶고 명단형 팝업 표시) */}
+          {(() => {
+            const visibleStudents = selectedBusId ? students.filter(s => {
+              const bType = getStudentBoardingType(s);
+              if (s.isNotRiding || bType === 'NONE' || s.isAbsence || s.boardStatus === 'ABSENT') {
+                return false; // 결석 또는 미탑승 원아는 해당 호차 탑승자 명단 및 지도에서 제외
               }
-              // Check if they have a schedule for this day
-              const sched = st.schedules?.find(s => s.dayOfWeek === selectedDay);
-              if (sched && sched.latitude && sched.longitude) {
-                displayLat = sched.latitude;
-                displayLng = sched.longitude;
-                displayBusId = sched.assignedVehicle ? sched.assignedVehicle.id : null;
-              } else if (!st.lat || !st.lng) {
-                showStudent = false; // no fallback and no schedule
+              if (operationMode === 'MORNING') {
+                return s.assignedBusId === selectedBusId && bType !== 'AFTERNOON_ONLY';
+              } else if (operationMode === 'AFTERNOON') {
+                const depId = s.assignedDepartureBusId || s.assignedBusId;
+                return depId === selectedBusId && bType !== 'MORNING_ONLY';
               }
-            }
-            
-            const numDisplayLat = Number(displayLat);
-            const numDisplayLng = Number(displayLng);
-            if (!showStudent || !Number.isFinite(numDisplayLat) || !Number.isFinite(numDisplayLng) || (numDisplayLat === 0 && numDisplayLng === 0)) return null;
-            displayLat = numDisplayLat;
-            displayLng = numDisplayLng;
+              return s.assignedBusId === selectedBusId || s.assignedDepartureBusId === selectedBusId;
+            }) : students;
 
-            // 증차 필요/원아 탑승 상태 헬퍼 (지도 마커 및 사이드바/원아관리 100% 동기화)
-            const extraBusInfo = getStudentExtraBusInfo(st, buses, students, operationMode, selectedDay, academy, academyRadiusKm);
-            const isOneTimeStudent = extraBusInfo.isOneTimeStudent;
-            const isOutside6kmNotRiding = extraBusInfo.isOutside6kmNotRiding;
-            const isPureNotRiding = extraBusInfo.isPureNotRiding;
-            const isApprovalPending = extraBusInfo.isApprovalPending;
-            const assignedBus = extraBusInfo.assignedBus;
-            const isInsideAssignedZone = extraBusInfo.isInsideAssignedZone;
-            const isOverCapacity = extraBusInfo.isOverCapacity;
-            const isUnassigned = extraBusInfo.isUnassigned;
-            const needsExtraBus = extraBusInfo.needsExtraBus;
-
-            // 범례 항목 숨김 여부 필터링 (항목 토글 시 다시 누를 때까지 마커 비표시)
-            if (!legendVisibility.extraBus && needsExtraBus) return null;
-            if (!legendVisibility.oneTime && isOneTimeStudent) return null;
-            if (!legendVisibility.notRiding && isPureNotRiding) return null;
-            if (!legendVisibility.unassigned && isUnassigned && !needsExtraBus && !isPureNotRiding && !isOneTimeStudent) return null;
-
-            // 마커 색상 결정
             const ONE_TIME_COLOR = '#f43f5e'; // 핫핑크 (당일 1회)
             const NOT_RIDING_COLOR = '#94a3b8'; // 회색 (미탑승 학생)
             const EXTRA_BUS_COLOR = '#ea580c'; // 선명한 주황색 (증차 필요)
             const APPROVAL_PENDING_COLOR = '#f59e0b'; // 호박색 (결재 대기)
-            
-            const stColor = isApprovalPending
-              ? APPROVAL_PENDING_COLOR
-              : needsExtraBus
-              ? EXTRA_BUS_COLOR
-              : isPureNotRiding
-              ? NOT_RIDING_COLOR
-              : isOneTimeStudent 
-              ? ONE_TIME_COLOR 
-              : displayBusId
-              ? (assignedBus?.color || '#64748b') 
-              : '#64748b';
 
-            const homonym = getHomonymInfo(st, students);
-            const isHomonym = Boolean(homonym?.isHomonym);
-            const isHighlighted = highlightedStudentId === st.id;
-            const studentIcon = L.divIcon({
+            // 1. 각 원아의 좌표 및 상태 계산 후 동일 좌표(소수점 5자리, ~1m) 단위로 그룹화
+            const stopGroupMap = new Map();
+            for (const st of visibleStudents) {
+              const bType = getStudentBoardingType(st);
+              if (operationMode === 'MORNING' && bType === 'AFTERNOON_ONLY') continue;
+              if (operationMode === 'AFTERNOON' && bType === 'MORNING_ONLY') continue;
+
+              let displayLat = st.lat;
+              let displayLng = st.lng;
+              let displayBusId = (operationMode === 'AFTERNOON')
+                ? (st.assignedDepartureBusId || st.assignedBusId)
+                : st.assignedBusId;
+              let showStudent = true;
+
+              if (selectedDay !== 'ALL') {
+                const weekly = st.raw?.['요일별일정'] || st.raw?.weeklySchedules || st.weeklySchedules;
+                if (weekly && weekly[selectedDay] && weekly[selectedDay].enabled === false) {
+                  continue;
+                }
+                const sched = st.schedules?.find(s => s.dayOfWeek === selectedDay);
+                if (sched && sched.latitude && sched.longitude) {
+                  displayLat = sched.latitude;
+                  displayLng = sched.longitude;
+                  displayBusId = sched.assignedVehicle ? sched.assignedVehicle.id : null;
+                } else if (!st.lat || !st.lng) {
+                  showStudent = false;
+                }
+              }
+
+              const numDisplayLat = Number(displayLat);
+              const numDisplayLng = Number(displayLng);
+              if (!showStudent || !Number.isFinite(numDisplayLat) || !Number.isFinite(numDisplayLng) || (numDisplayLat === 0 && numDisplayLng === 0)) continue;
+              displayLat = numDisplayLat;
+              displayLng = numDisplayLng;
+
+              const extraBusInfo = getStudentExtraBusInfo(st, buses, students, operationMode, selectedDay, academy, academyRadiusKm);
+              const isOneTimeStudent = extraBusInfo.isOneTimeStudent;
+              const isOutside6kmNotRiding = extraBusInfo.isOutside6kmNotRiding;
+              const isPureNotRiding = extraBusInfo.isPureNotRiding;
+              const isApprovalPending = extraBusInfo.isApprovalPending;
+              const assignedBus = extraBusInfo.assignedBus;
+              const isInsideAssignedZone = extraBusInfo.isInsideAssignedZone;
+              const isOverCapacity = extraBusInfo.isOverCapacity;
+              const isUnassigned = extraBusInfo.isUnassigned;
+              const needsExtraBus = extraBusInfo.needsExtraBus;
+
+              if (!legendVisibility.extraBus && needsExtraBus) continue;
+              if (!legendVisibility.oneTime && isOneTimeStudent) continue;
+              if (!legendVisibility.notRiding && isPureNotRiding) continue;
+              if (!legendVisibility.unassigned && isUnassigned && !needsExtraBus && !isPureNotRiding && !isOneTimeStudent) continue;
+
+              const stColor = isApprovalPending
+                ? APPROVAL_PENDING_COLOR
+                : needsExtraBus
+                ? EXTRA_BUS_COLOR
+                : isPureNotRiding
+                ? NOT_RIDING_COLOR
+                : isOneTimeStudent
+                ? ONE_TIME_COLOR
+                : displayBusId
+                ? (assignedBus?.color || '#64748b')
+                : '#64748b';
+
+              const homonym = getHomonymInfo(st, students);
+              const isHomonym = Boolean(homonym?.isHomonym);
+              const isHighlighted = highlightedStudentId === st.id;
+              const isNonRidingEntry = Boolean(
+                isPureNotRiding ||
+                st.isAbsence ||
+                st.overrideType === 'ABSENCE' ||
+                st.isPickup ||
+                st.overrideType === 'PICKUP' ||
+                st.overrideType === 'INDIVIDUAL_DISMISSAL'
+              );
+
+              const coordKey = `${displayLat.toFixed(5)},${displayLng.toFixed(5)}`;
+              if (!stopGroupMap.has(coordKey)) {
+                stopGroupMap.set(coordKey, {
+                  key: coordKey,
+                  lat: displayLat,
+                  lng: displayLng,
+                  items: [],
+                });
+              }
+              stopGroupMap.get(coordKey).items.push({
+                st,
+                bType,
+                displayLat,
+                displayLng,
+                displayBusId,
+                extraBusInfo,
+                isOneTimeStudent,
+                isOutside6kmNotRiding,
+                isPureNotRiding,
+                isApprovalPending,
+                assignedBus,
+                isInsideAssignedZone,
+                isOverCapacity,
+                isUnassigned,
+                needsExtraBus,
+                stColor,
+                homonym,
+                isHomonym,
+                isHighlighted,
+                isNonRidingEntry,
+              });
+            }
+
+            return Array.from(stopGroupMap.values()).map(group => {
+              // 다중 원아 탑승지 (2명 이상): 명단형 팝업(탑승 원아 / 미탑승 원아 구분) 렌더링
+              if (group.items.length >= 2) {
+                const ridingItems = group.items
+                  .filter(item => !item.isNonRidingEntry)
+                  .sort((a, b) => {
+                    const pA = a.isApprovalPending ? 0 : a.isOneTimeStudent ? 1 : a.needsExtraBus ? 2 : 3;
+                    const pB = b.isApprovalPending ? 0 : b.isOneTimeStudent ? 1 : b.needsExtraBus ? 2 : 3;
+                    if (pA !== pB) return pA - pB;
+                    return (a.st.name || '').localeCompare(b.st.name || '', 'ko');
+                  });
+                const notRidingItems = group.items
+                  .filter(item => item.isNonRidingEntry)
+                  .sort((a, b) => (a.st.name || '').localeCompare(b.st.name || '', 'ko'));
+
+                const pendingItem = group.items.find(i => i.isApprovalPending);
+                const highlightedItem = group.items.find(i => i.isHighlighted);
+                const extraBusItem = group.items.find(i => i.needsExtraBus);
+                const oneTimeItem = group.items.find(i => i.isOneTimeStudent);
+                const primaryRiding = ridingItems[0] || null;
+                const primaryItem = highlightedItem || pendingItem || primaryRiding || group.items[0];
+                const stopTitle =
+                  (operationMode === 'AFTERNOON'
+                    ? (primaryItem.st.dropoffLocation || primaryItem.st.boardingLocation)
+                    : (primaryItem.st.boardingLocation || primaryItem.st.dropoffLocation)) ||
+                  primaryItem.st.address ||
+                  '공동 탑승지';
+                const stopAddress = primaryItem.st.address || '';
+
+                const markerBg = primaryRiding ? primaryRiding.stColor : NOT_RIDING_COLOR;
+                const countBadgeText = ridingItems.length > 0 ? String(ridingItems.length) : String(group.items.length);
+
+                const multiIcon = L.divIcon({
+                  className: pendingItem
+                    ? 'custom-student-marker-approval-pending'
+                    : highlightedItem
+                    ? 'custom-student-marker-highlighted'
+                    : extraBusItem
+                    ? 'custom-student-marker-extrabus'
+                    : oneTimeItem
+                    ? 'custom-student-marker-onetime'
+                    : ridingItems.length > 0
+                    ? 'custom-student-marker-multi'
+                    : 'custom-student-marker-notriding',
+                  html: pendingItem ? `
+                    <div style="position: relative; display: flex; flex-direction: column; align-items: center; z-index: 1000;">
+                      <div style="position: absolute; top: -30px; background: #d97706; color: white; padding: 2.5px 8px; border-radius: 9999px; font-size: 11px; font-weight: 900; white-space: nowrap; box-shadow: 0 4px 12px rgba(217,119,6,0.5); border: 2px solid #fde68a; animation: bounce 1s infinite;">
+                        ★ ${formatStudentName(pendingItem.st, students)} 외 ${group.items.length - 1}명 (결재 대기)
+                      </div>
+                      <div style="position: absolute; width: 42px; height: 42px; border-radius: 50%; background: #f59e0b; opacity: 0.35; animation: ping 1.4s cubic-bezier(0, 0, 0.2, 1) infinite;"></div>
+                      <div style="position: relative; background: #f59e0b; width: 28px; height: 28px; border-radius: 50%; border: 3px solid white; box-shadow: 0 4px 14px rgba(245,158,11,0.8); display: flex; align-items: center; justify-content: center; color: white; font-size: 10px; font-weight: 900;">
+                        ${group.items.length}명
+                      </div>
+                    </div>
+                  ` : highlightedItem ? `
+                    <div style="position: relative; display: flex; flex-direction: column; align-items: center; z-index: 1000;">
+                      <div style="position: absolute; top: -30px; background: #312e81; color: white; padding: 2.5px 8px; border-radius: 9999px; font-size: 11px; font-weight: 900; white-space: nowrap; box-shadow: 0 4px 12px rgba(49,46,129,0.5); border: 2px solid #818cf8; animation: bounce 1s infinite;">
+                        ★ ${formatStudentName(highlightedItem.st, students)} 탑승지 (${group.items.length}명)
+                      </div>
+                      <div style="position: absolute; width: 42px; height: 42px; border-radius: 50%; background: #4f46e5; opacity: 0.35; animation: ping 1.4s cubic-bezier(0, 0, 0.2, 1) infinite;"></div>
+                      <div style="position: relative; background: #4f46e5; width: 26px; height: 26px; border-radius: 50%; border: 3px solid white; box-shadow: 0 4px 14px rgba(79,70,229,0.8); display: flex; align-items: center; justify-content: center; color: white; font-size: 11px; font-weight: 900;">
+                        ${countBadgeText}
+                      </div>
+                    </div>
+                  ` : extraBusItem ? `
+                    <div style="position: relative; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center;">
+                      <span style="position: absolute; inset: -3px; border-radius: 50%; background: #ea580c; opacity: 0.4; animation: ping 1.5s cubic-bezier(0, 0, 0.2, 1) infinite;"></span>
+                      <div style="position: relative; background: #ea580c; width: 22px; height: 22px; border-radius: 50%; border: 2.5px solid white; box-shadow: 0 3px 10px rgba(234,88,12,0.8); display: flex; align-items: center; justify-content: center; color: white; font-size: 12px; font-weight: 900; line-height: 1;">
+                        !
+                      </div>
+                    </div>
+                  ` : oneTimeItem ? `
+                    <div style="position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 900;">
+                      <div style="position: absolute; top: -18px; background: #e11d48; color: white; padding: 1.5px 6px; border-radius: 6px; font-size: 10px; font-weight: 900; white-space: nowrap; box-shadow: 0 2px 6px rgba(225,29,72,0.5); border: 1px solid #fecdd3;">
+                        ★ 일일 탑승지 (${group.items.length}명)
+                      </div>
+                      <div style="position: relative; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center;">
+                        <span style="position: absolute; inset: -2px; border-radius: 50%; background: #e11d48; opacity: 0.45; animation: ping 1.8s cubic-bezier(0, 0, 0.2, 1) infinite;"></span>
+                        <div style="position: relative; background: linear-gradient(135deg, #e11d48, #be123c); width: 22px; height: 22px; border-radius: 50%; border: 2.5px solid #fde047; box-shadow: 0 3px 8px rgba(225,29,72,0.7); display: flex; align-items: center; justify-content: center; color: #fde047; font-size: 11px; font-weight: 900; line-height: 1;">
+                          ${countBadgeText}
+                        </div>
+                      </div>
+                    </div>
+                  ` : `
+                    <div style="background-color: ${markerBg}; width: 22px; height: 22px; border-radius: 50%; border: 2.5px solid white; box-shadow: 0 2px 6px rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center; color: white; font-size: 10px; font-weight: 900; line-height: 1;" title="${stopTitle} (탑승 ${ridingItems.length}명 / 미탑승 ${notRidingItems.length}명)">
+                      ${countBadgeText}
+                    </div>
+                  `,
+                  iconSize: (pendingItem || highlightedItem) ? [44, 44] : (extraBusItem || oneTimeItem) ? [26, 26] : [22, 22],
+                  iconAnchor: (pendingItem || highlightedItem) ? [22, 22] : (extraBusItem || oneTimeItem) ? [13, 13] : [11, 11],
+                });
+
+                const getNonRidingReasonLabel = (item) => {
+                  if (item.st.isAbsence || item.st.overrideType === 'ABSENCE') return '결석';
+                  if (item.st.isPickup || item.st.overrideType === 'PICKUP') return '직접 픽업';
+                  if (item.st.overrideType === 'INDIVIDUAL_DISMISSAL') return '개별 하원';
+                  if (item.isOutside6kmNotRiding) return '구역 외 미탑승';
+                  return '미탑승';
+                };
+
+                const getRidingSubBadge = (item) => {
+                  if (item.isApprovalPending) return { text: '결재 대기', cls: 'bg-amber-100 text-amber-800 border-amber-300' };
+                  if (item.isOneTimeStudent) return { text: '당일 1회', cls: 'bg-rose-100 text-rose-700 border-rose-300' };
+                  if (item.needsExtraBus) return { text: '증차 필요', cls: 'bg-orange-100 text-orange-700 border-orange-300' };
+                  if (item.bType === 'MORNING_ONLY') return { text: '등원만', cls: 'bg-amber-50 text-amber-800 border-amber-200' };
+                  if (item.bType === 'AFTERNOON_ONLY') return { text: '하원만', cls: 'bg-indigo-50 text-indigo-800 border-indigo-200' };
+                  return { text: '등·하원', cls: 'bg-blue-50 text-blue-700 border-blue-200' };
+                };
+
+                return (
+                  <Marker key={`stop-group-${group.key}`} position={[group.lat, group.lng]} icon={multiIcon}>
+                    <Popup className="student-popup">
+                      <div className="min-w-[260px] max-w-[300px]">
+                        {/* 정류장 헤더 */}
+                        <div className="pb-2 mb-2 border-b border-slate-200">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-sm font-black text-slate-900 leading-snug break-keep">
+                                {stopTitle}
+                              </div>
+                              {stopAddress && stopAddress !== stopTitle && (
+                                <div className="text-[11px] text-slate-500 mt-0.5 truncate" title={stopAddress}>
+                                  {stopAddress}
+                                </div>
+                              )}
+                            </div>
+                            <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
+                              총 {group.items.length}명
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 mt-1.5 text-[11px] font-bold">
+                            <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200">
+                              탑승 {ridingItems.length}명
+                            </span>
+                            {notRidingItems.length > 0 && (
+                              <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200">
+                                미탑승 {notRidingItems.length}명
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* 명단 스크롤 영역 */}
+                        <div className="max-h-64 overflow-y-auto space-y-2.5 pr-0.5">
+                          {/* 1. 탑승 원아 명단 */}
+                          <div>
+                            <div className="flex items-center justify-between mb-1">
+                              <span className="text-[11px] font-black text-blue-800 flex items-center gap-1.5">
+                                <span className="w-2 h-2 rounded-full bg-blue-600"></span>
+                                탑승 원아 명단 ({ridingItems.length}명)
+                              </span>
+                            </div>
+                            {ridingItems.length === 0 ? (
+                              <div className="text-[11px] text-slate-400 bg-slate-50 border border-dashed border-slate-200 rounded-lg py-2 px-2.5 text-center">
+                                현재 탑승 원아가 없습니다.
+                              </div>
+                            ) : (
+                              <div className="space-y-1">
+                                {ridingItems.map(item => {
+                                  const busLabel = item.assignedBus?.name || (item.displayBusId ? `${item.displayBusId}호차` : '미배정');
+                                  const subBadge = getRidingSubBadge(item);
+                                  const clsName = item.st.className || item.st.raw?.['반명'] || '';
+                                  return (
+                                    <div
+                                      key={item.st.id}
+                                      className={`flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg border text-xs ${
+                                        item.isHighlighted
+                                          ? 'bg-indigo-50 border-indigo-300'
+                                          : item.isHomonym
+                                          ? 'bg-amber-50/70 border-amber-300'
+                                          : 'bg-white border-slate-200'
+                                      }`}
+                                    >
+                                      <div className="flex items-center gap-1.5 min-w-0">
+                                        <span
+                                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                                          style={{ backgroundColor: item.stColor }}
+                                        ></span>
+                                        <div className="min-w-0">
+                                          <div className="flex items-center gap-1 flex-wrap">
+                                            <span className="font-extrabold text-slate-900">
+                                              {item.isHomonym ? item.homonym.baseName : item.st.name}
+                                              {item.isHomonym && item.homonym.phoneLast4 && (
+                                                <span className="ml-0.5 text-[11px] font-bold text-amber-700">({item.homonym.phoneLast4})</span>
+                                              )}
+                                            </span>
+                                            {clsName && (
+                                              <span className="text-[10px] text-slate-500 font-semibold">{clsName}</span>
+                                            )}
+                                          </div>
+                                        </div>
+                                      </div>
+                                      <div className="flex items-center gap-1 shrink-0">
+                                        <span
+                                          className="text-[10px] font-black px-1.5 py-0.5 rounded text-white"
+                                          style={{ backgroundColor: item.assignedBus?.color || '#64748b' }}
+                                        >
+                                          {busLabel}
+                                        </span>
+                                        <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${subBadge.cls}`}>
+                                          {subBadge.text}
+                                        </span>
+                                        {item.isApprovalPending && (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => { e.stopPropagation(); handleApproveStudent(item.st.id); }}
+                                            className="px-1.5 py-0.5 bg-amber-600 hover:bg-amber-700 text-white rounded text-[10px] font-black cursor-pointer"
+                                          >
+                                            승인
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* 2. 같은 지점 미탑승 / 제외 원아 명단 */}
+                          {notRidingItems.length > 0 && (
+                            <div className="pt-2 border-t border-slate-200">
+                              <div className="flex items-center justify-between mb-1">
+                                <span className="text-[11px] font-black text-slate-600 flex items-center gap-1.5">
+                                  <span className="w-2 h-2 rounded-full bg-slate-400"></span>
+                                  같은 지점 미탑승 원아 ({notRidingItems.length}명)
+                                </span>
+                              </div>
+                              <div className="space-y-1">
+                                {notRidingItems.map(item => {
+                                  const clsName = item.st.className || item.st.raw?.['반명'] || '';
+                                  const reasonLabel = getNonRidingReasonLabel(item);
+                                  return (
+                                    <div
+                                      key={item.st.id}
+                                      className={`flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg border text-xs ${
+                                        item.isHighlighted
+                                          ? 'bg-indigo-50 border-indigo-300'
+                                          : 'bg-slate-50 border-slate-200'
+                                      }`}
+                                    >
+                                      <div className="flex items-center gap-1.5 min-w-0">
+                                        <span className="w-2 h-2 rounded-full bg-slate-400 shrink-0"></span>
+                                        <span className="font-bold text-slate-600 truncate">
+                                          {item.isHomonym ? item.homonym.baseName : item.st.name}
+                                          {item.isHomonym && item.homonym.phoneLast4 && (
+                                            <span className="ml-0.5 text-[11px] font-bold text-amber-700">({item.homonym.phoneLast4})</span>
+                                          )}
+                                        </span>
+                                        {clsName && (
+                                          <span className="text-[10px] text-slate-400 font-semibold shrink-0">{clsName}</span>
+                                        )}
+                                      </div>
+                                      <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border shrink-0 ${
+                                        reasonLabel === '결석'
+                                          ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                          : 'bg-slate-200/70 text-slate-600 border-slate-300'
+                                      }`}>
+                                        {reasonLabel}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </Popup>
+                  </Marker>
+                );
+              }
+
+              // 단일 원아 탑승지 (1명): 기존 상세 팝업 그대로 유지
+              const {
+                st,
+                bType,
+                displayLat,
+                displayLng,
+                displayBusId,
+                extraBusInfo,
+                isOneTimeStudent,
+                isOutside6kmNotRiding,
+                isPureNotRiding,
+                isApprovalPending,
+                assignedBus,
+                needsExtraBus,
+                stColor,
+                homonym,
+                isHomonym,
+                isHighlighted,
+              } = group.items[0];
+              const sixKmCheck = checkSixKmRule(st, buses, academy, academyRadiusKm);
+              const studentIcon = L.divIcon({
               className: isApprovalPending
                 ? 'custom-student-marker-approval-pending'
                 : isHighlighted 
@@ -8698,7 +9031,8 @@ const parseKindergartenExcelSheet = (sheet) => {
               </Popup>
             </Marker>
             );
-          })}
+          });
+          })()}
 
           {/* Draw Real-Time Bus Locations */}
           {Object.entries(busLocations).map(([vid, loc]) => {
