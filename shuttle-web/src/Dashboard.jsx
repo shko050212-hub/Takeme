@@ -4597,17 +4597,14 @@ const parseKindergartenExcelSheet = (sheet) => {
     }
   };
 
-  const handleSearchAddress = () => {
+  const openPostcodeSearch = (onSelect) => {
     const triggerPostcode = () => {
       new window.daum.Postcode({
         oncomplete: (data) => {
           const selectedAddr = data.roadAddress || data.jibunAddress || data.address;
-          setStudentForm(prev => ({
-            ...prev,
-            address: selectedAddr,
-            inLocation: prev.inLocation ? prev.inLocation : selectedAddr,
-            outLocation: prev.outLocation ? prev.outLocation : selectedAddr,
-          }));
+          if (selectedAddr && typeof onSelect === 'function') {
+            onSelect(selectedAddr);
+          }
         }
       }).open();
     };
@@ -4622,14 +4619,56 @@ const parseKindergartenExcelSheet = (sheet) => {
     }
   };
 
+  const handleSearchAddress = () => {
+    openPostcodeSearch((selectedAddr) => {
+      setStudentForm(prev => ({
+        ...prev,
+        address: selectedAddr,
+      }));
+    });
+  };
+
+  const deriveDayBoardingType = (dayObj = {}, fallbackType = 'BOTH') => {
+    if (dayObj.boardingType) return dayObj.boardingType;
+    if (dayObj.enabled === false) return 'NONE';
+    const inOn = dayObj.inEnabled !== false;
+    const outOn = dayObj.outEnabled !== false;
+    if (!inOn && !outOn) return 'NONE';
+    if (inOn && !outOn) return 'MORNING_ONLY';
+    if (!inOn && outOn) return 'AFTERNOON_ONLY';
+    return fallbackType || 'BOTH';
+  };
+
+  const deriveOverallBoardingType = (weekly = {}) => {
+    const days = ['MON', 'TUE', 'WED', 'THU', 'FRI'];
+    const types = days.map(d => deriveDayBoardingType(weekly?.[d] || {}));
+    const ridingTypes = types.filter(t => t !== 'NONE');
+    if (ridingTypes.length === 0) return 'NONE';
+    if (ridingTypes.every(t => t === 'MORNING_ONLY')) return 'MORNING_ONLY';
+    if (ridingTypes.every(t => t === 'AFTERNOON_ONLY')) return 'AFTERNOON_ONLY';
+    return 'BOTH';
+  };
+
   const handleAddStudentSubmit = async (e) => {
     e.preventDefault();
     if (!studentForm.name.trim()) {
       alert('원아 이름을 입력해주세요.');
       return;
     }
-    if (!studentForm.isNotRiding && !studentForm.address.trim()) {
-      alert('도로명 주소를 입력해주세요.');
+
+    const derivedOverallBType = deriveOverallBoardingType(studentForm.weeklySchedules);
+    const derivedIsNotRiding = derivedOverallBType === 'NONE';
+    const daysOrder = ['MON', 'TUE', 'WED', 'THU', 'FRI'];
+    const firstActiveDay = daysOrder
+      .map(d => studentForm.weeklySchedules?.[d])
+      .find(dayObj => dayObj && deriveDayBoardingType(dayObj) !== 'NONE') || studentForm.weeklySchedules?.MON || {};
+    const anyStopLoc = daysOrder.some(d => {
+      const o = studentForm.weeklySchedules?.[d];
+      return o && deriveDayBoardingType(o) !== 'NONE' && (String(o.inLocation || '').trim() || String(o.outLocation || '').trim());
+    });
+
+    if (!derivedIsNotRiding && !studentForm.address.trim() && !anyStopLoc) {
+      alert('거주지 주소 또는 요일별 승하차지 위치를 입력해주세요.');
       return;
     }
 
@@ -4638,11 +4677,10 @@ const parseKindergartenExcelSheet = (sheet) => {
       const targetAcademyId = selectedAcademyId || currentUser.academyId;
 
       // 1. 기존 원아 수정 시 주소·승차지가 그대로이면 기존 DB 좌표 보존 (재지오코딩 좌표 이탈 원천 차단)
-      //    신규 추가 또는 주소 변경 시 동일 정류장/주소 원아의 기존 좌표를 우선 재사용
+      //    신규 추가 또는 변경 시 동일 정류장/주소 원아의 기존 좌표를 우선 재사용
       let coords = null;
-      const monSchedPre = studentForm.weeklySchedules?.MON || {};
-      const inLocInput = (monSchedPre.inLocation || studentForm.inLocation || studentForm.boardingLocation || '').trim();
-      const outLocInput = (monSchedPre.outLocation || studentForm.outLocation || studentForm.dropoffLocation || '').trim();
+      const inLocInput = (firstActiveDay.inLocation || studentForm.inLocation || studentForm.boardingLocation || '').trim();
+      const outLocInput = (firstActiveDay.outLocation || studentForm.outLocation || studentForm.dropoffLocation || '').trim();
       const homeAddrInput = studentForm.address.trim();
       const normalizeStop = (str) => String(str || '').replace(/^\s*[\[\(]\s*\d+\s*호차[^\]\)]*[\]\)]\s*/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
 
@@ -4655,28 +4693,29 @@ const parseKindergartenExcelSheet = (sheet) => {
       const prevAddrNorm = String(existingSt?.address || '').replace(/\s+/g, ' ').trim().toLowerCase();
       const nextAddrNorm = homeAddrInput.replace(/\s+/g, ' ').trim().toLowerCase();
       const prevStopNorm = normalizeStop(existingSt?.boardingLocation);
-      const nextStopNorm = normalizeStop(inLocInput || homeAddrInput);
+      const primaryStopText = derivedOverallBType === 'AFTERNOON_ONLY' ? (outLocInput || inLocInput || homeAddrInput) : (inLocInput || outLocInput || homeAddrInput);
+      const nextStopNorm = normalizeStop(primaryStopText);
       const isSameLocation = hasExistingCoords && prevAddrNorm === nextAddrNorm && (!nextStopNorm || !prevStopNorm || prevStopNorm === nextStopNorm);
 
       if (isSameLocation) {
         coords = { lat: existingLat, lng: existingLng };
-      } else if (!studentForm.isNotRiding) {
-        // 동일 정류장/도로명 주소를 쓰는 기존 원아 좌표 재사용 (한 지점 여러 원아 좌표 일치 보장)
+      } else if (!derivedIsNotRiding) {
+        // 동일 정류장/주소를 쓰는 기존 원아 좌표 재사용 (한 지점 여러 원아 좌표 일치 보장)
         const sharedPeer = students.find(s => {
           if (s.id === editingStudentId) return false;
           const sLat = Number(s.lat);
           const sLng = Number(s.lng);
           if (!Number.isFinite(sLat) || !Number.isFinite(sLng) || (sLat === 0 && sLng === 0)) return false;
           if (nextStopNorm && normalizeStop(s.boardingLocation) === nextStopNorm) return true;
-          if (nextAddrNorm && String(s.address || '').replace(/\s+/g, ' ').trim().toLowerCase() === nextAddrNorm) return true;
+          if (nextAddrNorm && !inLocInput && !outLocInput && String(s.address || '').replace(/\s+/g, ' ').trim().toLowerCase() === nextAddrNorm) return true;
           return false;
         });
 
         if (sharedPeer) {
           coords = { lat: Number(sharedPeer.lat), lng: Number(sharedPeer.lng) };
         } else {
-          // 도로명 주소를 정류장 별칭보다 우선하여 지오코딩 (별칭 키워드 오매칭 방지)
-          const addrsToTry = Array.from(new Set([homeAddrInput, inLocInput, outLocInput].filter(Boolean)));
+          // 실제 승차지/하차지 위치를 우선 지오코딩하고, 비어있거나 실패하면 거주지 주소로 폴백
+          const addrsToTry = Array.from(new Set([primaryStopText, inLocInput, outLocInput, homeAddrInput].filter(Boolean)));
           if (addrsToTry.length > 0) {
             try {
               const geoRes = await fetch(`${API_BASE_URL}/routing/geocode-bulk`, {
@@ -4686,9 +4725,10 @@ const parseKindergartenExcelSheet = (sheet) => {
               });
               if (geoRes.ok) {
                 const geocoded = await geoRes.json();
-                const roadMatch = geocoded.find(g => g.address === homeAddrInput && g.coords);
+                const stopMatch = primaryStopText ? geocoded.find(g => g.address === primaryStopText && g.coords) : null;
+                const roadMatch = homeAddrInput ? geocoded.find(g => g.address === homeAddrInput && g.coords) : null;
                 const fallbackMatch = geocoded.find(g => g.coords);
-                coords = roadMatch?.coords || fallbackMatch?.coords || null;
+                coords = stopMatch?.coords || roadMatch?.coords || fallbackMatch?.coords || null;
               }
             } catch (geoErr) {
               console.warn('Geocoding error:', geoErr);
@@ -4697,7 +4737,7 @@ const parseKindergartenExcelSheet = (sheet) => {
         }
       }
 
-      const bType = studentForm.boardingType || (studentForm.isNotRiding ? 'NONE' : 'BOTH');
+      const bType = derivedOverallBType;
       const isNone = bType === 'NONE';
       const isMorningOnly = bType === 'MORNING_ONLY';
       const isAfternoonOnly = bType === 'AFTERNOON_ONLY';
@@ -4777,12 +4817,28 @@ const parseKindergartenExcelSheet = (sheet) => {
         }
       }
 
-      // 3. Prepare payload matching all 17 Excel columns
-      const monSched = studentForm.weeklySchedules?.MON || {};
-      const inLoc = monSched.inLocation?.trim() || studentForm.inLocation?.trim() || studentForm.address.trim();
-      const outLoc = monSched.outLocation?.trim() || studentForm.dropoffLocation?.trim() || studentForm.outLocation?.trim() || studentForm.address.trim();
-      const inTime = monSched.inTime?.trim() || studentForm.inTime?.trim() || '';
-      const outTime = monSched.outTime?.trim() || studentForm.outTime?.trim() || '';
+      // 3. Prepare payload matching all 17 Excel columns (요일별 자동배차: 개별 차량 강제값 제거)
+      const cleanedWeeklySchedules = {};
+      ['MON', 'TUE', 'WED', 'THU', 'FRI'].forEach(d => {
+        const o = studentForm.weeklySchedules?.[d] || {};
+        const dType = deriveDayBoardingType(o);
+        cleanedWeeklySchedules[d] = {
+          boardingType: dType,
+          enabled: dType !== 'NONE',
+          inEnabled: dType === 'BOTH' || dType === 'MORNING_ONLY',
+          outEnabled: dType === 'BOTH' || dType === 'AFTERNOON_ONLY',
+          inLocation: (o.inLocation || '').trim(),
+          outLocation: (o.outLocation || '').trim(),
+          inTime: (o.inTime || '').trim(),
+          outTime: (o.outTime || '').trim(),
+          inBusId: '',
+          outBusId: '',
+        };
+      });
+      const inLoc = firstActiveDay.inLocation?.trim() || studentForm.inLocation?.trim() || studentForm.address.trim();
+      const outLoc = firstActiveDay.outLocation?.trim() || studentForm.dropoffLocation?.trim() || studentForm.outLocation?.trim() || studentForm.address.trim();
+      const inTime = firstActiveDay.inTime?.trim() || studentForm.inTime?.trim() || '';
+      const outTime = firstActiveDay.outTime?.trim() || studentForm.outTime?.trim() || '';
 
       const payload = {
         id: editingStudentId || undefined,
@@ -4822,7 +4878,7 @@ const parseKindergartenExcelSheet = (sheet) => {
         outTime: outTime,
         allergies: studentForm.allergies.trim(),
         note: studentForm.note.trim(),
-        weeklySchedules: studentForm.weeklySchedules,
+        weeklySchedules: cleanedWeeklySchedules,
         academyId: targetAcademyId
       };
 
@@ -4926,11 +4982,11 @@ const parseKindergartenExcelSheet = (sheet) => {
     setEditingStudentId(null);
     setScheduleDayTab('MON');
     const defaultWeekly = {
-      MON: { enabled: true, inEnabled: true, outEnabled: true, inLocation: '', outLocation: '', inTime: '08:30', outTime: '17:00', inBusId: '', outBusId: '' },
-      TUE: { enabled: true, inEnabled: true, outEnabled: true, inLocation: '', outLocation: '', inTime: '08:30', outTime: '17:00', inBusId: '', outBusId: '' },
-      WED: { enabled: true, inEnabled: true, outEnabled: true, inLocation: '', outLocation: '', inTime: '08:30', outTime: '17:00', inBusId: '', outBusId: '' },
-      THU: { enabled: true, inEnabled: true, outEnabled: true, inLocation: '', outLocation: '', inTime: '08:30', outTime: '17:00', inBusId: '', outBusId: '' },
-      FRI: { enabled: true, inEnabled: true, outEnabled: true, inLocation: '', outLocation: '', inTime: '08:30', outTime: '17:00', inBusId: '', outBusId: '' }
+      MON: { boardingType: 'BOTH', enabled: true, inEnabled: true, outEnabled: true, inLocation: '', outLocation: '', inTime: '08:30', outTime: '17:00' },
+      TUE: { boardingType: 'BOTH', enabled: true, inEnabled: true, outEnabled: true, inLocation: '', outLocation: '', inTime: '08:30', outTime: '17:00' },
+      WED: { boardingType: 'BOTH', enabled: true, inEnabled: true, outEnabled: true, inLocation: '', outLocation: '', inTime: '08:30', outTime: '17:00' },
+      THU: { boardingType: 'BOTH', enabled: true, inEnabled: true, outEnabled: true, inLocation: '', outLocation: '', inTime: '08:30', outTime: '17:00' },
+      FRI: { boardingType: 'BOTH', enabled: true, inEnabled: true, outEnabled: true, inLocation: '', outLocation: '', inTime: '08:30', outTime: '17:00' }
     };
     setStudentForm({
       name: '',
@@ -4981,28 +5037,30 @@ const parseKindergartenExcelSheet = (sheet) => {
       const ex = existingWeekly?.[d] || null;
       const inEnabled = ex?.inEnabled !== undefined
         ? Boolean(ex.inEnabled)
-        : (dbBoarding ? dbBoarding.isRiding !== false : true);
+        : (dbBoarding ? dbBoarding.isRiding !== false : (bType !== 'AFTERNOON_ONLY' && bType !== 'NONE'));
       const outEnabled = ex?.outEnabled !== undefined
         ? Boolean(ex.outEnabled)
-        : (dbAlighting ? dbAlighting.isRiding !== false : true);
+        : (dbAlighting ? dbAlighting.isRiding !== false : (bType !== 'MORNING_ONLY' && bType !== 'NONE'));
       const enabled = ex?.enabled !== undefined
         ? Boolean(ex.enabled)
-        : (dbBoarding || dbAlighting ? (inEnabled || outEnabled) : true);
+        : (dbBoarding || dbAlighting ? (inEnabled || outEnabled) : bType !== 'NONE');
+      const dayBoardingType = !enabled || (!inEnabled && !outEnabled)
+        ? 'NONE'
+        : (inEnabled && !outEnabled)
+        ? 'MORNING_ONLY'
+        : (!inEnabled && outEnabled)
+        ? 'AFTERNOON_ONLY'
+        : 'BOTH';
 
       initialWeekly[d] = {
-        enabled,
-        inEnabled,
-        outEnabled,
+        boardingType: dayBoardingType,
+        enabled: dayBoardingType !== 'NONE',
+        inEnabled: dayBoardingType === 'BOTH' || dayBoardingType === 'MORNING_ONLY',
+        outEnabled: dayBoardingType === 'BOTH' || dayBoardingType === 'AFTERNOON_ONLY',
         inLocation: dbBoarding?.stopName || dbBoarding?.address || ex?.inLocation || baseInLoc,
         outLocation: dbAlighting?.stopName || dbAlighting?.address || ex?.outLocation || baseOutLoc,
         inTime: dbBoarding?.time || ex?.inTime || baseInTime,
         outTime: dbAlighting?.time || ex?.outTime || baseOutTime,
-        inBusId: dbBoarding?.isManualVehicle && dbBoarding?.assignedVehicle?.id
-          ? String(dbBoarding.assignedVehicle.id)
-          : (ex?.inBusId ? String(ex.inBusId) : ''),
-        outBusId: dbAlighting?.isManualVehicle && dbAlighting?.assignedVehicle?.id
-          ? String(dbAlighting.assignedVehicle.id)
-          : (ex?.outBusId ? String(ex.outBusId) : ''),
         resolvedInBusId: dbBoarding?.assignedVehicle?.id ?? ex?.resolvedInBusId ?? null,
         resolvedInBusName: dbBoarding?.assignedVehicle?.busNumber ?? ex?.resolvedInBusName ?? null,
         resolvedOutBusId: dbAlighting?.assignedVehicle?.id ?? ex?.resolvedOutBusId ?? null,
@@ -9917,6 +9975,29 @@ const parseKindergartenExcelSheet = (sheet) => {
                     />
                   </div>
                 </div>
+
+                {/* 거주지 주소 (소속 유치원 / 반명 바로 아래 배치) */}
+                <div className="mt-3">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    거주지 주소
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      placeholder="주소 검색 버튼을 눌러 거주지 주소를 선택하세요"
+                      value={studentForm.address}
+                      onChange={e => setStudentForm({ ...studentForm, address: e.target.value })}
+                      className="flex-1 px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSearchAddress}
+                      className="px-3.5 py-2 bg-slate-800 text-white text-xs font-semibold rounded-lg hover:bg-slate-700 transition shrink-0 shadow-xs"
+                    >
+                      주소 검색
+                    </button>
+                  </div>
+                </div>
               </div>
 
               {/* Section 2: 학부모 (보호자 2인 등록) & 하원 구분 */}
@@ -10036,119 +10117,55 @@ const parseKindergartenExcelSheet = (sheet) => {
                 </div>
               </div>
 
-              {/* Section 3: 주소 및 탑승 장소 */}
+              {/* Section 3: 요일별 승하차 위치 및 탑승 구분 (자동 배차) */}
               <div className="pt-2 border-t border-slate-100">
-                <div className="flex items-center justify-between mb-2.5 flex-wrap gap-1.5">
+                <div className="flex items-center justify-between mb-2 flex-wrap gap-1.5">
                   <h4 className="text-xs font-bold text-blue-600 uppercase tracking-wider flex items-center gap-1.5">
                     <span className="w-1.5 h-1.5 rounded-full bg-blue-600"></span>
-                    주소 및 승하차 위치
+                    요일별 승하차 위치 및 탑승 설정
                   </h4>
-                  <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200">
-                    <button
-                      type="button"
-                      onClick={() => setStudentForm({ ...studentForm, boardingType: 'BOTH', isNotRiding: false })}
-                      className={`px-2 py-1 rounded text-xs font-bold transition-all ${
-                        (studentForm.boardingType === 'BOTH' || (!studentForm.boardingType && !studentForm.isNotRiding))
-                          ? 'bg-blue-600 text-white shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-                      }`}
-                    >
-                      등·하원 모두 탑승
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setStudentForm({ ...studentForm, boardingType: 'MORNING_ONLY', isNotRiding: false })}
-                      className={`px-2 py-1 rounded text-xs font-bold transition-all ${
-                        studentForm.boardingType === 'MORNING_ONLY'
-                          ? 'bg-amber-600 text-white shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-                      }`}
-                    >
-                      등원만 탑승
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setStudentForm({ ...studentForm, boardingType: 'AFTERNOON_ONLY', isNotRiding: false })}
-                      className={`px-2 py-1 rounded text-xs font-bold transition-all ${
-                        studentForm.boardingType === 'AFTERNOON_ONLY'
-                          ? 'bg-indigo-600 text-white shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-                      }`}
-                    >
-                      하원만 탑승
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setStudentForm({ ...studentForm, boardingType: 'NONE', isNotRiding: true })}
-                      className={`px-2 py-1 rounded text-xs font-bold transition-all ${
-                        (studentForm.boardingType === 'NONE' || studentForm.isNotRiding)
-                          ? 'bg-slate-700 text-white shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-                      }`}
-                    >
-                      차량 미탑승
-                    </button>
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    도로명 주소 {!(studentForm.boardingType === 'NONE' || studentForm.isNotRiding) && <span className="text-red-500">*</span>}
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      required={!(studentForm.boardingType === 'NONE' || studentForm.isNotRiding)}
-                      placeholder={(studentForm.boardingType === 'NONE' || studentForm.isNotRiding) ? "도보/자차 등원생 (주소 선택사항)" : "주소 검색 버튼을 눌러 도로명 주소를 선택하세요"}
-                      value={studentForm.address}
-                      onChange={e => setStudentForm({ ...studentForm, address: e.target.value })}
-                      className="flex-1 px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleSearchAddress}
-                      className="px-3.5 py-2 bg-slate-800 text-white text-xs font-semibold rounded-lg hover:bg-slate-700 transition shrink-0 shadow-xs"
-                    >
-                      주소 검색
-                    </button>
-                  </div>
+                  <span className="text-[11px] text-slate-500 font-medium">※ 요일별 탑승지 입력 시 해당 구역 차량으로 자동 배차됩니다</span>
                 </div>
 
                 {/* 요일별 승하차지 및 탑승/하차 시간 설정 */}
-                <div className="mt-3 p-3 bg-slate-50/90 rounded-xl border border-slate-200">
+                <div className="p-3 bg-slate-50/90 rounded-xl border border-slate-200">
                   <div className="flex items-center justify-between mb-2.5 pb-2 border-b border-slate-200 flex-wrap gap-2">
                     <div className="flex items-center gap-1.5">
                       <span className="text-xs font-black text-slate-800">등교 요일 및 승하차 상세</span>
-                      <span className="text-[11px] text-slate-500 font-medium">(요일별 승하차지 및 시간)</span>
+                      <span className="text-[11px] text-slate-500 font-medium">(요일별 탑승구분·승하차지·시간)</span>
                     </div>
                     <button
                       type="button"
                       onClick={() => {
                         const mon = studentForm.weeklySchedules?.MON || {};
+                        const monBType = deriveDayBoardingType(mon);
                         setStudentForm(prev => {
                           const nextWeekly = { ...prev.weeklySchedules };
                           ['TUE', 'WED', 'THU', 'FRI'].forEach(d => {
                             nextWeekly[d] = {
                               ...nextWeekly[d],
+                              boardingType: monBType,
+                              enabled: monBType !== 'NONE',
+                              inEnabled: monBType === 'BOTH' || monBType === 'MORNING_ONLY',
+                              outEnabled: monBType === 'BOTH' || monBType === 'AFTERNOON_ONLY',
                               inLocation: mon.inLocation || '',
                               outLocation: mon.outLocation || '',
                               inTime: mon.inTime || '',
                               outTime: mon.outTime || '',
-                              inEnabled: mon.inEnabled !== false,
-                              outEnabled: mon.outEnabled !== false,
-                              inBusId: mon.inBusId || '',
-                              outBusId: mon.outBusId || '',
-                              enabled: mon.enabled !== false
                             };
                           });
+                          const overall = deriveOverallBoardingType(nextWeekly);
                           return {
                             ...prev,
+                            boardingType: overall,
+                            isNotRiding: overall === 'NONE',
                             weeklySchedules: nextWeekly
                           };
                         });
-                        alert('월요일의 승하차지 및 승하차 시간이 화~금요일에 일괄 복사되었습니다.');
+                        alert('월요일의 탑승구분·승하차지·시간이 화~금요일에 일괄 복사되었습니다.');
                       }}
                       className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg text-xs font-bold border border-blue-200 flex items-center gap-1 transition shadow-2xs cursor-pointer active:scale-95"
-                      title="월요일에 작성된 승차지/하차지/탑승시간/하차시간을 화~금요일에 일괄 복사합니다"
+                      title="월요일에 작성된 탑승구분/승차지/하차지/시간을 화~금요일에 일괄 복사합니다"
                     >
                       <span>월요일 일정 화~금 일괄 복사</span>
                     </button>
@@ -10165,7 +10182,8 @@ const parseKindergartenExcelSheet = (sheet) => {
                     ].map(day => {
                       const dayData = studentForm.weeklySchedules?.[day.key] || {};
                       const isCurrent = scheduleDayTab === day.key;
-                      const isEnabled = dayData.enabled !== false;
+                      const dayBType = deriveDayBoardingType(dayData);
+                      const isOff = dayBType === 'NONE';
                       return (
                         <button
                           key={day.key}
@@ -10174,13 +10192,15 @@ const parseKindergartenExcelSheet = (sheet) => {
                           className={`flex-1 py-1.5 px-2 rounded-md text-xs font-extrabold transition-all flex items-center justify-center gap-1 cursor-pointer ${
                             isCurrent
                               ? 'bg-blue-600 text-white shadow-xs'
-                              : isEnabled
+                              : !isOff
                               ? 'text-slate-700 hover:bg-slate-100'
                               : 'text-slate-400 bg-slate-100 line-through'
                           }`}
                         >
                           <span>{day.label}</span>
-                          {!isEnabled && <span className="text-[10px] text-rose-500 font-bold">(미등교)</span>}
+                          {dayBType === 'NONE' && <span className={`text-[10px] font-bold ${isCurrent ? 'text-blue-100' : 'text-rose-500'}`}>(미탑승)</span>}
+                          {dayBType === 'MORNING_ONLY' && <span className={`text-[10px] font-bold ${isCurrent ? 'text-amber-200' : 'text-amber-600'}`}>(등원만)</span>}
+                          {dayBType === 'AFTERNOON_ONLY' && <span className={`text-[10px] font-bold ${isCurrent ? 'text-indigo-200' : 'text-indigo-600'}`}>(하원만)</span>}
                         </button>
                       );
                     })}
@@ -10190,20 +10210,34 @@ const parseKindergartenExcelSheet = (sheet) => {
                   {(() => {
                     const curDay = studentForm.weeklySchedules?.[scheduleDayTab] || {};
                     const isMon = scheduleDayTab === 'MON';
-                    const isMorningDisabled =
-                      studentForm.boardingType === 'AFTERNOON_ONLY' ||
-                      studentForm.boardingType === 'NONE' ||
-                      studentForm.isNotRiding ||
-                      curDay.enabled === false ||
-                      curDay.inEnabled === false;
-                    const isAfternoonDisabled =
-                      studentForm.boardingType === 'MORNING_ONLY' ||
-                      studentForm.boardingType === 'NONE' ||
-                      studentForm.isNotRiding ||
-                      curDay.enabled === false ||
-                      curDay.outEnabled === false;
+                    const dayKorLabel = scheduleDayTab === 'MON' ? '월' : scheduleDayTab === 'TUE' ? '화' : scheduleDayTab === 'WED' ? '수' : scheduleDayTab === 'THU' ? '목' : '금';
+                    const curDayBType = deriveDayBoardingType(curDay);
+                    const isDayOff = curDayBType === 'NONE';
+                    const isMorningDisabled = curDayBType === 'AFTERNOON_ONLY' || curDayBType === 'NONE';
+                    const isAfternoonDisabled = curDayBType === 'MORNING_ONLY' || curDayBType === 'NONE';
                     const autoInBusLabel = curDay.resolvedInBusName || (curDay.resolvedInBusId ? buses.find(b => b.id === Number(curDay.resolvedInBusId))?.name : '');
                     const autoOutBusLabel = curDay.resolvedOutBusName || (curDay.resolvedOutBusId ? buses.find(b => b.id === Number(curDay.resolvedOutBusId))?.name : '');
+
+                    const setDayBoardingType = (nextType) => {
+                      setStudentForm(prev => {
+                        const curObj = prev.weeklySchedules?.[scheduleDayTab] || {};
+                        const nextCur = {
+                          ...curObj,
+                          boardingType: nextType,
+                          enabled: nextType !== 'NONE',
+                          inEnabled: nextType === 'BOTH' || nextType === 'MORNING_ONLY',
+                          outEnabled: nextType === 'BOTH' || nextType === 'AFTERNOON_ONLY',
+                        };
+                        const nextWeekly = { ...prev.weeklySchedules, [scheduleDayTab]: nextCur };
+                        const overall = deriveOverallBoardingType(nextWeekly);
+                        return {
+                          ...prev,
+                          boardingType: overall,
+                          isNotRiding: overall === 'NONE',
+                          weeklySchedules: nextWeekly,
+                        };
+                      });
+                    };
 
                     const updateDay = (field, val) => {
                       setStudentForm(prev => {
@@ -10232,62 +10266,106 @@ const parseKindergartenExcelSheet = (sheet) => {
 
                     return (
                       <div className="space-y-2.5">
-                        <div className="flex items-center justify-between">
-                          <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 cursor-pointer select-none">
-                            <input
-                              type="checkbox"
-                              checked={curDay.enabled !== false}
-                              onChange={e => updateDay('enabled', e.target.checked)}
-                              className="w-3.5 h-3.5 text-blue-600 rounded border-slate-300 focus:ring-blue-500 cursor-pointer"
-                            />
-                            <span>{scheduleDayTab === 'MON' ? '월' : scheduleDayTab === 'TUE' ? '화' : scheduleDayTab === 'WED' ? '수' : scheduleDayTab === 'THU' ? '목' : '금'}요일 등교 및 운행</span>
-                          </label>
-                          {isMon && (
-                            <span className="text-[11px] text-blue-600 font-bold">
-                              월요일 작성 시 화~금 자동 반영 (다른 요일 탭에서 개별 변경 가능)
-                            </span>
-                          )}
+                        {/* 요일별 탑승 구분 선택 (등·하원 모두 / 등원만 / 하원만 / 차량 미탑승) */}
+                        <div className="flex items-center justify-between flex-wrap gap-2">
+                          <span className="text-xs font-extrabold text-slate-700">
+                            {dayKorLabel}요일 탑승 구분
+                          </span>
+                          <div className="flex items-center bg-white p-0.5 rounded-lg border border-slate-200 shadow-2xs">
+                            <button
+                              type="button"
+                              onClick={() => setDayBoardingType('BOTH')}
+                              className={`px-2 py-1 rounded text-[11px] font-bold transition-all cursor-pointer ${
+                                curDayBType === 'BOTH'
+                                  ? 'bg-blue-600 text-white shadow-2xs'
+                                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                              }`}
+                            >
+                              등·하원 모두 탑승
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDayBoardingType('MORNING_ONLY')}
+                              className={`px-2 py-1 rounded text-[11px] font-bold transition-all cursor-pointer ${
+                                curDayBType === 'MORNING_ONLY'
+                                  ? 'bg-amber-600 text-white shadow-2xs'
+                                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                              }`}
+                            >
+                              등원만 탑승
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDayBoardingType('AFTERNOON_ONLY')}
+                              className={`px-2 py-1 rounded text-[11px] font-bold transition-all cursor-pointer ${
+                                curDayBType === 'AFTERNOON_ONLY'
+                                  ? 'bg-indigo-600 text-white shadow-2xs'
+                                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                              }`}
+                            >
+                              하원만 탑승
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDayBoardingType('NONE')}
+                              className={`px-2 py-1 rounded text-[11px] font-bold transition-all cursor-pointer ${
+                                curDayBType === 'NONE'
+                                  ? 'bg-slate-700 text-white shadow-2xs'
+                                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                              }`}
+                            >
+                              차량 미탑승
+                            </button>
+                          </div>
                         </div>
 
-                        {curDay.enabled === false ? (
+                        {isDayOff ? (
                           <div className="p-3 text-center text-xs font-bold text-slate-500 bg-slate-100 rounded-lg border border-slate-200">
-                            해당 요일은 등원/하원 차량 운행을 하지 않는 날입니다 (미등교).
+                            {dayKorLabel}요일은 셔틀 차량을 이용하지 않는 날입니다 (차량 미탑승).
                           </div>
                         ) : (
                           <div className="grid grid-cols-2 gap-3 items-stretch">
                             {/* 등원 컬럼 */}
                             <div className="min-w-0 bg-white p-3 rounded-lg border border-slate-200 flex flex-col gap-2.5">
                               <div className="flex items-center justify-between gap-2 min-h-[20px]">
-                                <label className="flex items-center gap-1.5 text-xs font-extrabold text-amber-700 whitespace-nowrap cursor-pointer select-none">
-                                  <input
-                                    type="checkbox"
-                                    disabled={studentForm.boardingType === 'AFTERNOON_ONLY' || studentForm.boardingType === 'NONE' || studentForm.isNotRiding}
-                                    checked={curDay.inEnabled !== false && studentForm.boardingType !== 'AFTERNOON_ONLY' && studentForm.boardingType !== 'NONE' && !studentForm.isNotRiding}
-                                    onChange={e => updateDay('inEnabled', e.target.checked)}
-                                    className="w-3.5 h-3.5 text-amber-600 rounded border-slate-300 cursor-pointer"
-                                  />
-                                  <span>등원 (승차)</span>
-                                </label>
-                                {studentForm.address && (
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="text-xs font-extrabold text-amber-700 whitespace-nowrap">등원 (승차)</span>
+                                  {!isMorningDisabled && autoInBusLabel && (
+                                    <span className="text-[10px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded whitespace-nowrap">
+                                      {autoInBusLabel} 자동배정
+                                    </span>
+                                  )}
+                                </div>
+                                {!isMorningDisabled && studentForm.address && (
                                   <button
                                     type="button"
                                     onClick={() => updateDay('inLocation', studentForm.address)}
                                     className="text-[10px] text-slate-500 hover:text-blue-600 underline cursor-pointer whitespace-nowrap shrink-0"
                                   >
-                                    도로명 주소 복사
+                                    거주지 복사
                                   </button>
                                 )}
                               </div>
                               <div className="min-w-0">
-                                <label className="block text-[11px] font-semibold text-slate-600 mb-1 leading-tight">승차지 위치 (요일별 다른 주소 가능)</label>
-                                <input
-                                  type="text"
-                                  disabled={isMorningDisabled}
-                                  placeholder={isMorningDisabled ? "등원 미탑승" : "예: 경동대 정문 / 덕계역"}
-                                  value={curDay.inLocation || ''}
-                                  onChange={e => updateDay('inLocation', e.target.value)}
-                                  className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
-                                />
+                                <label className="block text-[11px] font-semibold text-slate-600 mb-1 leading-tight">승차지 위치</label>
+                                <div className="flex gap-1.5">
+                                  <input
+                                    type="text"
+                                    disabled={isMorningDisabled}
+                                    placeholder={isMorningDisabled ? "등원 미탑승" : "예: 경동대 정문 / 덕계역"}
+                                    value={curDay.inLocation || ''}
+                                    onChange={e => updateDay('inLocation', e.target.value)}
+                                    className="flex-1 min-w-0 h-8 px-2.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={isMorningDisabled}
+                                    onClick={() => openPostcodeSearch(addr => updateDay('inLocation', addr))}
+                                    className="h-8 px-2 bg-slate-800 text-white text-[11px] font-semibold rounded-lg hover:bg-slate-700 transition shrink-0 disabled:bg-slate-200 disabled:text-slate-400 cursor-pointer"
+                                  >
+                                    검색
+                                  </button>
+                                </div>
                               </div>
                               <div className="min-w-0">
                                 <label className="block text-[11px] font-semibold text-slate-600 mb-1 leading-tight">탑승 시간</label>
@@ -10300,55 +10378,49 @@ const parseKindergartenExcelSheet = (sheet) => {
                                   className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
                                 />
                               </div>
-                              <div className="min-w-0">
-                                <label className="block text-[11px] font-semibold text-slate-600 mb-1 leading-tight">요일 등원 차량</label>
-                                <select
-                                  disabled={isMorningDisabled}
-                                  value={curDay.inBusId || ''}
-                                  onChange={e => updateDay('inBusId', e.target.value)}
-                                  className="w-full h-8 px-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
-                                >
-                                  <option value="">자동 배정 (위치 기반{autoInBusLabel ? ` · 현재 ${autoInBusLabel}` : ''})</option>
-                                  {sortedBuses.map(b => (
-                                    <option key={b.id} value={String(b.id)}>{b.name}</option>
-                                  ))}
-                                </select>
-                              </div>
                             </div>
 
                             {/* 하원 컬럼 */}
                             <div className="min-w-0 bg-white p-3 rounded-lg border border-slate-200 flex flex-col gap-2.5">
                               <div className="flex items-center justify-between gap-2 min-h-[20px]">
-                                <label className="flex items-center gap-1.5 text-xs font-extrabold text-indigo-700 whitespace-nowrap cursor-pointer select-none">
-                                  <input
-                                    type="checkbox"
-                                    disabled={studentForm.boardingType === 'MORNING_ONLY' || studentForm.boardingType === 'NONE' || studentForm.isNotRiding}
-                                    checked={curDay.outEnabled !== false && studentForm.boardingType !== 'MORNING_ONLY' && studentForm.boardingType !== 'NONE' && !studentForm.isNotRiding}
-                                    onChange={e => updateDay('outEnabled', e.target.checked)}
-                                    className="w-3.5 h-3.5 text-indigo-600 rounded border-slate-300 cursor-pointer"
-                                  />
-                                  <span>하원 (하차)</span>
-                                </label>
-                                {studentForm.address && (
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="text-xs font-extrabold text-indigo-700 whitespace-nowrap">하원 (하차)</span>
+                                  {!isAfternoonDisabled && autoOutBusLabel && (
+                                    <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded whitespace-nowrap">
+                                      {autoOutBusLabel} 자동배정
+                                    </span>
+                                  )}
+                                </div>
+                                {!isAfternoonDisabled && studentForm.address && (
                                   <button
                                     type="button"
                                     onClick={() => updateDay('outLocation', studentForm.address)}
                                     className="text-[10px] text-slate-500 hover:text-blue-600 underline cursor-pointer whitespace-nowrap shrink-0"
                                   >
-                                    도로명 주소 복사
+                                    거주지 복사
                                   </button>
                                 )}
                               </div>
                               <div className="min-w-0">
-                                <label className="block text-[11px] font-semibold text-slate-600 mb-1 leading-tight">하차지 위치 (요일별 다른 주소 가능)</label>
-                                <input
-                                  type="text"
-                                  disabled={isAfternoonDisabled}
-                                  placeholder={isAfternoonDisabled ? "하원 미탑승" : "예: 덕정역 / 태권도학원"}
-                                  value={curDay.outLocation || ''}
-                                  onChange={e => updateDay('outLocation', e.target.value)}
-                                  className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
-                                />
+                                <label className="block text-[11px] font-semibold text-slate-600 mb-1 leading-tight">하차지 위치</label>
+                                <div className="flex gap-1.5">
+                                  <input
+                                    type="text"
+                                    disabled={isAfternoonDisabled}
+                                    placeholder={isAfternoonDisabled ? "하원 미탑승" : "예: 덕정역 / 태권도학원"}
+                                    value={curDay.outLocation || ''}
+                                    onChange={e => updateDay('outLocation', e.target.value)}
+                                    className="flex-1 min-w-0 h-8 px-2.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={isAfternoonDisabled}
+                                    onClick={() => openPostcodeSearch(addr => updateDay('outLocation', addr))}
+                                    className="h-8 px-2 bg-slate-800 text-white text-[11px] font-semibold rounded-lg hover:bg-slate-700 transition shrink-0 disabled:bg-slate-200 disabled:text-slate-400 cursor-pointer"
+                                  >
+                                    검색
+                                  </button>
+                                </div>
                               </div>
                               <div className="min-w-0">
                                 <label className="block text-[11px] font-semibold text-slate-600 mb-1 leading-tight">하차 시간</label>
@@ -10360,20 +10432,6 @@ const parseKindergartenExcelSheet = (sheet) => {
                                   onChange={e => updateDay('outTime', e.target.value)}
                                   className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
                                 />
-                              </div>
-                              <div className="min-w-0">
-                                <label className="block text-[11px] font-semibold text-slate-600 mb-1 leading-tight">요일 하원 차량</label>
-                                <select
-                                  disabled={isAfternoonDisabled}
-                                  value={curDay.outBusId || ''}
-                                  onChange={e => updateDay('outBusId', e.target.value)}
-                                  className="w-full h-8 px-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
-                                >
-                                  <option value="">자동 배정 (위치 기반{autoOutBusLabel ? ` · 현재 ${autoOutBusLabel}` : ''})</option>
-                                  {sortedBuses.map(b => (
-                                    <option key={b.id} value={String(b.id)}>{b.name}</option>
-                                  ))}
-                                </select>
                               </div>
                             </div>
                           </div>
