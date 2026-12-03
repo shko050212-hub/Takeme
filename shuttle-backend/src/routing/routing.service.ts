@@ -3413,10 +3413,12 @@ export class RoutingService implements OnModuleInit {
         // 주소 및 탑승지가 변경되지 않았다면 기존 좌표를 그대로 유지 (동일 정류장 원아 간 좌표 이탈 방지)
         delete parsedRaw['주소입력필요'];
         delete parsedRaw['실패주소'];
-      } else if (trimmedAddress) {
-        // 동일 정류장/주소를 사용하는 기존 원아의 좌표가 있으면 동일 좌표 재사용
+      } else if (nextStopRaw || trimmedAddress) {
+        // 실제 승차지(또는 하차지)를 우선 지오코딩하고, 비어있거나 실패 시 거주지 주소로 폴백
         const sharedCoords = await this.findSharedStopCoords(academy.id, trimmedAddress, nextStopRaw, student.id);
-        const coords = sharedCoords || (await this.geocodeAddress(trimmedAddress));
+        const primaryGeo = nextStopRaw ? await this.geocodeAddress(nextStopRaw) : null;
+        const fallbackGeo = !primaryGeo && trimmedAddress && trimmedAddress !== nextStopRaw ? await this.geocodeAddress(trimmedAddress) : null;
+        const coords = sharedCoords || primaryGeo || fallbackGeo;
         if (coords) {
           student.latitude = coords.lat;
           student.longitude = coords.lng;
@@ -3426,7 +3428,7 @@ export class RoutingService implements OnModuleInit {
           student.latitude = null as any;
           student.longitude = null as any;
           parsedRaw['주소입력필요'] = true;
-          parsedRaw['실패주소'] = trimmedAddress;
+          parsedRaw['실패주소'] = nextStopRaw || trimmedAddress;
         }
       } else {
         student.latitude = null as any;
@@ -3444,6 +3446,14 @@ export class RoutingService implements OnModuleInit {
       parsedRaw['반명'] = student.className;
       parsedRaw['반'] = student.className;
       parsedRaw['학급'] = student.className;
+    }
+    if (data.kindergartenName !== undefined || data.schoolName !== undefined) {
+      const kName = String(data.kindergartenName || data.schoolName || '').trim();
+      if (kName) {
+        parsedRaw['유치원명'] = kName;
+        parsedRaw['소속원명'] = kName;
+        parsedRaw['학교명'] = kName;
+      }
     }
     if (data.age !== undefined) parsedRaw['연령'] = data.age;
     if (data.birthDate !== undefined) {
@@ -3682,19 +3692,20 @@ export class RoutingService implements OnModuleInit {
       lng = undefined;
     }
 
-    if ((lat === undefined || lng === undefined) && (studentData.boardingLocation || studentData.inLocation || studentData.address)) {
+    if ((lat === undefined || lng === undefined) && (studentData.boardingLocation || studentData.inLocation || studentData.dropoffLocation || studentData.outLocation || studentData.address)) {
+      const primaryStop = studentData.boardingLocation || studentData.inLocation || studentData.dropoffLocation || studentData.outLocation;
       const sharedCoords = await this.findSharedStopCoords(
         academy.id,
         studentData.address,
-        studentData.boardingLocation || studentData.inLocation,
+        primaryStop,
       );
       if (sharedCoords) {
         lat = sharedCoords.lat;
         lng = sharedCoords.lng;
       } else {
-        // 도로명 주소 우선 지오코딩 (정류장 별칭 문자열로 인한 좌표 이탈 방지)
-        const primaryAddr = studentData.address || studentData.boardingLocation || studentData.inLocation;
-        const fallbackAddr = studentData.boardingLocation || studentData.inLocation;
+        // 실제 승·하차지 위치를 우선 지오코딩하고, 비어있거나 실패 시 거주지 주소로 폴백
+        const primaryAddr = primaryStop || studentData.address;
+        const fallbackAddr = studentData.address;
         const coords =
           (primaryAddr ? await this.geocodeAddress(primaryAddr) : null) ||
           (fallbackAddr && fallbackAddr !== primaryAddr ? await this.geocodeAddress(fallbackAddr) : null);
@@ -3872,8 +3883,30 @@ export class RoutingService implements OnModuleInit {
     if (!isNotRidingInput && !isMorningOnlyInput) {
       if (studentData.assignedDepartureBusId) {
         depVehicle = vehicles.find(v => v.id === Number(studentData.assignedDepartureBusId)) || null;
-      } else if (isAfternoonOnlyInput && !radiusStatus.isOutside && radiusStatus.matchedVehicle) {
-        depVehicle = radiusStatus.matchedVehicle;
+      } else if (isAfternoonOnlyInput && lat !== undefined && lng !== undefined && vehicles.length > 0 && !radiusStatus.isOutside) {
+        const existingStudents = await this.studentRepository.find({
+          where: { academy: { id: academy.id } },
+          relations: { assignedVehicle: true, assignedDepartureVehicle: true },
+        });
+        const countDepRiders = (vid: number) =>
+          existingStudents.filter(s => !s.isNotRiding && (s.assignedDepartureVehicle?.id || s.assignedVehicle?.id) === vid).length;
+
+        if (radiusStatus.matchedVehicle && countDepRiders(radiusStatus.matchedVehicle.id) < (Number(radiusStatus.matchedVehicle.capacity) || 25)) {
+          depVehicle = radiusStatus.matchedVehicle;
+        } else {
+          let minDist = Infinity;
+          for (const v of vehicles) {
+            if (countDepRiders(v.id) >= (Number(v.capacity) || 25)) continue;
+            const pts = this.parseVehiclePolygon(v.polygonCoordinates);
+            for (const pt of pts) {
+              const dist = this.getDistanceKm(lat, lng, pt[0], pt[1]);
+              if (dist < minDist && dist <= 5.0) {
+                minDist = dist;
+                depVehicle = v;
+              }
+            }
+          }
+        }
       } else if (!isAfternoonOnlyInput) {
         depVehicle = vehicle;
       }
@@ -3891,20 +3924,24 @@ export class RoutingService implements OnModuleInit {
         delete raw['등원차량'];
         delete raw['호차'];
         delete raw['차량'];
+        if (depVehicle) raw['하원차량'] = depVehicle.busNumber;
       }
     }
 
     const student = this.studentRepository.create({
       name: studentData.name,
       adminDisplayName,
+      gender: studentData.gender || raw['성별'] || '',
+      phone: parentPhone || '',
       className: cName,
-      address: studentData.address,
-      boardingLocation: studentData.inLocation || studentData.boardingLocation || studentData.address,
+      address: studentData.address || '',
+      boardingLocation: studentData.inLocation || studentData.boardingLocation || studentData.address || '',
       dropoffLocation,
       latitude: lat,
       longitude: lng,
       isNotRiding,
       allergies: studentData.allergies || studentData.raw?.['알레르기'] || '',
+      teacherMemo: studentData.note || studentData.raw?.['비고'] || '',
       raw,
       assignedVehicle: (isNotRiding || isAfternoonOnlyInput) ? undefined : (vehicle || undefined),
       assignedDepartureVehicle: (isNotRiding || isMorningOnlyInput) ? undefined : (depVehicle || undefined),

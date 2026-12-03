@@ -4742,10 +4742,9 @@ const parseKindergartenExcelSheet = (sheet) => {
       const isMorningOnly = bType === 'MORNING_ONLY';
       const isAfternoonOnly = bType === 'AFTERNOON_ONLY';
 
-      const explicitInBusId = (isNone || isAfternoonOnly) ? null : (studentForm.assignedBusId ? Number(studentForm.assignedBusId) : null);
-      const explicitOutBusId = (isNone || isMorningOnly) ? null : (studentForm.assignedDepartureBusId ? Number(studentForm.assignedDepartureBusId) : null);
-      let assignedBusId = explicitInBusId;
-      let assignedDepartureBusId = explicitOutBusId;
+      // 자동 배차: 등원/하원 배정 차량은 수동 선택 없이 위치·구역·반경 기준으로 자동 매핑
+      let assignedBusId = null;
+      let assignedDepartureBusId = null;
       let isOutsideRadiusUnassigned = false;
 
       // 2. 반경(academyRadiusKm) 및 기존 차량 구역 포함 여부 판별
@@ -4769,18 +4768,18 @@ const parseKindergartenExcelSheet = (sheet) => {
         const radiusCheck = checkSixKmRule({ lat: coords.lat, lng: coords.lng }, buses, academy, academyRadiusKm);
 
         if (matchedBus) {
-          if (!isAfternoonOnly && !explicitInBusId) {
+          if (!isAfternoonOnly) {
             assignedBusId = matchedBus.id;
           }
-          if (!isMorningOnly && !explicitOutBusId) {
+          if (!isMorningOnly) {
             assignedDepartureBusId = matchedBus.id;
           }
-        } else if (radiusCheck.isOutside6km && !explicitInBusId && !explicitOutBusId) {
+        } else if (radiusCheck.isOutside6km) {
           // 반경 초과 & 모든 기존 구역 밖 -> 수동 구역 확장 전까지 구역 외 미배정 유지
           assignedBusId = null;
           assignedDepartureBusId = null;
           isOutsideRadiusUnassigned = true;
-        } else if (!explicitInBusId && !explicitOutBusId) {
+        } else {
           // 반경 이내 & 구역 밖 -> 5km 이내 여유(정원 미만) 차량 탐색 후 확장/배정 (없으면 증차 필요로 null 유지)
           let minDistance = Infinity;
           let nearestAvailBusId = null;
@@ -5073,10 +5072,10 @@ const parseKindergartenExcelSheet = (sheet) => {
       address: student.address || raw['주소'] || raw['실패주소'] || '',
       inLocation: initialWeekly.MON.inLocation || baseInLoc,
       outLocation: initialWeekly.MON.outLocation || baseOutLoc,
-      className: raw['반명'] || raw['반'] || '',
+      className: student.className || raw['반명'] || raw['반'] || '',
       kindergartenName: raw['유치원명'] || raw['소속원명'] || raw['학교명'] || academy?.name || '',
       age: raw['연령'] !== undefined && raw['연령'] !== null ? String(raw['연령']) : (raw['학년'] ? String(raw['학년']) : ''),
-      gender: raw['성별'] || '남',
+      gender: student.gender || raw['성별'] || '남',
       parentName: raw['보호자 성함'] || raw['학부모 성함'] || raw['학부모명'] || raw['보호자1 성함'] || student.parentName || '',
       parentPhone: raw['부모연락처'] || raw['보호자연락처'] || raw['보호자 연락처'] || raw['보호자1 연락처'] || student.parentPhone || '',
       parentRelation: raw['보호자 관계'] || raw['보호자1 관계'] || raw['관계'] || '모',
@@ -5093,7 +5092,7 @@ const parseKindergartenExcelSheet = (sheet) => {
       inTime: initialWeekly.MON.inTime || baseInTime,
       outTime: initialWeekly.MON.outTime || baseOutTime,
       allergies: student.allergies || raw['알레르기'] || '',
-      note: raw['비고'] || '',
+      note: raw['비고'] || student.teacherMemo || '',
       weeklySchedules: initialWeekly
     });
     setShowAddStudentModal(true);
@@ -10442,50 +10441,14 @@ const parseKindergartenExcelSheet = (sheet) => {
                 </div>
               </div>
 
-              {/* Section 4: 배차 및 시간 */}
+              {/* Section 4: 특이사항 및 메모 */}
               <div className="pt-2 border-t border-slate-100">
                 <h4 className="text-xs font-bold text-blue-600 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
                   <span className="w-1.5 h-1.5 rounded-full bg-blue-600"></span>
-                  배차 및 운행 일정 {(studentForm.boardingType === 'NONE' || studentForm.isNotRiding) ? (
-                    <span className="text-xs text-slate-400 font-normal">(도보/자차 등원생 - 배차 제외)</span>
-                  ) : studentForm.boardingType === 'MORNING_ONLY' ? (
-                    <span className="text-xs text-amber-600 font-normal">(등원 전용 탑승)</span>
-                  ) : studentForm.boardingType === 'AFTERNOON_ONLY' ? (
-                    <span className="text-xs text-indigo-600 font-normal">(하원 전용 탑승)</span>
-                  ) : null}
+                  특이사항 및 메모
                 </h4>
-                <div className="grid grid-cols-2 gap-3 mb-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">등원 배정 차량</label>
-                    <select
-                      disabled={studentForm.boardingType === 'AFTERNOON_ONLY' || studentForm.boardingType === 'NONE' || studentForm.isNotRiding}
-                      value={studentForm.assignedBusId}
-                      onChange={e => setStudentForm({ ...studentForm, assignedBusId: e.target.value })}
-                      className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 bg-white disabled:bg-slate-100 disabled:text-slate-400"
-                    >
-                      <option value="">{studentForm.boardingType === 'AFTERNOON_ONLY' ? '등원 미탑승' : '자동 배정 (구역 기반)'}</option>
-                      {sortedBuses.map(b => (
-                        <option key={b.id} value={b.id}>{b.name}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">하원 배정 차량</label>
-                    <select
-                      disabled={studentForm.boardingType === 'MORNING_ONLY' || studentForm.boardingType === 'NONE' || studentForm.isNotRiding}
-                      value={studentForm.assignedDepartureBusId}
-                      onChange={e => setStudentForm({ ...studentForm, assignedDepartureBusId: e.target.value })}
-                      className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 bg-white disabled:bg-slate-100 disabled:text-slate-400"
-                    >
-                      <option value="">{studentForm.boardingType === 'MORNING_ONLY' ? '하원 미탑승' : '등원 차량과 동일 (또는 자동 배정)'}</option>
-                      {sortedBuses.map(b => (
-                        <option key={b.id} value={b.id}>{b.name}</option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
 
-                <div className="mt-3">
+                <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">알레르기 주의사항</label>
                   <input
                     type="text"
