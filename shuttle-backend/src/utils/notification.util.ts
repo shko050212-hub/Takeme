@@ -45,8 +45,8 @@ export function getUserNotificationSettings(user: User): Record<string, boolean 
       chat: settings.chat ?? true,
       notice: settings.notice ?? true,
     };
-  } else if (role === 'TEACHER') {
-    // 지도교사
+  } else if (role === 'TEACHER' || role === 'SHUTTLE_TEACHER') {
+    // 지도교사 / 차량선생님
     return {
       all: settings.all ?? true,
       change_request: settings.change_request ?? true,

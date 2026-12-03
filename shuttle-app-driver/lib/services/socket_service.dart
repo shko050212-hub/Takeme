@@ -23,8 +23,17 @@ class SocketService {
   bool get isConnected => _socket?.connected ?? false;
   int get queuedLocationCount => _offlineLocationQueue.length;
 
+  String? _currentToken;
+
   void connect(String? token) {
-    if (_socket != null && _socket!.connected) return;
+    if (_socket != null && _socket!.connected && _currentToken == token) return;
+    if (_socket != null && _currentToken != token) {
+      try {
+        _socket!.dispose();
+      } catch (_) {}
+      _socket = null;
+    }
+    _currentToken = token;
 
     final options = io_client.OptionBuilder()
         .setTransports(['websocket'])

@@ -211,6 +211,12 @@ export class ApprovalService {
       } catch (err) {
         console.error('[ApprovalService] System notification error:', err);
       }
+    } else if (this.chatService && academyId) {
+      try {
+        await this.chatService.sendSystemNotification(academyId, category, title, content, extra);
+      } catch (err) {
+        console.error('[ApprovalService] Fallback chatService system notification error:', err);
+      }
     }
   }
 
@@ -584,19 +590,29 @@ export class ApprovalService {
   async getClassTodayRequests(callingUser: User) {
     const today = kstDateString();
     const assignedClass = callingUser.assignedClass;
+    const academyId = callingUser.academyId || (callingUser as any).academy?.id;
+    if (!academyId) {
+      return {
+        today,
+        assignedClass: assignedClass || '전체',
+        summary: { total: 0, approved: 0, pending: 0, rejected: 0, absence: 0, individualDismissal: 0, lateness: 0, pickup: 0, noShuttle: 0, oneTimeBoarding: 0 },
+        requests: [],
+      };
+    }
 
     const qb = this.approvalRepo.createQueryBuilder('req')
       .leftJoinAndSelect('req.student', 'student')
       .leftJoinAndSelect('req.requester', 'requester')
       .leftJoinAndSelect('req.targetVehicle', 'targetVehicle')
       .where('req.targetDate = :today', { today })
+      .andWhere('(req.academyId = :academyId OR student.academyId = :academyId)', { academyId })
       .orderBy('req.createdAt', 'DESC');
 
     const allRequests = await qb.getMany();
 
     // 담당 반 필터링
     const classRequests = allRequests.filter(r => {
-      if (!assignedClass) return true;
+      if (!assignedClass) return false;
       const sClass = getStudentClassName(r.student);
       return isSameClass(sClass, assignedClass);
     });
@@ -713,6 +729,7 @@ export class ApprovalService {
         student: { id: studentId },
         targetDate,
         type: ChangeRequestType.ABSENCE,
+        status: In([ApprovalStatus.PENDING, ApprovalStatus.APPROVED]),
       },
     });
     if (req) return true;
@@ -756,14 +773,14 @@ export class ApprovalService {
 
     const todayStr = kstDateString();
 
-    const requests = await this.approvalRepo.find({
-      where: [
-        { student: { id: student.id }, targetDate: todayStr, type: ChangeRequestType.ABSENCE },
-        { student: { id: student.id }, type: ChangeRequestType.ABSENCE, status: ApprovalStatus.PENDING },
-        { student: { id: student.id }, type: ChangeRequestType.ABSENCE, status: ApprovalStatus.APPROVED },
-        ...(requestId ? [{ id: requestId }] : []),
-      ],
-    });
+    const requests = requestId
+      ? await this.approvalRepo.find({ where: { id: requestId, student: { id: student.id } } })
+      : await this.approvalRepo.find({
+          where: [
+            { student: { id: student.id }, targetDate: todayStr, type: ChangeRequestType.ABSENCE, status: In([ApprovalStatus.PENDING, ApprovalStatus.APPROVED]) },
+            { student: { id: student.id }, startDate: LessThanOrEqual(todayStr), endDate: MoreThanOrEqual(todayStr), type: ChangeRequestType.ABSENCE, status: In([ApprovalStatus.PENDING, ApprovalStatus.APPROVED]) },
+          ],
+        });
 
     for (const req of requests) {
       if (this.chatService) {
@@ -781,10 +798,15 @@ export class ApprovalService {
       }
     }
 
-    await this.overrideRepo.delete({
-      student: { id: student.id },
-      overrideType: OverrideType.ABSENCE,
-    });
+    if (!requestId) {
+      await this.overrideRepo.createQueryBuilder()
+        .delete()
+        .from(ScheduleOverride)
+        .where('"studentId" = :stId', { stId: student.id })
+        .andWhere('"overrideType" = :ovType', { ovType: OverrideType.ABSENCE })
+        .andWhere('"startDate" <= :today AND "endDate" >= :today', { today: todayStr })
+        .execute();
+    }
 
     // Student raw 결석 데이터 롤백
     let rawObj: any = {};
@@ -863,19 +885,17 @@ export class ApprovalService {
       OverrideType.CHANGE_LOCATION,
     ];
 
-    const whereConditions: any[] = [
-      { student: { id: student.id }, targetDate: todayStr, type: In(targetTypes) },
-      { student: { id: student.id }, startDate: todayStr, type: In(targetTypes) },
-      { student: { id: student.id }, type: In(targetTypes), status: ApprovalStatus.PENDING },
-      { student: { id: student.id }, type: In(targetTypes), status: ApprovalStatus.APPROVED },
-    ];
-    if (requestId) {
-      whereConditions.push({ id: requestId });
-    }
+    const requests = requestId
+      ? await this.approvalRepo.find({ where: { id: requestId, student: { id: student.id } } })
+      : await this.approvalRepo.find({
+          where: [
+            { student: { id: student.id }, targetDate: todayStr, type: In(targetTypes), status: In([ApprovalStatus.PENDING, ApprovalStatus.APPROVED]) },
+            { student: { id: student.id }, startDate: LessThanOrEqual(todayStr), endDate: MoreThanOrEqual(todayStr), type: In(targetTypes), status: In([ApprovalStatus.PENDING, ApprovalStatus.APPROVED]) },
+          ],
+        });
 
-    const requests = await this.approvalRepo.find({
-      where: whereConditions,
-    });
+    const cancelledTypes = new Set<string>(requests.map(r => r.type));
+    const cancelledToday = !requestId || requests.some(r => (r.targetDate || r.startDate) === todayStr);
 
     for (const req of requests) {
       if (this.chatService) {
@@ -893,81 +913,86 @@ export class ApprovalService {
       }
     }
 
-    await this.overrideRepo.createQueryBuilder()
-      .delete()
-      .from(ScheduleOverride)
-      .where('"studentId" = :stId', { stId: student.id })
-      .andWhere('"overrideType" IN (:...types)', { types: targetOverrideTypes })
-      .execute();
+    if (!requestId) {
+      await this.overrideRepo.createQueryBuilder()
+        .delete()
+        .from(ScheduleOverride)
+        .where('"studentId" = :stId', { stId: student.id })
+        .andWhere('"overrideType" IN (:...types)', { types: targetOverrideTypes })
+        .andWhere('"startDate" <= :today AND "endDate" >= :today', { today: todayStr })
+        .execute();
+    }
 
-    // Student raw 임시 탑승 메타데이터 및 상태 완전 롤백
+    // Student raw 임시 탑승 메타데이터 롤백 (원래 정규 탑승 원아의 차량/시간표는 절대 훼손하지 않음)
     let rawObj: any = {};
     try {
       rawObj = typeof student.raw === 'string' ? JSON.parse(student.raw) : (student.raw || {});
     } catch (_) { rawObj = {}; }
     if (!rawObj || typeof rawObj !== 'object') rawObj = {};
 
-    delete rawObj.isTemporaryRide;
-    delete rawObj.temporaryRideDate;
-    delete rawObj.rideType;
-    delete rawObj.isTemporaryLocation;
-    delete rawObj.tempRide;
-    delete rawObj['일일탑승지'];
-    delete rawObj['임시탑승'];
-    delete rawObj['변동사유'];
-    delete rawObj['사유'];
-    delete rawObj['oneTimeType'];
-    delete rawObj['isOneTimeRide'];
-    delete rawObj['approvalStatus'];
-    delete rawObj['paymentStatus'];
-    delete rawObj['dailyBoardingLocation'];
-    delete rawObj['dailyDropoffLocation'];
+    const wasOneTimeBoarding = cancelledTypes.has(ChangeRequestType.ONE_TIME_BOARDING) || Boolean(rawObj.isTemporaryRide);
 
-    if (rawObj.originalIsNotRiding !== undefined) {
-      student.isNotRiding = Boolean(rawObj.originalIsNotRiding);
-      delete rawObj.originalIsNotRiding;
-    } else {
-      student.isNotRiding = true;
-    }
+    if (cancelledToday && wasOneTimeBoarding) {
+      delete rawObj.isTemporaryRide;
+      delete rawObj.temporaryRideDate;
+      delete rawObj.rideType;
+      delete rawObj.isTemporaryLocation;
+      delete rawObj.tempRide;
+      delete rawObj['일일탑승지'];
+      delete rawObj['임시탑승'];
+      delete rawObj['변동사유'];
+      delete rawObj['사유'];
+      delete rawObj['oneTimeType'];
+      delete rawObj['isOneTimeRide'];
+      delete rawObj['approvalStatus'];
+      delete rawObj['paymentStatus'];
+      delete rawObj['dailyBoardingLocation'];
+      delete rawObj['dailyDropoffLocation'];
 
-    if (rawObj.originalBoardingLocation !== undefined) {
-      student.boardingLocation = rawObj.originalBoardingLocation;
-      delete rawObj.originalBoardingLocation;
-    }
-    if (rawObj.originalLatitude !== undefined && rawObj.originalLatitude !== null) {
-      student.latitude = Number(rawObj.originalLatitude);
-      delete rawObj.originalLatitude;
-    }
-    if (rawObj.originalLongitude !== undefined && rawObj.originalLongitude !== null) {
-      student.longitude = Number(rawObj.originalLongitude);
-      delete rawObj.originalLongitude;
-    }
-    if (rawObj.originalAddress !== undefined && rawObj.originalAddress !== null) {
-      student.address = rawObj.originalAddress;
-      delete rawObj.originalAddress;
-    }
-    if (rawObj.originalAssignedVehicleId !== undefined) {
-      if (rawObj.originalAssignedVehicleId) {
-        student.assignedVehicle = { id: rawObj.originalAssignedVehicleId } as any;
-      } else {
-        student.assignedVehicle = null;
+      if (rawObj.originalIsNotRiding !== undefined) {
+        student.isNotRiding = Boolean(rawObj.originalIsNotRiding);
+        delete rawObj.originalIsNotRiding;
+      } else if (cancelledTypes.has(ChangeRequestType.ONE_TIME_BOARDING) && !student.assignedVehicle) {
+        student.isNotRiding = true;
       }
-      delete rawObj.originalAssignedVehicleId;
+
+      if (rawObj.originalBoardingLocation !== undefined) {
+        student.boardingLocation = rawObj.originalBoardingLocation;
+        delete rawObj.originalBoardingLocation;
+      }
+      if (rawObj.originalLatitude !== undefined && rawObj.originalLatitude !== null) {
+        student.latitude = Number(rawObj.originalLatitude);
+        delete rawObj.originalLatitude;
+      }
+      if (rawObj.originalLongitude !== undefined && rawObj.originalLongitude !== null) {
+        student.longitude = Number(rawObj.originalLongitude);
+        delete rawObj.originalLongitude;
+      }
+      if (rawObj.originalAddress !== undefined && rawObj.originalAddress !== null) {
+        student.address = rawObj.originalAddress;
+        delete rawObj.originalAddress;
+      }
+      if (rawObj.originalAssignedVehicleId !== undefined) {
+        student.assignedVehicle = rawObj.originalAssignedVehicleId ? ({ id: rawObj.originalAssignedVehicleId } as any) : null;
+        delete rawObj.originalAssignedVehicleId;
+      }
+
+      if (student.isNotRiding) {
+        student.assignedVehicle = null;
+        student.assignedDepartureVehicle = null;
+        student.boardStatus = 'SELF_PICKUP';
+      } else {
+        student.boardStatus = 'WAITING';
+      }
+    } else if (cancelledToday) {
+      // ABSENCE / PICKUP / LATENESS / CHANGE_LOCATION 등의 당일 취소는 영구 차량 배정 유지
+      delete rawObj.isTemporaryLocation;
+      delete rawObj['일일탑승지'];
+      if (student.boardStatus === 'ABSENT') {
+        student.boardStatus = student.isNotRiding ? 'SELF_PICKUP' : 'WAITING';
+      }
     }
 
-    if (student.isNotRiding) {
-      student.assignedVehicle = null;
-      student.assignedDepartureVehicle = null;
-      student.boardStatus = 'SELF_PICKUP';
-      await this.studentRepo.query(
-        `UPDATE student_schedules SET "assignedVehicleId" = NULL WHERE "studentId" = $1`,
-        [student.id],
-      ).catch(() => {});
-    } else {
-      student.boardStatus = 'WAITING';
-    }
-
-    student.approvalStatus = 'NONE';
     student.raw = rawObj;
     await this.studentRepo.save(student);
 
@@ -1009,14 +1034,24 @@ export class ApprovalService {
     const req = await this.approvalRepo.findOne({
       where: { id: requestId },
       relations: {
-        student: { academy: true, parentUser: true, assignedVehicle: true },
-        targetVehicle: true,
+        student: { academy: true, parentUser: true, assignedVehicle: { driverUser: true } },
+        targetVehicle: { driverUser: true },
         requester: true,
         academy: true,
       },
     });
 
     if (!req) throw new NotFoundException('신청 정보를 찾을 수 없습니다.');
+
+    const targetAcademyId = req.academy?.id || req.student?.academy?.id;
+    if (
+      callingUser.role !== UserRole.SUPER_ADMIN &&
+      callingUser.academyId &&
+      targetAcademyId &&
+      Number(callingUser.academyId) !== Number(targetAcademyId)
+    ) {
+      throw new ForbiddenException('타 기관의 통학 신청은 처리할 수 없습니다.');
+    }
 
     if (req.status !== ApprovalStatus.PENDING) {
       throw new BadRequestException('이미 처리된 신청입니다.');
@@ -1028,7 +1063,7 @@ export class ApprovalService {
 
     const targetDate = req.targetDate || req.startDate || kstDateString();
     const student = req.student;
-    const academyId = req.academy?.id || student?.academy?.id || callingUser.academyId;
+    const academyId = targetAcademyId || callingUser.academyId;
 
     req.status = decision;
     req.processedBy = callingUser;
@@ -1050,9 +1085,6 @@ export class ApprovalService {
           delete rawObj['일일탑승지'];
           delete rawObj['임시탑승'];
           student.raw = rawObj;
-        }
-        if (student.approvalStatus === 'PENDING') {
-          student.approvalStatus = 'NONE';
         }
         await this.studentRepo.save(student).catch(() => {});
       }
@@ -1115,25 +1147,26 @@ export class ApprovalService {
         if (student.boardStatus === 'ABSENT' || overrideType === OverrideType.ONE_TIME_BOARDING) {
           student.boardStatus = 'WAITING';
         }
-        if (overrideType === OverrideType.ONE_TIME_BOARDING || overrideType === OverrideType.CHANGE_LOCATION) {
+        if (overrideType === OverrideType.ONE_TIME_BOARDING) {
+          if (rawObj.originalIsNotRiding === undefined) {
+            rawObj.originalIsNotRiding = Boolean(student.isNotRiding);
+          }
+          if (rawObj.originalBoardingLocation === undefined) {
+            rawObj.originalBoardingLocation = student.boardingLocation || null;
+          }
+          if (rawObj.originalAssignedVehicleId === undefined) {
+            rawObj.originalAssignedVehicleId = student.assignedVehicle?.id || null;
+          }
           student.isNotRiding = false;
           rawObj.isTemporaryRide = true;
           rawObj.temporaryRideDate = targetDate;
           rawObj.isTemporaryLocation = true;
           if (req.newAddress || req.address) {
             rawObj['일일탑승지'] = req.newAddress || req.address;
-            rawObj['하차지'] = req.newAddress || req.address;
           }
           student.raw = rawObj;
         }
         await this.studentRepo.save(student);
-
-        if (resolvedVehicleId) {
-          await this.studentRepo.query(
-            `UPDATE student_schedules SET "assignedVehicleId" = $1 WHERE "studentId" = $2`,
-            [resolvedVehicleId, student.id]
-          ).catch(() => {});
-        }
       }
 
       // 위치 변동은 승인한 그 날짜에만 적용한다 (위의 ScheduleOverride).
@@ -1304,14 +1337,12 @@ export class ApprovalService {
     // 원장/관리자: 모든 일정 반 구분 없이 전체 열람 (특정 반 선택 시 필터링)
     if (callingUser.role === UserRole.PARENT) {
       holidayQb.andWhere("h.type != 'STAFF_LEAVE'");
-      const whereConditions: any[] = [
-        { parentUser: { id: callingUser.id } },
-        { studentUser: { id: callingUser.id } },
-      ];
-      if (callingUser.phone) {
-        whereConditions.push({ phone: callingUser.phone });
-      }
-      const parentStudents = await this.studentRepo.find({ where: whereConditions });
+      const parentStudents = await this.studentRepo.find({
+        where: [
+          { parentUser: { id: callingUser.id } },
+          { studentUser: { id: callingUser.id } },
+        ],
+      });
       const childClasses = Array.from(new Set(parentStudents.map(s => s.className).filter(Boolean)));
       if (childClasses.length > 0) {
         holidayQb.andWhere('(h.targetClass IS NULL OR h.targetClass IN (:...childClasses))', { childClasses });
@@ -1351,9 +1382,8 @@ export class ApprovalService {
     // 차량선생님/기사: 담당 차량 또는 담당 학생들만
     // 원장/관리자: 전체 학생 (반별 필터 선택 시 해당 반만)
     if (callingUser.role === UserRole.PARENT) {
-      overrideQb.andWhere('(student.parentUserId = :uid OR student.studentUserId = :uid OR student.phone = :uphone)', {
+      overrideQb.andWhere('(student.parentUserId = :uid OR student.studentUserId = :uid)', {
         uid: callingUser.id,
-        uphone: callingUser.phone || '',
       });
     } else if (callingUser.role === UserRole.HOMEROOM_TEACHER && callingUser.assignedClass) {
       overrideQb.andWhere('student.className = :myClass', { myClass: callingUser.assignedClass });
@@ -1368,15 +1398,6 @@ export class ApprovalService {
       overrideQb.andWhere('student.className = :cName', { cName: query.className });
     }
 
-    // 원장 결석/변동 학생 검색 기능
-    if (query.search && query.search.trim()) {
-      const sTerm = `%${query.search.trim()}%`;
-      overrideQb.andWhere(
-        '(student.name LIKE :sTerm OR student.adminDisplayName LIKE :sTerm OR student.phone LIKE :sTerm OR student.className LIKE :sTerm OR o.reason LIKE :sTerm)',
-        { sTerm }
-      );
-    }
-
     if (query.vehicleId) {
       overrideQb.andWhere('(student.assignedVehicleId = :vId OR o.newVehicleId = :vId)', { vId: parseInt(query.vehicleId, 10) });
     }
@@ -1384,7 +1405,26 @@ export class ApprovalService {
       overrideQb.andWhere('student.id = :sId', { sId: parseInt(query.studentId, 10) });
     }
 
-    const overrides = await overrideQb.getMany();
+    let overrides = await overrideQb.getMany();
+
+    // 원장 결석/변동 학생 검색 (암호화된 phone 컬럼도 복호화된 JS 값으로 검색 지원)
+    if (query.search && query.search.trim()) {
+      const term = query.search.trim().toLowerCase();
+      const termDigits = term.replace(/\D/g, '');
+      overrides = overrides.filter(o => {
+        const st = o.student;
+        const phoneStr = String(st?.phone || '').toLowerCase();
+        const phoneDigits = phoneStr.replace(/\D/g, '');
+        return (
+          String(st?.name || '').toLowerCase().includes(term) ||
+          String(st?.adminDisplayName || '').toLowerCase().includes(term) ||
+          String(st?.className || '').toLowerCase().includes(term) ||
+          String(o.reason || '').toLowerCase().includes(term) ||
+          phoneStr.includes(term) ||
+          (termDigits.length >= 3 && phoneDigits.includes(termDigits))
+        );
+      });
+    }
 
     // 개인정보 보호: 관리자, 담당 담임교사 외에는 전화번호/생년월일 마스킹
     const canViewSensitive =
@@ -1548,6 +1588,7 @@ export class ApprovalService {
       UserRole.DESK_STAFF,
       UserRole.HOMEROOM_TEACHER,
       UserRole.TEACHER,
+      UserRole.SHUTTLE_TEACHER,
     ];
     if (!allowed.includes(callingUser.role as UserRole)) {
       throw new ForbiddenException('일정을 삭제할 수 있는 권한이 없습니다.');
@@ -1556,7 +1597,16 @@ export class ApprovalService {
     const event = await this.holidayRepo.findOne({ where: { id: eventId }, relations: { academy: true } });
     if (!event) throw new NotFoundException('일정을 찾을 수 없습니다.');
 
-    if (callingUser.role === UserRole.TEACHER && event.targetClass && event.targetClass !== callingUser.assignedClass) {
+    if (
+      callingUser.role !== UserRole.SUPER_ADMIN &&
+      callingUser.academyId &&
+      event.academy?.id &&
+      Number(callingUser.academyId) !== Number(event.academy.id)
+    ) {
+      throw new ForbiddenException('타 기관의 일정은 삭제할 수 없습니다.');
+    }
+
+    if ((callingUser.role === UserRole.TEACHER || callingUser.role === UserRole.SHUTTLE_TEACHER) && event.targetClass && event.targetClass !== callingUser.assignedClass) {
       throw new ForbiddenException('담당 반의 일정만 삭제할 수 있습니다.');
     }
 

@@ -118,8 +118,9 @@ class _ChangeRequestModalState extends State<ChangeRequestModal> {
       context,
       MaterialPageRoute(builder: (_) => const DaumPostcodeScreen()),
     );
-    if (result != null && mounted) {
+    if (result != null && result['closed'] != true && mounted) {
       final roadAddress = result['roadAddress']?.toString() ?? result['address']?.toString() ?? '';
+      if (roadAddress.isEmpty) return;
       final buildingName = result['buildingName']?.toString() ?? '';
       final extra = buildingName.isNotEmpty ? ' ($buildingName)' : '';
       setState(() {

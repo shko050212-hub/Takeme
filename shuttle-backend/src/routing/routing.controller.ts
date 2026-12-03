@@ -74,7 +74,11 @@ export class RoutingController {
     @Query('date') date: string,
     @Query('vehicleId') vehicleId: string,
   ) {
-    return this.routingService.getDailyLogs(date, Number(vehicleId));
+    const parsedVid = Number(vehicleId);
+    if (!parsedVid || Number.isNaN(parsedVid)) {
+      throw new BadRequestException('유효한 차량 ID(vehicleId)가 필요합니다.');
+    }
+    return this.routingService.getDailyLogs(date, parsedVid);
   }
 
   @Post('generate-auth-code')
@@ -108,9 +112,40 @@ export class RoutingController {
     return this.routingService.revokeStaff(body.vehicleId, body.role);
   }
 
+  @Post('approve-teacher')
+  async approveTeacher(
+    @Req() req: any,
+    @Body() body: { teacherId: number; academyId?: number },
+    @Headers('x-academy-id') academyIdHeader?: string,
+    @Headers('x-user-id') userIdHeader?: string,
+  ) {
+    const { academyId, userId } = this.resolveAcademyContext(req, body?.academyId || academyIdHeader, userIdHeader);
+    return this.routingService.approveTeacher(Number(body.teacherId), academyId, userId);
+  }
+
   @Post('revoke-teacher')
   async revokeTeacher(@Body() body: { teacherId: number }) {
     return this.routingService.revokeTeacher(Number(body.teacherId));
+  }
+
+  @Post('staff/pre-register')
+  async preRegisterStaff(
+    @Req() req: any,
+    @Body() body: {
+      role: 'DRIVER' | 'SHUTTLE_TEACHER' | 'HOMEROOM_TEACHER';
+      name: string;
+      phone: string;
+      birthDate?: string;
+      vehicleId?: number;
+      plateNumber?: string;
+      assignedClass?: string;
+      academyId?: number;
+    },
+    @Headers('x-academy-id') academyIdHeader?: string,
+    @Headers('x-user-id') userIdHeader?: string,
+  ) {
+    const { academyId, userId } = this.resolveAcademyContext(req, body?.academyId || academyIdHeader, userIdHeader);
+    return this.routingService.preRegisterStaff(body, academyId, userId);
   }
 
   @Post('setup-academy')
@@ -584,10 +619,12 @@ export class RoutingController {
   @Post('students/batch-update')
   async batchUpdateStudents(
     @Body('students') students: any[],
-    @Body('academyId') academyId?: number,
+    @Body('academyId') academyIdBody?: number,
     @Req() req?: any,
+    @Headers('x-academy-id') academyIdHeader?: string,
+    @Headers('x-user-id') userIdHeader?: string,
   ) {
-    const userId = req?.user?.sub ? Number(req.user.sub) : undefined;
+    const { academyId, userId } = this.resolveAcademyContext(req, academyIdBody || academyIdHeader, userIdHeader);
     return this.routingService.batchUpdateStudents(students || [], academyId, userId);
   }
 
@@ -691,7 +728,6 @@ export class RoutingController {
     return this.routingService.notifyLegalExpiries(body);
   }
 
-  @SetMetadata('isPublic', true)
   @Post('students/reset-absent')
   async resetAllAbsentStudents() {
     return this.routingService.resetAllAbsentStudents();

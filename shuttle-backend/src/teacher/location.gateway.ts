@@ -333,12 +333,14 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
   }) {
     if (!this.server) return;
     if (data.academyId) {
-      this.server.to(academyAdminRoom(data.academyId)).emit('changeRequestDecided', data.request);
-      this.server.to(academyStaffRoom(data.academyId)).emit('changeRequestDecided', data.request);
-      this.server.to(`academy_${data.academyId}`).emit('changeRequestDecided', data.request);
-      this.server.to(academyAdminRoom(data.academyId)).emit('studentStatusChanged', data.request);
-      this.server.to(academyStaffRoom(data.academyId)).emit('studentStatusChanged', data.request);
-      this.server.to(`academy_${data.academyId}`).emit('studentStatusChanged', data.request);
+      this.server
+        .to(academyAdminRoom(data.academyId))
+        .to(academyStaffRoom(data.academyId))
+        .emit('changeRequestDecided', data.request);
+      this.server
+        .to(academyAdminRoom(data.academyId))
+        .to(academyStaffRoom(data.academyId))
+        .emit('studentStatusChanged', data.request);
 
       const studentName = data.request?.student?.adminDisplayName || data.request?.student?.name || '원아';
       const decisionKr = data.request?.decision === 'APPROVED' ? '승인' : '반려';
@@ -359,7 +361,7 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       this.server.to(`vehicle_${data.vehicleId}`).emit('routeUpdated', { vehicleId: data.vehicleId });
       void this.emitToVehicleStaff(data.vehicleId, 'changeRequestDecided', data.request);
       const stName = data.request?.studentName || '원아';
-      const reqType = data.request?.type === 'ABSENT' ? '결석' : '탑승지 변경';
+      const reqType = data.request?.typeKr || (data.request?.type === 'ABSENCE' || data.request?.type === 'ABSENT' ? '결석' : '통학 변동');
       void this.emitToVehicleStaff(data.vehicleId, 'notificationReceived', {
         type: 'SCHEDULE_CHANGE',
         title: '원아 일정 변동 알림',
@@ -385,12 +387,14 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
    */
   broadcastChangeRequestCancelled(academyId: number, data: { studentId: number; studentName?: string; requestId?: number; boardStatus?: string; isNotRiding?: boolean }) {
     if (!this.server || !academyId) return;
-    this.server.to(`academy_${academyId}`).emit('changeRequestCancelled', data);
-    this.server.to(academyAdminRoom(academyId)).emit('changeRequestCancelled', data);
-    this.server.to(academyStaffRoom(academyId)).emit('changeRequestCancelled', data);
-    this.server.to(`academy_${academyId}`).emit('studentStatusChanged', data);
-    this.server.to(academyAdminRoom(academyId)).emit('studentStatusChanged', data);
-    this.server.to(academyStaffRoom(academyId)).emit('studentStatusChanged', data);
+    this.server
+      .to(academyAdminRoom(academyId))
+      .to(academyStaffRoom(academyId))
+      .emit('changeRequestCancelled', data);
+    this.server
+      .to(academyAdminRoom(academyId))
+      .to(academyStaffRoom(academyId))
+      .emit('studentStatusChanged', data);
     this.broadcastRouteUpdated(academyId);
   }
 
@@ -410,21 +414,17 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     this.server.to(`academy_${academyId}`).emit('mediaDeleted', { id: mediaId });
   }
 
-  /** 경로/탑승지/유치원 변경 알림 (해당 기관 방에만 전송) */
+  /** 경로/탑승지/유치원 변경 알림 (해당 기관 방에만 전송 — 중복 방 수신 방지) */
   broadcastRouteUpdated(academyId?: number) {
     if (this.server && academyId) {
-      this.server.to(academyStaffRoom(academyId)).emit('routeUpdated', {
-        academyId,
-        timestamp: new Date().toISOString(),
-      });
-      this.server.to(academyAdminRoom(academyId)).emit('routeUpdated', {
-        academyId,
-        timestamp: new Date().toISOString(),
-      });
-      this.server.to(`academy_${academyId}`).emit('routeUpdated', {
-        academyId,
-        timestamp: new Date().toISOString(),
-      });
+      this.server
+        .to(academyStaffRoom(academyId))
+        .to(academyAdminRoom(academyId))
+        .to(`academy_${academyId}`)
+        .emit('routeUpdated', {
+          academyId,
+          timestamp: new Date().toISOString(),
+        });
     }
   }
 
@@ -526,7 +526,7 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     if (data.vehicleId) {
       const room = `vehicle_${data.vehicleId}`;
       // 기사 네비게이션 TTS 음성 안내
-      this.server.to(room).emit('driverTts', {
+      this.server.to(room).emit('driverTTS', {
         message: `${data.vehicleName} 모든 원아가 탑승을 완료했습니다. 안전 운행해 주세요.`,
       });
       // 기사 네비게이션 "출발 가능" 배너 알림
@@ -650,7 +650,7 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
 
     if (!academyId) {
       if (user?.role === 'SUPER_ADMIN') {
-        const firstAcademy = await this.userRepository.manager.query(`SELECT id FROM academy ORDER BY id ASC LIMIT 1`);
+        const firstAcademy = await this.userRepository.manager.query(`SELECT id FROM academies ORDER BY id ASC LIMIT 1`);
         if (firstAcademy && firstAcademy.length > 0) {
           academyId = Number(firstAcademy[0].id);
         }

@@ -423,10 +423,18 @@ class _StaffDashboardScreenState extends State<StaffDashboardScreen> {
       } else {
         _flutterTts.speak('${student.name} 원아 탑승 완료');
         // 해당 정류장에 남은 대기 원아가 없으면 기사님께 정류장 완료 및 출발 신호 전송
-        final stop = student.boardingLocation;
+        final stop = _activeDirection == 'AFTERNOON'
+            ? (student.dropoffLocation ?? student.boardingLocation)
+            : student.boardingLocation;
         if (stop != null && stop.isNotEmpty) {
-          final hasWaiting = _students.any((s) => s.id != student.id && s.boardingLocation == stop && _canBoard(s));
-          if (!hasWaiting) {
+          final atStop = _students.where((s) {
+            final sStop = _activeDirection == 'AFTERNOON'
+                ? (s.dropoffLocation ?? s.boardingLocation)
+                : s.boardingLocation;
+            return sStop == stop;
+          }).toList();
+          final hasWaiting = atStop.any((s) => s.id != student.id && _canBoard(s));
+          if (atStop.isNotEmpty && !hasWaiting) {
             unawaited(ApiService().sendReadyToDepart(stopName: stop));
           }
         }

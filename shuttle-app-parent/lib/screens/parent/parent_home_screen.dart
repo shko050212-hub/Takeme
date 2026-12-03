@@ -189,7 +189,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
           loadProblem ??= friendlyError(e);
           return null;
         }),
-        ApiService().getTodaySchedule(user.email, throwOnError: true).catchError((Object e) {
+        ApiService().getTodaySchedule(user.email, studentId: currentChildId, throwOnError: true).catchError((Object e) {
           loadProblem ??= friendlyError(e);
           return null;
         }),
@@ -203,8 +203,9 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
       final schedule = results[1] as Map<String, dynamic>?;
 
       if (mounted) {
+        final prevVehicleId = _routeData?.vehicleId;
         setState(() {
-          if (_routeData?.vehicleId != route?.vehicleId) {
+          if (prevVehicleId != route?.vehicleId) {
             // 차량이 바뀌면(등원↔하원 차량 등) 이전 차량의 도로 경로를 지운다
             _roadPath = null;
             _roadProgress = 0;
@@ -219,13 +220,13 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
 
         if (route?.vehicleId != null) {
           try {
-            if (_routeData?.vehicleId != null && _routeData!.vehicleId != route!.vehicleId) {
-              SocketService().leaveVehicleRoom(_routeData!.vehicleId!);
+            if (prevVehicleId != null && prevVehicleId != route!.vehicleId) {
+              SocketService().leaveVehicleRoom(prevVehicleId);
             }
             SocketService().joinVehicleRoom(route!.vehicleId!);
             final routeVehicleId = route.vehicleId!;
             // 실제 도로 경로: 처음 한 번 불러오고, 기사 앱이 경로를 바꾸면 실시간으로 받는다
-            ApiService().getParentRoutePath().then((data) {
+            ApiService().getParentRoutePath(studentId: currentChildId, direction: _activeTab).then((data) {
               if (!mounted || data == null) return;
               final path = data['path'];
               if (path is List && path.isNotEmpty) {
@@ -373,6 +374,11 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
         try {
           SocketService().onChangeRequestDecided((data) {
             if (!mounted) return;
+            final rawStId = data['studentId'] ?? (data['student'] is Map ? data['student']['id'] : null);
+            final stId = rawStId is num ? rawStId.toInt() : int.tryParse(rawStId?.toString() ?? '');
+            if (stId != null && _children.isNotEmpty && !_children.any((c) => c.id == stId)) {
+              return;
+            }
             _loadUnreadCount();
             final studentName = data['studentName'] ?? '원아';
             final isApproved = data['status'] == 'APPROVED';
@@ -1915,8 +1921,8 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
                                     const SizedBox(height: 2),
                                     Text(
                                       isGohome
-                                          ? '${mapStopDestination ?? "마곡나루역 1번 출구 앞"} (하원 정류장)'
-                                          : (mapStopDestination ?? "마곡나루역 1번 출구 앞"),
+                                          ? '${mapStopDestination ?? "하차지 미지정"} (하원 정류장)'
+                                          : (mapStopDestination ?? "탑승지 미지정"),
                                       style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: Color(0xFF1E293B)),
                                     ),
                                   ],
@@ -2145,7 +2151,12 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
     final isSelected = _activeTab == tab;
     return Expanded(
       child: GestureDetector(
-        onTap: () => setState(() => _activeTab = tab),
+        onTap: () {
+          if (_activeTab != tab) {
+            setState(() => _activeTab = tab);
+            _loadAllData();
+          }
+        },
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 12),
           decoration: BoxDecoration(

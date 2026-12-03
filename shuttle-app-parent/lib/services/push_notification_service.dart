@@ -116,20 +116,6 @@ class PushNotificationService {
         debugPrint('[PushNotificationService] Initial FCM Token: $token');
         await registerTokenWithServer(token);
       }
-
-      // 알림을 눌러 앱을 열었을 때 (백그라운드)
-      FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
-        debugPrint('[PushNotificationService] onMessageOpenedApp: ${message.data}');
-        PushNavigation.onTap(message.data);
-      });
-
-      // 앱이 꺼져 있다가 알림을 눌러 켜졌을 때
-      FirebaseMessaging.instance.getInitialMessage().then((RemoteMessage? message) {
-        if (message != null) {
-          debugPrint('[PushNotificationService] getInitialMessage: ${message.data}');
-          PushNavigation.onTap(message.data, coldStart: true);
-        }
-      });
     } catch (e) {
       debugPrint('[PushNotificationService] Initialize error: $e');
     }

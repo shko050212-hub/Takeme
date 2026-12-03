@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../services/api_service.dart';
+import '../utils/phone_formatter.dart';
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
@@ -11,15 +12,22 @@ class RegisterScreen extends StatefulWidget {
 
 class _RegisterScreenState extends State<RegisterScreen> {
   String _selectedRole = 'HOMEROOM_TEACHER';
-  // 담당 학급: 기관 인증코드를 입력하면 서버에서 그 기관의 반 목록을 받아 온다 (코드에 고정된 반 이름 없음)
+  // 담당 학급 및 담당 호차: 기관 인증코드를 입력하면 서버에서 그 기관의 반·차량 목록을 받아 온다
   String? _selectedClass;
   List<String> _classList = [];
+  int? _selectedVehicleId;
+  String _selectedBusNumber = '';
+  List<Map<String, dynamic>> _vehicleList = [];
   bool _classesLoading = false;
   String? _classesMessage; // 안내/오류 문구
   String _classesLoadedFor = '';
   Timer? _classesDebounce;
+  String _birthDate = '';
+
   final _authCodeController = TextEditingController();
+  final _plateNumberController = TextEditingController();
   final _nameController = TextEditingController();
+  final _phoneController = TextEditingController();
   final _parentNameController = TextEditingController();
   final _allergiesController = TextEditingController();
   final _emailController = TextEditingController();
@@ -31,7 +39,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
   bool _isEmailVerified = false;
   bool _isLoading = false;
 
-  /// 인증코드가 바뀌면 잠시 뒤(입력이 멈춘 뒤) 그 기관의 반 목록을 불러온다
+  /// 인증코드가 바뀌면 잠시 뒤(입력이 멈춘 뒤) 그 기관의 반·차량 목록을 불러온다
   void _onAuthCodeChanged(String _) {
     _classesDebounce?.cancel();
     _classesDebounce = Timer(const Duration(milliseconds: 600), _loadClasses);
@@ -39,12 +47,14 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   Future<void> _loadClasses() async {
     final code = _authCodeController.text.trim();
-    if (_selectedRole != 'HOMEROOM_TEACHER') return;
     if (code.isEmpty) {
       if (mounted) {
         setState(() {
           _classList = [];
           _selectedClass = null;
+          _vehicleList = [];
+          _selectedVehicleId = null;
+          _selectedBusNumber = '';
           _classesMessage = null;
           _classesLoadedFor = '';
         });
@@ -62,25 +72,53 @@ class _RegisterScreenState extends State<RegisterScreen> {
       _classesLoading = false;
       if (res['success'] == true) {
         _classesLoadedFor = code;
-        _classList = List<String>.from(res['classes'] as List);
+        _classList = List<String>.from(res['classes'] as List? ?? []);
         if (!_classList.contains(_selectedClass)) _selectedClass = null;
-        _classesMessage = _classList.isEmpty
-            ? '이 기관에 등록된 반이 없습니다. 원장님께 원아 명단 등록을 요청해 주세요.'
-            : null;
+        _vehicleList = List<Map<String, dynamic>>.from(res['vehicles'] as List? ?? []);
+        if (!_vehicleList.any((v) => int.tryParse('${v['id']}') == _selectedVehicleId)) {
+          _selectedVehicleId = null;
+          _selectedBusNumber = '';
+        }
+        _classesMessage = (_selectedRole == 'HOMEROOM_TEACHER' && _classList.isEmpty)
+            ? '이 기관에 등록된 반이 없습니다. 원장님께 사전 등록을 요청해 주세요.'
+            : (_selectedRole == 'SHUTTLE_TEACHER' && _vehicleList.isEmpty)
+                ? '이 기관에 등록된 차량이 없습니다.'
+                : null;
       } else {
         _classList = [];
         _selectedClass = null;
+        _vehicleList = [];
+        _selectedVehicleId = null;
+        _selectedBusNumber = '';
         _classesLoadedFor = '';
-        _classesMessage = res['message']?.toString() ?? '반 목록을 불러오지 못했습니다.';
+        _classesMessage = res['message']?.toString() ?? '기관 정보를 불러오지 못했습니다.';
       }
     });
+  }
+
+  Future<void> _pickBirthDate() async {
+    final initial = DateTime.tryParse(_birthDate) ?? DateTime(1990, 1, 1);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(1950),
+      lastDate: DateTime.now(),
+    );
+    if (picked != null) {
+      final y = picked.year.toString().padLeft(4, '0');
+      final m = picked.month.toString().padLeft(2, '0');
+      final d = picked.day.toString().padLeft(2, '0');
+      setState(() => _birthDate = '$y-$m-$d');
+    }
   }
 
   @override
   void dispose() {
     _classesDebounce?.cancel();
     _authCodeController.dispose();
+    _plateNumberController.dispose();
     _nameController.dispose();
+    _phoneController.dispose();
     _parentNameController.dispose();
     _allergiesController.dispose();
     _emailController.dispose();
@@ -153,25 +191,40 @@ class _RegisterScreenState extends State<RegisterScreen> {
       _showMessage('기관 인증코드를 입력해주세요.');
       return;
     }
-    if (_selectedRole == 'HOMEROOM_TEACHER' && _selectedClass == null) {
-      _showMessage('담당 학급을 선택해주세요.');
-      return;
-    }
-    if (_nameController.text.trim().isEmpty) {
-      if (_selectedRole == 'HOMEROOM_TEACHER') {
-        _showMessage('담임교사 성명을 입력해주세요.');
-      } else if (_selectedRole == 'SHUTTLE_TEACHER') {
-        _showMessage('차량선생님 성명을 입력해주세요.');
-      } else if (_selectedRole == 'PARENT') {
-        _showMessage('원아 이름을 입력해주세요.');
-      } else {
-        _showMessage('기사님 성명을 입력해주세요.');
+    if (_selectedRole == 'HOMEROOM_TEACHER') {
+      if (_selectedClass == null) {
+        _showMessage('담당 학급을 선택해주세요.');
+        return;
       }
-      return;
-    }
-    if (_selectedRole == 'PARENT' && _parentNameController.text.trim().isEmpty) {
-      _showMessage('학부모 본인 이름을 입력해주세요.');
-      return;
+      if (_nameController.text.trim().isEmpty) {
+        _showMessage('담임교사 성명을 입력해주세요.');
+        return;
+      }
+      if (_birthDate.trim().isEmpty) {
+        _showMessage('담임교사 생년월일을 선택해주세요.');
+        return;
+      }
+      if (_phoneController.text.replaceAll(RegExp(r'[^0-9]'), '').length < 10) {
+        _showMessage('담임교사 연락처를 올바르게 입력해주세요. (예: 010-1234-5678)');
+        return;
+      }
+    } else if (_selectedRole == 'SHUTTLE_TEACHER') {
+      if (_selectedVehicleId == null) {
+        _showMessage('담당 호차(차량)를 선택해주세요.');
+        return;
+      }
+      if (_plateNumberController.text.trim().isEmpty) {
+        _showMessage('차량번호를 입력해주세요.');
+        return;
+      }
+      if (_nameController.text.trim().isEmpty) {
+        _showMessage('차량선생님 성명을 입력해주세요.');
+        return;
+      }
+      if (_phoneController.text.replaceAll(RegExp(r'[^0-9]'), '').length < 10) {
+        _showMessage('차량선생님 연락처를 올바르게 입력해주세요. (예: 010-1234-5678)');
+        return;
+      }
     }
     final pw = _passwordController.text;
     if (!_validatePassword(pw)) {
@@ -185,16 +238,19 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
     setState(() => _isLoading = true);
 
-    final payloadName = _selectedRole == 'PARENT' ? _parentNameController.text.trim() : _nameController.text.trim();
     final res = await ApiService().register(
       email: _emailController.text.trim(),
       password: pw,
-      name: payloadName,
+      name: _nameController.text.trim(),
       targetName: _nameController.text.trim(),
       authCode: _authCodeController.text.trim(),
       role: _selectedRole,
-      allergies: _selectedRole == 'PARENT' ? _allergiesController.text.trim() : null,
       assignedClass: _selectedRole == 'HOMEROOM_TEACHER' ? _selectedClass : null,
+      birthDate: _selectedRole == 'HOMEROOM_TEACHER' ? _birthDate : null,
+      vehicleId: _selectedRole == 'SHUTTLE_TEACHER' ? _selectedVehicleId : null,
+      busNumber: _selectedRole == 'SHUTTLE_TEACHER' ? _selectedBusNumber : null,
+      plateNumber: _selectedRole == 'SHUTTLE_TEACHER' ? _plateNumberController.text.trim() : null,
+      phone: _phoneController.text.trim(),
     );
 
     setState(() => _isLoading = false);
@@ -344,13 +400,56 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     const SizedBox(height: 16),
                   ],
 
+                  // Shuttle teacher vehicle selector + plate number
+                  if (_selectedRole == 'SHUTTLE_TEACHER') ...[
+                    const Text('담당 호차 (차량)', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF334155))),
+                    const SizedBox(height: 6),
+                    DropdownButtonFormField<int>(
+                      key: ValueKey('veh_${_vehicleList.map((v) => v['id']).join(',')}'),
+                      initialValue: _selectedVehicleId,
+                      hint: Text(
+                        _classesLoading
+                            ? '차량 목록을 불러오는 중...'
+                            : (_authCodeController.text.trim().isEmpty ? '기관 인증코드를 먼저 입력하세요' : '호차를 선택하세요'),
+                        style: const TextStyle(fontSize: 14, color: Color(0xFF94A3B8)),
+                      ),
+                      decoration: InputDecoration(
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                        filled: true,
+                        fillColor: Colors.white,
+                      ),
+                      items: _vehicleList
+                          .map((v) => DropdownMenuItem<int>(
+                                value: int.tryParse('${v['id']}'),
+                                child: Text('${v['busNumber']}'),
+                              ))
+                          .toList(),
+                      onChanged: _vehicleList.isEmpty
+                          ? null
+                          : (val) {
+                              final matched = _vehicleList.firstWhere(
+                                (v) => int.tryParse('${v['id']}') == val,
+                                orElse: () => {},
+                              );
+                              setState(() {
+                                _selectedVehicleId = val;
+                                _selectedBusNumber = matched['busNumber']?.toString() ?? '';
+                              });
+                            },
+                    ),
+                    const SizedBox(height: 16),
+                    const Text('차량번호', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF334155))),
+                    const SizedBox(height: 6),
+                    _buildTextField(_plateNumberController, '예: 경기70자 4085'),
+                    const SizedBox(height: 16),
+                  ],
+
                   // Name Field
                   Text(
                     _selectedRole == 'HOMEROOM_TEACHER'
                         ? '담임교사 성명'
-                        : (_selectedRole == 'SHUTTLE_TEACHER'
-                            ? '차량선생님 성명'
-                            : (_selectedRole == 'PARENT' ? '원아 이름' : '기사님 성명')),
+                        : '차량선생님 성명',
                     style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF334155)),
                   ),
                   const SizedBox(height: 6),
@@ -358,25 +457,51 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     _nameController,
                     _selectedRole == 'HOMEROOM_TEACHER'
                         ? '유치원에 등록된 담임교사 성명 (예: 김선생)'
-                        : (_selectedRole == 'SHUTTLE_TEACHER'
-                            ? '유치원에 등록된 차량선생님 성명 (예: 박교사)'
-                            : (_selectedRole == 'PARENT' ? '유치원에 등록된 원아 이름 (예: 홍길동)' : '유치원에 등록된 기사님 성명 (예: 박기사)')),
+                        : '유치원에 등록된 차량선생님 성명 (예: 박교사)',
                   ),
                   const SizedBox(height: 16),
 
-                  // Parent Name (if parent)
-                  if (_selectedRole == 'PARENT') ...[
-                    const Text('학부모 본인 이름', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF334155))),
+                  // Homeroom teacher birthDate
+                  if (_selectedRole == 'HOMEROOM_TEACHER') ...[
+                    const Text('담임교사 생년월일', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF334155))),
                     const SizedBox(height: 6),
-                    _buildTextField(_parentNameController, '학부모님의 성명을 입력해주세요 (예: 김철수)'),
-                    const SizedBox(height: 16),
-
-                    // Allergy Input
-                    const Text('원아 알레르기 정보 (선택사항)', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF334155))),
-                    const SizedBox(height: 6),
-                    _buildTextField(_allergiesController, '식품/약품 알레르기 (예: 땅콩, 복숭아, 유제품 등)'),
+                    InkWell(
+                      onTap: _pickBirthDate,
+                      borderRadius: BorderRadius.circular(12),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: const Color(0xFFE2E8F0)),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              _birthDate.isEmpty ? '생년월일 선택 (YYYY-MM-DD)' : _birthDate,
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: _birthDate.isEmpty ? const Color(0xFF94A3B8) : const Color(0xFF0F172A),
+                                fontWeight: _birthDate.isEmpty ? FontWeight.normal : FontWeight.w700,
+                              ),
+                            ),
+                            const Icon(Icons.calendar_today_rounded, size: 18, color: Color(0xFF64748B)),
+                          ],
+                        ),
+                      ),
+                    ),
                     const SizedBox(height: 16),
                   ],
+
+                  // Phone Field (3-4-4)
+                  Text(
+                    _selectedRole == 'HOMEROOM_TEACHER' ? '담임교사 연락처' : '차량선생님 연락처',
+                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF334155)),
+                  ),
+                  const SizedBox(height: 6),
+                  _buildTextField(_phoneController, '010-1234-5678', keyboardType: TextInputType.phone),
+                  const SizedBox(height: 16),
 
                   // Email Input with Verification
                   const Text('로그인 이메일', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF334155))),
@@ -498,7 +623,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       child: GestureDetector(
         onTap: () {
           setState(() => _selectedRole = role);
-          if (role == 'HOMEROOM_TEACHER') _loadClasses();
+          _loadClasses();
         },
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 12),
@@ -535,6 +660,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       obscureText: obscureText,
       enabled: enabled,
       keyboardType: keyboardType,
+      inputFormatters: keyboardType == TextInputType.phone ? [PhoneNumberFormatter()] : null,
       decoration: InputDecoration(
         hintText: hint,
         hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 13),

@@ -30,6 +30,7 @@ import {
   GuardianEntry,
 } from '../utils/guardian.util';
 import { TeacherService } from '../teacher/teacher.service';
+import { decrypt } from '../utils/crypto.util';
 
 @Injectable()
 export class ParentService {
@@ -110,6 +111,9 @@ export class ParentService {
       student.adminDisplayName = payload.name;
       student.address = payload.address;
       student.raw = { ...payload, email };
+      if (user?.academyId) {
+        student.academy = { id: user.academyId } as any;
+      }
       if (user) {
         if (user.role === 'STUDENT') student.studentUser = user;
         else student.parentUser = user;
@@ -156,6 +160,7 @@ export class ParentService {
     const student = await this.studentRepository.createQueryBuilder('student')
       .leftJoinAndSelect('student.parentUser', 'parentUser')
       .leftJoinAndSelect('student.studentUser', 'studentUser')
+      .leftJoinAndSelect('student.academy', 'academy')
       .where('parentUser.email = :email OR studentUser.email = :email', { email })
       .getOne();
 
@@ -184,7 +189,10 @@ export class ParentService {
       latitude = coords.lat;
       longitude = coords.lng;
 
-      const vehicles = await this.vehicleRepository.find();
+      const academyId = student.academy?.id;
+      const vehicles = academyId
+        ? await this.vehicleRepository.find({ where: { academy: { id: academyId } } })
+        : [];
       for (const v of vehicles) {
         if (v.polygonCoordinates) {
           try {
@@ -612,23 +620,29 @@ export class ParentService {
     };
   }
 
-  async getRoutePath(email: string) {
-    let student = await this.studentRepository.createQueryBuilder('student')
+  async getRoutePath(email: string, studentId?: number, direction?: string) {
+    const qb = this.studentRepository.createQueryBuilder('student')
       .leftJoinAndSelect('student.parentUser', 'parentUser')
       .leftJoinAndSelect('student.studentUser', 'studentUser')
       .leftJoinAndSelect('student.assignedVehicle', 'vehicle')
       .leftJoinAndSelect('student.assignedDepartureVehicle', 'depVehicle')
-      .where('parentUser.email = :email OR studentUser.email = :email', { email })
-      .getOne();
+      .where('(parentUser.email = :email OR studentUser.email = :email)', { email });
 
-    if (!student) {
-      student = await this.studentRepository.findOne({
-        where: { raw: { email } },
-        relations: { assignedVehicle: true, assignedDepartureVehicle: true }
-      });
+    if (studentId) {
+      qb.andWhere('student.id = :studentId', { studentId });
     }
 
-    const pathVehicle = student?.assignedVehicle || student?.assignedDepartureVehicle;
+    let student = await qb.getOne();
+
+    if (!student) {
+      student = await this.findStudentByEmailFallback(email, { assignedVehicle: true, assignedDepartureVehicle: true });
+    }
+
+    const dir = String(direction || '').toUpperCase();
+    const isAfternoon = dir === 'AFTERNOON' || dir === 'RETURN' || dir === 'OUT';
+    const pathVehicle = isAfternoon
+      ? (student?.assignedDepartureVehicle || student?.assignedVehicle)
+      : (student?.assignedVehicle || student?.assignedDepartureVehicle);
     if (!pathVehicle) {
       return { path: [], progressIndex: 0 };
     }
@@ -810,8 +824,8 @@ export class ParentService {
     }
 
     const days = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
-    const today = new Date();
-    const todayDayStr = days[today.getDay()];
+    const kstNow = new Date(Date.now() + 9 * 3600 * 1000);
+    const todayDayStr = days[kstNow.getUTCDay()];
     
     const normalSchedule = student.schedules?.find(s => s.dayOfWeek === todayDayStr);
 
@@ -820,7 +834,7 @@ export class ParentService {
 
     let result = {
       isChanged: false,
-      dateStr: today.toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric' }),
+      dateStr: new Date().toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul', year: 'numeric', month: 'long', day: 'numeric' }),
       address: morningStop,
       boardingLocation: morningStop,
       dropoffLocation: afternoonStop,
@@ -832,6 +846,7 @@ export class ParentService {
     };
 
     const { override, pendingReq, hasNewerPending, localISOTime } = await this.getStudentActiveOverrideAndPending(student.id);
+    const decryptedPendingTeacherPhone = pendingReq?.teacherPhone ? (decrypt(pendingReq.teacherPhone) || '') : '';
 
     if (hasNewerPending && pendingReq && pendingReq.newAddress) {
       result.isChanged = true;
@@ -842,7 +857,7 @@ export class ParentService {
       if (pendingReq.busNumber) {
         result.vehicleName = pendingReq.busNumber;
         result.teacherName = pendingReq.teacherName || '';
-        result.teacherPhone = pendingReq.teacherPhone || '';
+        result.teacherPhone = decryptedPendingTeacherPhone;
       }
     } else if (override && override.newAddress) {
       result.isChanged = true;
@@ -867,7 +882,7 @@ export class ParentService {
       if (pendingReq.busNumber) {
         result.vehicleName = pendingReq.busNumber;
         result.teacherName = pendingReq.teacherName || '';
-        result.teacherPhone = pendingReq.teacherPhone || '';
+        result.teacherPhone = decryptedPendingTeacherPhone;
       }
     }
 
@@ -927,6 +942,10 @@ export class ParentService {
       outVehicleName: student.assignedDepartureVehicle?.busNumber || effectiveVehicleName,
       approvalStatus: hasNewerPending ? 'PENDING' : (override ? 'APPROVED' : student.approvalStatus),
       isNotRiding: (override || pendingReq) ? false : !!student.isNotRiding,
+      boardStatus: student.boardStatus || 'WAITING',
+      latitude: override?.latitude ?? student.latitude ?? null,
+      longitude: override?.longitude ?? student.longitude ?? null,
+      isOverride: Boolean(override),
     };
   }
 
@@ -978,16 +997,23 @@ export class ParentService {
         outVehicleName: s.assignedDepartureVehicle?.busNumber || effectiveVehicleName,
         approvalStatus: hasNewerPending ? 'PENDING' : (override ? 'APPROVED' : s.approvalStatus),
         isNotRiding: (override || pendingReq) ? false : !!s.isNotRiding,
+        boardStatus: s.boardStatus || 'WAITING',
+        latitude: override?.latitude ?? s.latitude ?? null,
+        longitude: override?.longitude ?? s.longitude ?? null,
+        isOverride: Boolean(override),
       };
     }));
   }
 
-  async updateChildAllergies(email: string, allergies: string) {
-    let student = await this.studentRepository.createQueryBuilder('student')
+  async updateChildAllergies(email: string, allergies: string, studentId?: number) {
+    const qb = this.studentRepository.createQueryBuilder('student')
       .leftJoinAndSelect('student.parentUser', 'parentUser')
       .leftJoinAndSelect('student.studentUser', 'studentUser')
-      .where('parentUser.email = :email OR studentUser.email = :email', { email })
-      .getOne();
+      .where('(parentUser.email = :email OR studentUser.email = :email)', { email });
+    if (studentId) {
+      qb.andWhere('student.id = :studentId', { studentId });
+    }
+    let student = await qb.getOne();
 
     if (!student) {
       student = await this.findStudentByEmailFallback(email);
@@ -1270,20 +1296,23 @@ export class ParentService {
     user.phone = cleanedPhone;
     await this.userRepository.save(user);
 
-    // 자녀 정보에도 보호자 연락처 동기화
-    const student = await this.studentRepository.createQueryBuilder('student')
+    // 모든 연결 자녀 정보에도 보호자1 연락처 동기화
+    const students = await this.studentRepository.createQueryBuilder('student')
       .leftJoinAndSelect('student.parentUser', 'parentUser')
       .where('parentUser.email = :email', { email })
-      .getOne();
+      .getMany();
 
-    if (student) {
+    for (const student of students) {
       let rawObj: any = student.raw;
       if (typeof rawObj === 'string') {
         try { rawObj = JSON.parse(rawObj); } catch (e) { rawObj = {}; }
       }
       if (!rawObj || typeof rawObj !== 'object') rawObj = {};
+      student.phone = cleanedPhone;
+      rawObj['보호자1 연락처'] = cleanedPhone;
       rawObj['부모연락처'] = cleanedPhone;
       rawObj['보호자연락처'] = cleanedPhone;
+      rawObj['연락처'] = cleanedPhone;
       student.raw = rawObj;
       await this.studentRepository.save(student);
     }

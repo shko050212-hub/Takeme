@@ -9,6 +9,7 @@ import '../models/student_model.dart';
 import '../models/notification_model.dart';
 import '../models/route_model.dart';
 import 'push_notification_service.dart';
+import 'socket_service.dart';
 
 /// 서버가 응답은 했지만 처리하지 못한 경우(5xx) 등, 사용자에게 보여줄 수 있는 오류
 class ApiException implements Exception {
@@ -103,11 +104,31 @@ class ApiService {
     }
   }
 
+  Future<bool>? _refreshFuture;
+
   Future<void> logout() async {
+    try {
+      if (_accessToken != null && _accessToken!.isNotEmpty) {
+        await http
+            .delete(Uri.parse('${AppConfig.apiHost}/me/device-token'), headers: _headers())
+            .timeout(const Duration(seconds: 3));
+      }
+    } catch (_) {}
+    try {
+      SocketService().disconnect();
+    } catch (_) {}
     await setAuth(null, null);
   }
 
-  Future<bool> tryRefreshToken() async {
+  Future<bool> tryRefreshToken() {
+    if (_refreshFuture != null) return _refreshFuture!;
+    _refreshFuture = _doRefreshToken().whenComplete(() {
+      _refreshFuture = null;
+    });
+    return _refreshFuture!;
+  }
+
+  Future<bool> _doRefreshToken() async {
     final prefs = await SharedPreferences.getInstance();
     final rToken = prefs.getString('takeme_refresh_token') ?? _refreshToken;
     if (rToken == null || rToken.isEmpty) return false;
@@ -249,6 +270,17 @@ class ApiService {
       if (data['user'] != null && (data['user']['role'] == 'ACADEMY_ADMIN' || data['user']['role'] == 'SUPER_ADMIN')) {
         return {'success': false, 'isWebAccount': true, 'message': '본 계정은 웹기반 계정입니다.', 'data': data};
       }
+      if (data['requireApproval'] == true ||
+          data['requireOtp'] == true ||
+          data['requireOtpSetup'] == true ||
+          data['success'] == false ||
+          data['accessToken'] == null) {
+        return {
+          'success': false,
+          'message': data['message'] ?? '원장님 승인 또는 추가 인증이 필요합니다.',
+          'data': data,
+        };
+      }
       if (data['accessToken'] != null && data['user'] != null) {
         final user = UserModel.fromJson(data['user'], token: data['accessToken']);
         await setAuth(data['accessToken'], user, refreshToken: data['refreshToken']);
@@ -341,7 +373,7 @@ class ApiService {
 
   Future<Map<String, dynamic>> deleteAccount(String email) async {
     final url = Uri.parse('${AppConfig.apiHost}/auth/account?email=${Uri.encodeComponent(email)}');
-    final res = await http.delete(url, headers: _headers());
+    final res = await deleteWithAuth(url);
     final data = _decodeBody(res);
     if (res.statusCode == 200) {
       await logout();
@@ -507,10 +539,14 @@ class ApiService {
 
   /// 내 아이 차량의 실제 도로 경로(기사 앱이 올린 길찾기 경로)와 진행 위치.
   /// 기사 앱이 아직 경로를 만들지 않았으면 path 가 비어 있다.
-  Future<Map<String, dynamic>?> getParentRoutePath() async {
+  Future<Map<String, dynamic>?> getParentRoutePath({int? studentId, String? direction}) async {
     try {
-      final res = await getWithAuth(Uri.parse('${AppConfig.apiHost}/parent/route-path'))
-          .timeout(const Duration(seconds: 6));
+      final params = <String, String>{};
+      if (studentId != null) params['studentId'] = studentId.toString();
+      if (direction != null && direction.isNotEmpty) params['direction'] = direction;
+      final uri = Uri.parse('${AppConfig.apiHost}/parent/route-path')
+          .replace(queryParameters: params.isEmpty ? null : params);
+      final res = await getWithAuth(uri).timeout(const Duration(seconds: 6));
       if (res.statusCode == 200) {
         final decoded = _decodeBody(res);
         if (decoded is Map<String, dynamic>) return decoded;
@@ -598,10 +634,13 @@ class ApiService {
     return [];
   }
 
-  Future<Map<String, dynamic>> cancelTodayBoarding(int studentId) async {
+  Future<Map<String, dynamic>> cancelTodayBoarding(int studentId, {int? requestId}) async {
     try {
       final url = Uri.parse('${AppConfig.apiHost}/approval/cancel-today-boarding');
-      final res = await postWithAuth(url, jsonEncode({'studentId': studentId}));
+      final res = await postWithAuth(
+        url,
+        jsonEncode({'studentId': studentId, if (requestId != null) 'requestId': requestId}),
+      );
       final data = jsonDecode(utf8.decode(res.bodyBytes));
       return {
         'success': res.statusCode == 200 || res.statusCode == 201,
@@ -626,12 +665,15 @@ class ApiService {
     }
   }
 
-  Future<Map<String, dynamic>> updateChildAllergies(String email, String allergies) async {
+  Future<Map<String, dynamic>> updateChildAllergies(String email, String allergies, {int? studentId}) async {
     final url = Uri.parse('${AppConfig.apiHost}/parent/my-child/allergies');
-    final res = await http.post(
+    final res = await postWithAuth(
       url,
-      headers: _headers(),
-      body: jsonEncode({'email': email, 'allergies': allergies.trim()}),
+      jsonEncode({
+        'email': email,
+        'allergies': allergies.trim(),
+        if (studentId != null) 'studentId': studentId,
+      }),
     );
     final data = _decodeBody(res);
     return {'success': res.statusCode == 200 || res.statusCode == 201, 'message': data['message']};
@@ -748,9 +790,12 @@ class ApiService {
     return {'success': res.statusCode == 200 || res.statusCode == 201, 'message': data['message']};
   }
 
-  Future<Map<String, dynamic>?> getTodaySchedule(String email, {bool throwOnError = false}) async {
+  Future<Map<String, dynamic>?> getTodaySchedule(String email, {int? studentId, bool throwOnError = false}) async {
     try {
-      final url = Uri.parse('${AppConfig.apiHost}/parent/today-schedule?email=${Uri.encodeComponent(email)}');
+      final query = studentId != null
+          ? 'email=${Uri.encodeComponent(email)}&studentId=$studentId'
+          : 'email=${Uri.encodeComponent(email)}';
+      final url = Uri.parse('${AppConfig.apiHost}/parent/today-schedule?$query');
       final res = await getWithAuth(url).timeout(const Duration(seconds: 6));
       if (throwOnError) throwIfServerError(res);
       // 오늘 일정이 없으면 서버가 빈 응답(null)을 보낸다. 오류가 아니라 "일정 없음"이다.
@@ -1194,7 +1239,8 @@ class ApiService {
       final res = await postWithAuth(url, jsonEncode(payload)).timeout(const Duration(seconds: 6));
       final data = _decodeBody(res);
       if (res.statusCode == 200 || res.statusCode == 201) {
-        return (data is Map<String, dynamic> && data['data'] != null) ? data['data'] : data;
+        final roomObj = (data is Map<String, dynamic> && data['data'] != null) ? data['data'] : data;
+        return {'success': true, 'data': roomObj, if (roomObj is Map<String, dynamic>) ...roomObj};
       }
       return {'success': false, 'message': '채팅방 생성 실패: ${res.statusCode}', 'data': data};
     } catch (e) {

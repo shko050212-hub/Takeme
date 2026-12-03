@@ -376,6 +376,7 @@ export default function LogViewer({
           rideDate: r.targetDate || r.startDate || (r.createdAt && r.createdAt.split('T')[0]),
           createdAt: r.createdAt,
           boardingLocation: r.newAddress || r.address || r.student?.boardingLocation,
+          educationLevel: r.educationLevel || r.student?.educationLevel || activeEducationLevel,
         };
       });
 
@@ -397,7 +398,7 @@ export default function LogViewer({
     } catch (e) {
       // ignore
     }
-  }, [activeAcadId, getAuthHeaders]);
+  }, [activeAcadId, activeEducationLevel, getAuthHeaders]);
 
   useEffect(() => {
     if (!activeAcadId) {

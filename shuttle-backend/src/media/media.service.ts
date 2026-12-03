@@ -227,9 +227,9 @@ export class MediaService {
       throw new NotFoundException('해당 사진을 찾을 수 없습니다.');
     }
 
-    // 올린 사람 또는 기관 관리자만 삭제 가능
+    // 올린 사람 또는 기관 관리자/최고 관리자만 삭제 가능
     const isOwner = asset.uploaderId === user.sub;
-    const isAdmin = user.role === 'ACADEMY_ADMIN';
+    const isAdmin = user.role === 'ACADEMY_ADMIN' || user.role === 'SUPER_ADMIN';
 
     if (!isOwner && !isAdmin) {
       throw new ForbiddenException('사진을 삭제할 권한이 없습니다.');

@@ -642,9 +642,13 @@ export default function ClassManager({
     }
   };
 
-  // 2. Delete Class
+  // 2. Delete Class (요일 필터와 무관하게 해당 반 소속 전체 원아를 대상으로 해제)
   const handleDeleteClass = async (classNameToDelete) => {
-    const assignedCount = classStudentMap[classNameToDelete]?.length || 0;
+    const allClassStudents = students.filter(st => {
+      const cls = st.className || st.raw?.['반명'] || st.raw?.['반'] || '';
+      return cls === classNameToDelete;
+    });
+    const assignedCount = allClassStudents.length;
     const teacher = classTeacherMap[classNameToDelete];
     const confirmMsg = assignedCount > 0
       ? `[${classNameToDelete}] 에 속한 원아 ${assignedCount}명이 모두 '미배정' 상태로 변경됩니다. 정말 삭제하시겠습니까?`
@@ -656,19 +660,24 @@ export default function ClassManager({
     try {
       // Unassign students from backend & state
       if (assignedCount > 0) {
-        const studentIds = classStudentMap[classNameToDelete].map(s => s.id);
-        await fetch(`${API_BASE_URL}/routing/students/assign-class`, {
+        const studentIds = allClassStudents.map(s => s.id);
+        const res = await fetch(`${API_BASE_URL}/routing/students/assign-class`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ studentIds, className: '' })
-        }).catch(err => console.warn(err));
+        });
+        if (!res.ok) {
+          alert('반 원아 해제 요청이 실패했습니다.');
+          setIsProcessing(false);
+          return;
+        }
 
         setStudents(prev => prev.map(st => {
           if (studentIds.includes(st.id)) {
             const rawObj = typeof st.raw === 'object' && st.raw ? { ...st.raw } : {};
             rawObj['반명'] = '';
             rawObj['반'] = '';
-            return { ...st, raw: rawObj };
+            return { ...st, className: '', raw: rawObj };
           }
           return st;
         }));

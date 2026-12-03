@@ -98,6 +98,11 @@ class _ChatRoomListScreenState extends State<ChatRoomListScreen> {
     final title = room['displayName'] ?? _normalizeRoomName(room['name']) ?? '대화방';
     final targetUser = room['targetUser'] as Map<String, dynamic>?;
 
+    final isSystemRoom = room['type'] == 'NOTIFICATION_SYSTEM' ||
+        room['type'] == 'SYSTEM' ||
+        title == 'TakeMe 알림' ||
+        title == '공지사항';
+
     await Navigator.push(
       context,
       MaterialPageRoute(
@@ -105,6 +110,8 @@ class _ChatRoomListScreenState extends State<ChatRoomListScreen> {
           roomId: roomId,
           title: title,
           targetUser: targetUser,
+          isSystem: isSystemRoom,
+          room: room,
         ),
       ),
     );

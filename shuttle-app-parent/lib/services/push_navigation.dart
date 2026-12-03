@@ -62,11 +62,11 @@ class PushNavigation {
     nav.push(MaterialPageRoute(builder: (_) => screen));
   }
   static void _open(NavigatorState nav, Map<String, dynamic> data) {
-    final type = (data['type'] ?? '').toString();
-    final roomId = int.tryParse((data['roomId'] ?? '').toString());
+    final type = (data['type'] ?? '').toString().toLowerCase();
+    final roomId = int.tryParse((data['roomId'] ?? data['room_id'] ?? '').toString());
     final hasPost = (data['postId'] ?? '').toString().isNotEmpty;
     final title = ((data['title'] ?? '').toString().trim().isEmpty) ? '대화방' : (data['title']).toString().trim();
-    final isChat = type == 'chat' || type == 'notice';
+    final isChat = type == 'chat' || type == 'chat_message' || type == 'message' || type == 'notice';
     // 홈 위에 쌓여 있던 화면은 정리하고 이동한다 (알림을 여러 번 눌러도 화면이 계속 쌓이지 않게)
     nav.popUntil((r) => r.isFirst);
 

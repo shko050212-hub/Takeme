@@ -258,17 +258,31 @@ export default function DocumentManager({
   // Document Preview Handlers
   // --------------------------------------------------------------------------
   const handleOpenPreview = async (doc) => {
-    if (!doc || !doc.fileBlob) {
+    if (!doc || (!doc.fileBlob && !doc.fileUrl)) {
       alert('미리보기할 파일 데이터를 찾을 수 없습니다.');
       return;
     }
 
-    if (previewUrl) {
+    if (previewUrl && previewUrl.startsWith('blob:')) {
       URL.revokeObjectURL(previewUrl);
     }
 
     const ext = doc.fileName?.split('.').pop()?.toLowerCase() || '';
     const mime = doc.fileType?.toLowerCase() || '';
+
+    if (!doc.fileBlob && doc.fileUrl) {
+      setPreviewUrl(doc.fileUrl);
+      if (ext === 'pdf' || mime.includes('pdf')) {
+        setPreviewType('pdf');
+      } else if (['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext) || mime.startsWith('image/')) {
+        setPreviewType('image');
+      } else {
+        setPreviewType('pdf');
+      }
+      setPreviewText('');
+      setPreviewDoc(doc);
+      return;
+    }
 
     if (ext === 'pdf' || mime.includes('pdf')) {
       const blob = doc.fileBlob.type === 'application/pdf'

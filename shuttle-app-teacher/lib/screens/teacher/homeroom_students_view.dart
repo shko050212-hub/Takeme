@@ -378,7 +378,11 @@ class _HomeroomStudentsViewState extends State<HomeroomStudentsView> with Automa
     String statusText;
     Color statusBg;
 
-    if (student.boarded) {
+    if (student.dropped) {
+      statusColor = const Color(0xFF0284C7);
+      statusText = '하차 완료';
+      statusBg = const Color(0xFFE0F2FE);
+    } else if (student.boarded) {
       statusColor = const Color(0xFF16A34A);
       statusText = '탑승 완료';
       statusBg = const Color(0xFFDCFCE7);

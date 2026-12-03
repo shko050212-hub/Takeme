@@ -3,7 +3,7 @@ import { getStudentClassName } from '../utils/school.util';
 import { formatTeacherName, cleanTeacherBaseName } from '../utils/teacher.util';
 import { Injectable, BadRequestException, UnauthorizedException, HttpException, HttpStatus, ForbiddenException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Repository, In } from 'typeorm';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import * as speakeasy from 'speakeasy';
@@ -193,19 +193,38 @@ export class AuthService {
       where: { academy: { id: academy.id } }
     });
 
-    // 이 기관 원아에 실제로 등록된 반 이름만 돌려준다 (등록된 반이 없으면 빈 목록: 가짜 기본 반을 만들지 않는다)
+    // 이 기관 원아 및 사전 등록 교사에 실제로 등록된 반 이름만 돌려준다
     const classSet = new Set<string>();
     students.forEach(st => {
       const cls = getStudentClassName(st);
       if (cls) classSet.add(cls);
     });
+    const preTeachers = await this.usersRepository.find({
+      where: {
+        academy: { id: academy.id },
+        role: In([UserRole.TEACHER, UserRole.HOMEROOM_TEACHER]),
+      },
+    });
+    preTeachers.forEach(t => {
+      const cls = String(t.assignedClass || '').trim();
+      if (cls && cls !== '미배정') classSet.add(cls);
+    });
     const classes = Array.from(classSet).sort((a, b) => a.localeCompare(b, 'ko'));
+
+    const vehicles = await this.vehicleRepository.find({
+      where: { academy: { id: academy.id } },
+      order: { id: 'ASC' },
+    });
 
     return {
       success: true,
       academyId: academy.id,
       academyName: academy.name,
       classes,
+      vehicles: vehicles.map(v => ({
+        id: v.id,
+        busNumber: v.busNumber,
+      })),
     };
   }
 
@@ -439,7 +458,30 @@ export class AuthService {
       const vehicle = await this.vehicleRepository.findOne({
         where: { driverUser: { id: user.id } }
       });
-      if (vehicle && vehicle.driverApprovalStatus === 'PENDING') {
+      if ((vehicle && vehicle.driverApprovalStatus === 'PENDING') || user.approvalStatus === 'PENDING') {
+        return {
+          success: true,
+          requireApproval: true,
+          user: { id: user.id, email: user.email, role: user.role, name: user.name }
+        };
+      }
+    }
+
+    if (user.role === UserRole.SHUTTLE_TEACHER) {
+      const vehicle = await this.vehicleRepository.findOne({
+        where: { teacherUser: { id: user.id } }
+      });
+      if ((vehicle && vehicle.teacherApprovalStatus === 'PENDING') || user.approvalStatus === 'PENDING') {
+        return {
+          success: true,
+          requireApproval: true,
+          user: { id: user.id, email: user.email, role: user.role, name: user.name }
+        };
+      }
+    }
+
+    if (user.role === UserRole.HOMEROOM_TEACHER || user.role === UserRole.TEACHER) {
+      if (user.approvalStatus === 'PENDING') {
         return {
           success: true,
           requireApproval: true,
@@ -634,7 +676,10 @@ export class AuthService {
     if (user.role === UserRole.SUPER_ADMIN) {
       academyName = '통합 플랫폼 관리자';
     } else if (user.role === UserRole.ACADEMY_ADMIN) {
-      const academy = await this.academyRepository.findOne({ where: { owner: { id: user.id } } });
+      let academy = await this.academyRepository.findOne({ where: { owner: { id: user.id } } });
+      if (!academy && user.academyId) {
+        academy = await this.academyRepository.findOne({ where: { id: user.academyId } });
+      }
       if (academy) {
         academyId = academy.id;
         academyName = academy.name;
@@ -647,8 +692,19 @@ export class AuthService {
       if (student?.academy) {
         academyId = student.academy.id;
         academyName = student.academy.name;
+      } else if (user.academyId) {
+        const academy = await this.academyRepository.findOne({ where: { id: user.academyId } });
+        if (academy) {
+          academyId = academy.id;
+          academyName = academy.name;
+        }
       }
-    } else if (user.role === UserRole.TEACHER) {
+    } else if (
+      user.role === UserRole.TEACHER ||
+      user.role === UserRole.HOMEROOM_TEACHER ||
+      user.role === UserRole.SHUTTLE_TEACHER ||
+      user.role === UserRole.DESK_STAFF
+    ) {
       const teacherUser = await this.usersRepository.findOne({
         where: { id: user.id },
         relations: { academy: true }
@@ -656,6 +712,22 @@ export class AuthService {
       if (teacherUser?.academy) {
         academyId = teacherUser.academy.id;
         academyName = teacherUser.academy.name;
+      } else if (user.role === UserRole.SHUTTLE_TEACHER || user.role === UserRole.TEACHER) {
+        const vehicle = await this.vehicleRepository.findOne({
+          where: { teacherUser: { id: user.id } },
+          relations: { academy: true }
+        });
+        if (vehicle?.academy) {
+          academyId = vehicle.academy.id;
+          academyName = vehicle.academy.name;
+        }
+      }
+      if (!academyId && user.academyId) {
+        const academy = await this.academyRepository.findOne({ where: { id: user.academyId } });
+        if (academy) {
+          academyId = academy.id;
+          academyName = academy.name;
+        }
       }
     } else if (user.role === UserRole.DRIVER) {
       const vehicle = await this.vehicleRepository.findOne({
@@ -665,6 +737,12 @@ export class AuthService {
       if (vehicle?.academy) {
         academyId = vehicle.academy.id;
         academyName = vehicle.academy.name;
+      } else if (user.academyId) {
+        const academy = await this.academyRepository.findOne({ where: { id: user.academyId } });
+        if (academy) {
+          academyId = academy.id;
+          academyName = academy.name;
+        }
       }
     }
 
@@ -705,7 +783,9 @@ export class AuthService {
   }
 
   async register(data: any) {
-    const { email, password, name, authCode, role, targetName, phone } = data;
+    const rawEmail = String(data?.email || '').trim().toLowerCase();
+    const { password, name, authCode, role, targetName, phone } = data;
+    const email = rawEmail;
     const searchName = targetName || name;
 
     // 0. 비밀번호 복잡도 검증 (영문, 숫자 포함 최소 8자리 이상, 공백 제외 모든 특수문자 허용)
@@ -786,13 +866,21 @@ export class AuthService {
         const edu = (data.educationLevel || '').trim().toLowerCase();
         const userMeta = `${name || ''} ${email || ''}`.toLowerCase();
         let defaultSuffix = '유치원';
-        if (edu.includes('초등') || userMeta.includes('초등') || userMeta.includes('elem')) defaultSuffix = '초등학교';
-        else if (edu.includes('중') || edu.includes('고') || userMeta.includes('중등') || userMeta.includes('고등') || userMeta.includes('middle') || userMeta.includes('high')) defaultSuffix = '중·고등학교';
+        let normalizedEducationLevel: 'KINDERGARTEN' | 'ELEMENTARY' | 'MIDDLE_HIGH' = 'KINDERGARTEN';
+        if (edu.includes('초등') || edu === 'elementary' || userMeta.includes('초등') || userMeta.includes('elem')) {
+          defaultSuffix = '초등학교';
+          normalizedEducationLevel = 'ELEMENTARY';
+        } else if (edu.includes('중') || edu.includes('고') || edu === 'middle_high' || edu === 'middle' || edu === 'high' || userMeta.includes('중등') || userMeta.includes('고등') || userMeta.includes('middle') || userMeta.includes('high')) {
+          defaultSuffix = '중·고등학교';
+          normalizedEducationLevel = 'MIDDLE_HIGH';
+        }
 
         const academy = this.academyRepository.create({
           name: name ? `${name} ${defaultSuffix}` : `신규 ${defaultSuffix}`,
           owner: savedUser,
           authCode,
+          educationLevel: normalizedEducationLevel,
+          businessNumber: data.businessNumber ? String(data.businessNumber).trim() : null,
           vehicleCount: 0,
         });
         await this.academyRepository.save(academy);
@@ -954,43 +1042,182 @@ export class AuthService {
         }
         student.raw = rawObj;
 
-        student.approvalStatus = 'PENDING';
-        await this.studentRepository.save(student);
-
-      } else if (userRole === UserRole.HOMEROOM_TEACHER || userRole === UserRole.SHUTTLE_TEACHER || userRole === UserRole.TEACHER) {
-        if (!targetAcademy) throw new BadRequestException('소속 유치원 정보를 찾을 수 없습니다.');
         savedUser.academy = targetAcademy;
         savedUser.academyId = targetAcademy.id;
-        savedUser.assignedClass = data.assignedClass || '';
         await this.usersRepository.save(savedUser);
 
-        const isHomeroom = userRole === UserRole.HOMEROOM_TEACHER || (userRole === UserRole.TEACHER && savedUser.assignedClass);
-        return {
-          success: true,
-          message: isHomeroom
-            ? `${targetAcademy.name} 담임교사(${savedUser.assignedClass || '학급'})로 등록되었습니다.`
-            : `${targetAcademy.name} 통학차량 차량선생님으로 등록되었습니다.`,
-          userId: savedUser.id,
-          role: userRole,
-          assignedClass: savedUser.assignedClass || '',
-          academyName: targetAcademy.name,
-        };
-      } else if (userRole === UserRole.DRIVER) {
-        if (!targetAcademy) throw new BadRequestException('소속 유치원 정보를 찾을 수 없습니다.');
-        const vehicle = await this.vehicleRepository.createQueryBuilder('vehicle')
-          .leftJoinAndSelect('vehicle.driverUser', 'driverUser')
-          .where('TRIM(vehicle.driverName) = :name', { name: searchName.trim() })
-          .andWhere('vehicle.academyId = :academyId', { academyId: targetAcademy.id })
-          .getOne();
+        if (student.approvalStatus !== 'APPROVED' || userRole === UserRole.PARENT) {
+          student.approvalStatus = 'PENDING';
+        }
+        await this.studentRepository.save(student);
 
-        if (!vehicle) {
-          throw new BadRequestException('해당 유치원에 등록된 통학차량 정보를 찾을 수 없습니다.');
+      } else if (userRole === UserRole.HOMEROOM_TEACHER || userRole === UserRole.TEACHER) {
+        if (!targetAcademy) throw new BadRequestException('소속 유치원 정보를 찾을 수 없습니다.');
+
+        const inputClass = String(data.assignedClass || '').trim();
+        const inputBaseName = cleanTeacherBaseName(searchName || name || '').replace(/\s+/g, '');
+        const inputBirthDate = normalizeBirthDate(data.birthDate);
+        const inputPhoneDigits = normalizePhoneDigits(phone || data.phone || savedUser.phone);
+
+        if (!inputClass) throw new BadRequestException('담당 분반(반명)을 선택해 주세요.');
+        if (!inputBaseName) throw new BadRequestException('담임교사 성함을 입력해 주세요.');
+        if (!inputBirthDate) throw new BadRequestException('담임교사 생년월일을 입력해 주세요.');
+        if (inputPhoneDigits.length < 10) throw new BadRequestException('담임교사 연락처를 입력해 주세요.');
+
+        const preTeachers = await this.usersRepository.find({
+          where: {
+            academy: { id: targetAcademy.id },
+            role: In([UserRole.TEACHER, UserRole.HOMEROOM_TEACHER]),
+            approvalStatus: 'UNREGISTERED',
+          },
+        });
+
+        const matchedPre = preTeachers.find(t => {
+          const dbClass = String(t.assignedClass || '').trim();
+          const dbBaseName = cleanTeacherBaseName(t.name || '').replace(/\s+/g, '');
+          const dbBirth = normalizeBirthDate(t.birthDate);
+          const dbPhoneDigits = normalizePhoneDigits(t.phone);
+          const classOk = dbClass === inputClass;
+          const nameOk = dbBaseName === inputBaseName;
+          const birthOk = !dbBirth || dbBirth === inputBirthDate;
+          const phoneOk = !dbPhoneDigits || dbPhoneDigits === '00000000000' ? false : dbPhoneDigits === inputPhoneDigits;
+          return classOk && nameOk && birthOk && phoneOk;
+        });
+
+        if (!matchedPre) {
+          throw new BadRequestException('원장님이 사전 등록한 담임교사 정보(분반·성함·생년월일·연락처)와 일치하지 않습니다.');
         }
 
-        if (vehicle.driverUser) throw new BadRequestException('해당 차량은 이미 기사님 계정과 연동되어 있습니다.');
-        vehicle.driverUser = savedUser;
-        vehicle.driverApprovalStatus = 'PENDING';
-        await this.vehicleRepository.save(vehicle);
+        // 원장이 사전 등록해 둔 행에 회원가입 정보(이메일·비밀번호·OTP)를 머지(merge)하여 중복 계정 방지
+        const secret = speakeasy.generateSecret({ name: `Takeme (${email})` });
+        const qrCodeUrl = await qrcode.toDataURL(secret.otpauth_url || '');
+        const formattedPhone = `${inputPhoneDigits.slice(0, 3)}-${inputPhoneDigits.slice(3, 7)}-${inputPhoneDigits.slice(7, 11)}`;
+
+        await this.usersRepository.remove(savedUser);
+        matchedPre.email = email;
+        matchedPre.passwordHash = hashedPassword;
+        matchedPre.role = UserRole.HOMEROOM_TEACHER;
+        matchedPre.name = formatTeacherName(searchName || name || matchedPre.name);
+        matchedPre.assignedClass = inputClass;
+        matchedPre.birthDate = inputBirthDate;
+        matchedPre.phone = formattedPhone;
+        matchedPre.approvalStatus = 'PENDING';
+        matchedPre.otpSecret = secret.base32;
+        matchedPre.isOtpEnabled = false;
+        await this.usersRepository.save(matchedPre);
+
+        return {
+          success: true,
+          requireApproval: true,
+          message: `${targetAcademy.name} 담임교사(${inputClass}) 가입 신청이 완료되었습니다. 원장님 최종 승인 후 이용 가능합니다.`,
+          userId: matchedPre.id,
+          role: UserRole.HOMEROOM_TEACHER,
+          assignedClass: inputClass,
+          academyName: targetAcademy.name,
+          qrCodeUrl,
+        };
+      } else if (userRole === UserRole.SHUTTLE_TEACHER) {
+        if (!targetAcademy) throw new BadRequestException('소속 유치원 정보를 찾을 수 없습니다.');
+
+        const inputVehicleId = data.vehicleId ? Number(data.vehicleId) : null;
+        const inputBusNumber = String(data.busNumber || '').replace(/\s+/g, '');
+        const inputPlate = String(data.plateNumber || '').replace(/\s+/g, '').toUpperCase();
+        const inputBaseName = cleanTeacherBaseName(searchName || name || '').replace(/\s+/g, '');
+        const inputPhoneDigits = normalizePhoneDigits(phone || data.phone || savedUser.phone);
+
+        if (!inputVehicleId && !inputBusNumber) throw new BadRequestException('담당 호차(차량)를 선택해 주세요.');
+        if (!inputPlate) throw new BadRequestException('차량번호를 입력해 주세요.');
+        if (!inputBaseName) throw new BadRequestException('차량선생님 성함을 입력해 주세요.');
+        if (inputPhoneDigits.length < 10) throw new BadRequestException('차량선생님 연락처를 입력해 주세요.');
+
+        const academyVehicles = await this.vehicleRepository.find({
+          where: { academy: { id: targetAcademy.id } },
+          relations: { teacherUser: true },
+        });
+
+        const matchedVehicle = academyVehicles.find(v => {
+          const busOk = inputVehicleId
+            ? v.id === inputVehicleId
+            : String(v.busNumber || '').replace(/\s+/g, '') === inputBusNumber;
+          const dbPlate = String(v.plateNumber || '').replace(/\s+/g, '').toUpperCase();
+          const plateOk = Boolean(dbPlate) && dbPlate === inputPlate;
+          const dbBaseName = cleanTeacherBaseName(v.teacherName || '').replace(/\s+/g, '');
+          const nameOk = Boolean(dbBaseName) && dbBaseName !== '미정' && dbBaseName === inputBaseName;
+          const dbPhoneDigits = normalizePhoneDigits(v.teacherPhone);
+          const phoneOk = Boolean(dbPhoneDigits) && dbPhoneDigits !== '00000000000' && dbPhoneDigits === inputPhoneDigits;
+          return busOk && plateOk && nameOk && phoneOk;
+        });
+
+        if (!matchedVehicle) {
+          throw new BadRequestException('원장님이 등록한 차량선생님 정보(호차·차량번호·성함·연락처)와 일치하지 않습니다.');
+        }
+        if (matchedVehicle.teacherUser) {
+          throw new BadRequestException('해당 차량은 이미 차량선생님 계정과 연동되어 있습니다.');
+        }
+
+        const formattedPhone = `${inputPhoneDigits.slice(0, 3)}-${inputPhoneDigits.slice(3, 7)}-${inputPhoneDigits.slice(7, 11)}`;
+        savedUser.academy = targetAcademy;
+        savedUser.academyId = targetAcademy.id;
+        savedUser.phone = formattedPhone;
+        savedUser.approvalStatus = 'PENDING';
+        await this.usersRepository.save(savedUser);
+
+        matchedVehicle.teacherUser = savedUser;
+        matchedVehicle.teacherApprovalStatus = 'PENDING';
+        await this.vehicleRepository.save(matchedVehicle);
+      } else if (userRole === UserRole.DRIVER) {
+        if (!targetAcademy) throw new BadRequestException('소속 유치원 정보를 찾을 수 없습니다.');
+
+        const inputVehicleId = data.vehicleId ? Number(data.vehicleId) : null;
+        const inputBusNumber = String(data.busNumber || '').replace(/\s+/g, '');
+        const inputPlate = String(data.plateNumber || '').replace(/\s+/g, '').toUpperCase();
+        const inputBaseName = cleanTeacherBaseName(searchName || name || '').replace(/\s+/g, '');
+        const inputBirthDate = normalizeBirthDate(data.birthDate);
+        const inputPhoneDigits = normalizePhoneDigits(phone || data.phone || savedUser.phone);
+
+        if (!inputVehicleId && !inputBusNumber) throw new BadRequestException('담당 호차(차량)를 선택해 주세요.');
+        if (!inputPlate) throw new BadRequestException('차량번호를 입력해 주세요.');
+        if (!inputBaseName) throw new BadRequestException('기사님 성함을 입력해 주세요.');
+        if (!inputBirthDate) throw new BadRequestException('기사님 생년월일을 입력해 주세요.');
+        if (inputPhoneDigits.length < 10) throw new BadRequestException('기사님 연락처를 입력해 주세요.');
+
+        const academyVehicles = await this.vehicleRepository.find({
+          where: { academy: { id: targetAcademy.id } },
+          relations: { driverUser: true },
+        });
+
+        const matchedVehicle = academyVehicles.find(v => {
+          const busOk = inputVehicleId
+            ? v.id === inputVehicleId
+            : String(v.busNumber || '').replace(/\s+/g, '') === inputBusNumber;
+          const dbPlate = String(v.plateNumber || '').replace(/\s+/g, '').toUpperCase();
+          const plateOk = Boolean(dbPlate) && dbPlate === inputPlate;
+          const dbBaseName = cleanTeacherBaseName(v.driverName || '').replace(/\s+/g, '');
+          const nameOk = Boolean(dbBaseName) && dbBaseName !== '미정' && dbBaseName === inputBaseName;
+          const dbBirth = normalizeBirthDate(v.driverBirthDate);
+          const birthOk = !dbBirth || dbBirth === inputBirthDate;
+          const dbPhoneDigits = normalizePhoneDigits(v.driverPhone);
+          const phoneOk = Boolean(dbPhoneDigits) && dbPhoneDigits !== '00000000000' && dbPhoneDigits === inputPhoneDigits;
+          return busOk && plateOk && nameOk && birthOk && phoneOk;
+        });
+
+        if (!matchedVehicle) {
+          throw new BadRequestException('원장님이 등록한 기사님 정보(호차·차량번호·성함·생년월일·연락처)와 일치하지 않습니다.');
+        }
+
+        if (matchedVehicle.driverUser) throw new BadRequestException('해당 차량은 이미 기사님 계정과 연동되어 있습니다.');
+        const formattedPhone = `${inputPhoneDigits.slice(0, 3)}-${inputPhoneDigits.slice(3, 7)}-${inputPhoneDigits.slice(7, 11)}`;
+        savedUser.academy = targetAcademy;
+        savedUser.academyId = targetAcademy.id;
+        savedUser.birthDate = inputBirthDate;
+        savedUser.phone = formattedPhone;
+        savedUser.approvalStatus = 'PENDING';
+        await this.usersRepository.save(savedUser);
+
+        matchedVehicle.driverUser = savedUser;
+        if (!matchedVehicle.driverBirthDate) matchedVehicle.driverBirthDate = inputBirthDate;
+        matchedVehicle.driverApprovalStatus = 'PENDING';
+        await this.vehicleRepository.save(matchedVehicle);
       }
 
       // 4. Generate OTP Secret
@@ -1000,20 +1227,30 @@ export class AuthService {
 
       const qrCodeUrl = await qrcode.toDataURL(secret.otpauth_url || '');
 
+      const needsApproval =
+        userRole === UserRole.DRIVER ||
+        userRole === UserRole.SHUTTLE_TEACHER ||
+        userRole === UserRole.PARENT ||
+        (userRole === UserRole.STUDENT && !inviteStudent);
+
       return {
         success: true,
-        message: '회원가입 및 연동이 완료되었습니다.',
+        ...(needsApproval ? { requireApproval: true } : {}),
+        message: needsApproval
+          ? '회원가입 신청이 완료되었습니다. 원장님 최종 승인 후 이용 가능합니다.'
+          : '회원가입 및 연동이 완료되었습니다.',
         userId: savedUser.id,
         qrCodeUrl,
       };
     } catch (e) {
-      await this.usersRepository.remove(savedUser);
+      await this.usersRepository.remove(savedUser).catch(() => {});
       throw e;
     }
   }
 
   async deleteAccount(email: string) {
-    const user = await this.usersRepository.findOne({ where: { email } });
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const user = await this.usersRepository.findOne({ where: { email: cleanEmail } });
     if (!user) {
       throw new BadRequestException('회원을 찾을 수 없습니다.');
     }
@@ -1026,12 +1263,13 @@ export class AuthService {
       }
     }
 
-    // Find if the user is linked to a student
+    // Find all students linked to this user (supports multi-child parents)
     if (user.role === UserRole.STUDENT || user.role === UserRole.PARENT) {
-      const student = await this.studentRepository.findOne({
-        where: user.role === UserRole.STUDENT ? { studentUser: { id: user.id } } : { parentUser: { id: user.id } }
+      const students = await this.studentRepository.find({
+        where: user.role === UserRole.STUDENT ? { studentUser: { id: user.id } } : { parentUser: { id: user.id } },
+        relations: { studentUser: true, parentUser: true },
       });
-      if (student) {
+      for (const student of students) {
         if (user.role === UserRole.STUDENT) student.studentUser = null as any;
         if (user.role === UserRole.PARENT) student.parentUser = null as any;
         if (!student.studentUser && !student.parentUser) {

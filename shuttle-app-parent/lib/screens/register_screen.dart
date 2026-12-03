@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../services/api_service.dart';
+import '../utils/phone_formatter.dart';
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
@@ -587,12 +589,16 @@ class _RegisterScreenState extends State<RegisterScreen> {
     bool obscureText = false,
     bool enabled = true,
     TextInputType? keyboardType,
+    List<TextInputFormatter>? inputFormatters,
   }) {
+    final effectiveFormatters = inputFormatters ??
+        (keyboardType == TextInputType.phone ? [PhoneNumberFormatter()] : null);
     return TextField(
       controller: controller,
       obscureText: obscureText,
       enabled: enabled,
       keyboardType: keyboardType,
+      inputFormatters: effectiveFormatters,
       decoration: InputDecoration(
         hintText: hint,
         hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 13),

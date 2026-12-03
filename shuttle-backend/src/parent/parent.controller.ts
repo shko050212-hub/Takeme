@@ -110,9 +110,14 @@ export class ParentController {
   }
 
   @Get('route-path')
-  async getRoutePath(@AuthEmail() email: string) {
+  async getRoutePath(
+    @AuthEmail() email: string,
+    @Query('studentId') studentId?: string,
+    @Query('direction') direction?: string,
+  ) {
     if (!email) throw new BadRequestException('이메일이 필요합니다.');
-    return this.parentService.getRoutePath(email);
+    const parsedStudentId = studentId ? parseInt(studentId, 10) : undefined;
+    return this.parentService.getRoutePath(email, parsedStudentId, direction);
   }
 
   @Post('message')
@@ -172,11 +177,12 @@ export class ParentController {
   async updateChildAllergies(
     @AuthEmail() authEmail: string,
     @Body('email') bodyEmail: string,
-    @Body('allergies') allergies: string
+    @Body('allergies') allergies: string,
+    @Body('studentId') studentId?: number,
   ) {
     const email = authEmail || bodyEmail;
     if (!email) throw new BadRequestException('이메일이 필요합니다.');
-    return this.parentService.updateChildAllergies(email, allergies);
+    return this.parentService.updateChildAllergies(email, allergies, studentId ? Number(studentId) : undefined);
   }
 
   @Get('profile')
@@ -201,6 +207,34 @@ export class ParentController {
   async updateChildInfo(@AuthEmail() authEmail: string, @Body() body: any) {
     if (!authEmail) throw new BadRequestException('로그인이 필요합니다.');
     return this.parentService.updateChildInfo(authEmail, body || {});
+  }
+
+  /** 자녀 연결 해제 */
+  @Post('child-info/unlink')
+  async unlinkChild(@AuthEmail() authEmail: string, @Body('studentId') studentId: number) {
+    if (!authEmail) throw new BadRequestException('로그인이 필요합니다.');
+    return this.parentService.unlinkChild(authEmail, Number(studentId));
+  }
+
+  /** 초등 학생 초대 코드 발급 */
+  @Post('student-invite')
+  async issueStudentInvite(
+    @AuthEmail() authEmail: string,
+    @Body() body: { studentId?: number; consent?: boolean },
+  ) {
+    if (!authEmail) throw new BadRequestException('로그인이 필요합니다.');
+    return this.parentService.issueStudentInvite(
+      authEmail,
+      body?.studentId != null ? Number(body.studentId) : undefined,
+      Boolean(body?.consent),
+    );
+  }
+
+  /** 초등 학생 초대 코드 상태 조회 */
+  @Get('student-invite')
+  async getStudentInviteStatus(@AuthEmail() authEmail: string) {
+    if (!authEmail) throw new BadRequestException('로그인이 필요합니다.');
+    return this.parentService.getStudentInviteStatus(authEmail);
   }
 
   @Post('update-phone')

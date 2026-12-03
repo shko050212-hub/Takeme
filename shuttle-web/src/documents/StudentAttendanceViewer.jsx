@@ -46,30 +46,37 @@ export default function StudentAttendanceViewer({
     loadAttendance(attendanceDate);
   }, [attendanceDate, academyId]);
 
+  const todayKstStr = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
+  const isViewingToday = !attendanceDate || attendanceDate === todayKstStr;
+
   useEffect(() => {
     if (!socket) return;
     const handleAttendanceSubmitted = () => {
       loadAttendance(attendanceDate);
     };
     const handleBoardStatusChanged = (data) => {
-      if (data?.studentId && data?.boardStatus) {
+      const nextStatus = data?.boardStatus || data?.status;
+      if (data?.studentId && nextStatus) {
         setRealtimeBoardStatus(prev => ({
           ...prev,
-          [Number(data.studentId)]: data.boardStatus
+          [Number(data.studentId)]: nextStatus
         }));
       }
     };
     socket.on('attendanceSubmitted', handleAttendanceSubmitted);
     socket.on('childBoardStatusChanged', handleBoardStatusChanged);
+    socket.on('studentStatusChanged', handleBoardStatusChanged);
     socket.on('studentStatusUpdated', handleBoardStatusChanged);
     return () => {
       socket.off('attendanceSubmitted', handleAttendanceSubmitted);
       socket.off('childBoardStatusChanged', handleBoardStatusChanged);
+      socket.off('studentStatusChanged', handleBoardStatusChanged);
       socket.off('studentStatusUpdated', handleBoardStatusChanged);
     };
   }, [socket, attendanceDate]);
 
   const getStudentBoardStatus = (st) => {
+    if (!isViewingToday) return 'WAITING';
     return realtimeBoardStatus[Number(st.id)] || st.boardStatus || 'WAITING';
   };
 

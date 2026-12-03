@@ -195,16 +195,25 @@ export default function AdminMainHome({
       }
     });
 
-    // From calendar schedule changes
+    // From calendar schedule changes (금일 날짜에 해당하는 변동만 집계)
+    const todayStr = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
+    const seenStudentIds = new Set(list.map(c => Number(c.studentId)).filter(Boolean));
     calendarChanges.forEach(item => {
-      const isAbsence = item.type === 'ABSENCE' || item.changeType === 'ABSENCE';
-      const isLocation = item.type === 'LOCATION_CHANGE' || item.changeType === 'LOCATION_CHANGE' || (item.reason && item.reason.includes('탑승지'));
+      const sDate = item.startDate || item.targetDate;
+      const eDate = item.endDate || sDate;
+      if (sDate && (sDate > todayStr || (eDate && eDate < todayStr))) return;
+      const stId = item.student?.id || item.studentId;
+      if (stId && seenStudentIds.has(Number(stId))) return;
+      const ovType = String(item.overrideType || item.type || item.changeType || '').toUpperCase();
+      const isAbsence = ovType === 'ABSENCE';
+      const isLocation = ovType === 'CHANGE_LOCATION' || ovType === 'LOCATION_CHANGE' || (item.reason && item.reason.includes('탑승지'));
+      const isOneTime = ovType === 'ONE_TIME_BOARDING';
       list.push({
         id: `cal-${item.id}`,
-        studentId: item.studentId,
-        name: item.studentName || item.name || '원아',
-        type: isAbsence ? 'ABSENCE' : (isLocation ? 'LOCATION_CHANGE' : 'SCHEDULE_CHANGE'),
-        typeLabel: isAbsence ? '결석' : (isLocation ? '탑승지 변경' : '통학 변동'),
+        studentId: stId,
+        name: item.student?.name || item.studentName || item.name || '원아',
+        type: isAbsence ? 'ABSENCE' : (isLocation ? 'LOCATION_CHANGE' : (isOneTime ? 'ONE_TIME' : 'SCHEDULE_CHANGE')),
+        typeLabel: isAbsence ? '결석' : (isLocation ? '탑승지 변경' : (isOneTime ? '일일 탑승' : '통학 변동')),
       });
     });
 
@@ -273,21 +282,27 @@ export default function AdminMainHome({
   const notificationFeed = useMemo(() => {
     if (chatRooms.length > 0) {
       return chatRooms
-        .filter(r => r.lastMessage || r.unreadCount > 0)
+        .filter(r => r.latestMessage?.content || r.latestMessage?.text || r.lastMessage || r.unreadCount > 0)
         .slice(0, 8)
         .map(room => {
-          const isParent = room.type === 'PARENT' || room.targetRole === 'PARENT';
-          const isTeacher = room.type === 'TEACHER' || room.targetRole === 'TEACHER';
-          const roleLabel = isParent ? '학부모' : (isTeacher ? '담임교사' : '차량선생님/기사');
-          const badgeColor = isParent ? 'bg-sky-100 text-sky-800 border-sky-200' : (isTeacher ? 'bg-indigo-100 text-indigo-800 border-indigo-200' : 'bg-emerald-100 text-emerald-800 border-emerald-200');
+          const tRole = String(room.targetUser?.role || room.targetRole || '').toUpperCase();
+          const isParent = room.type === 'PARENT' || tRole === 'PARENT';
+          const isTeacher = room.type === 'TEACHER' || tRole === 'TEACHER' || tRole === 'HOMEROOM_TEACHER';
+          const isNoti = room.type === 'NOTIFICATION_SYSTEM';
+          const roleLabel = isNoti ? '공지/알림' : (isParent ? '학부모' : (isTeacher ? '담임교사' : '차량선생님/기사'));
+          const badgeColor = isNoti
+            ? 'bg-amber-100 text-amber-800 border-amber-200'
+            : (isParent ? 'bg-sky-100 text-sky-800 border-sky-200' : (isTeacher ? 'bg-indigo-100 text-indigo-800 border-indigo-200' : 'bg-emerald-100 text-emerald-800 border-emerald-200'));
+          const latestText = room.latestMessage?.content || room.latestMessage?.text || room.lastMessage || '새 메시지가 도착했습니다.';
+          const latestAt = room.latestMessage?.createdAt || room.lastMessageAt || room.updatedAt;
 
           return {
             id: room.id,
-            title: room.name || room.roomName || '소통 대화방',
+            title: room.displayName || room.name || room.roomName || '소통 대화방',
             roleLabel,
             badgeColor,
-            content: room.lastMessage || '새 메시지가 도착했습니다.',
-            time: room.lastMessageAt ? new Date(room.lastMessageAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '방금',
+            content: latestText,
+            time: latestAt ? new Date(latestAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '방금',
             unreadCount: room.unreadCount || 0,
           };
         });
@@ -308,7 +323,8 @@ export default function AdminMainHome({
       };
       const stName = r.student?.adminDisplayName || r.student?.name || r.studentName || '원아';
       const typeKr = r.typeKr || typeMap[r.type] || r.type || '통학 변동';
-      const targetVehicleStr = r.targetVehicle?.busNumber ? ` (${r.targetVehicle.busNumber}호차)` : '';
+      const rawBus = r.targetVehicle?.busNumber ? String(r.targetVehicle.busNumber) : '';
+      const targetVehicleStr = rawBus ? ` (${rawBus.endsWith('호차') ? rawBus : `${rawBus}호차`})` : '';
       return {
         id: r.id,
         title: `[${typeKr}] ${stName}${targetVehicleStr}`,
@@ -334,6 +350,7 @@ export default function AdminMainHome({
       if (res.ok) {
         setActionNotice(`[결재 완료] 해당 요청이 정상적으로 ${actionText} 처리되었습니다.`);
         setApprovalRequests(prev => prev.filter(r => r.id !== id));
+        if (onRefreshData) onRefreshData();
       } else {
         const err = await res.json().catch(() => ({}));
         alert(err.message || '결재 처리에 실패했습니다.');

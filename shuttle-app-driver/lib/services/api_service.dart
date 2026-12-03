@@ -9,6 +9,7 @@ import '../models/student_model.dart';
 import '../models/notification_model.dart';
 import '../models/route_model.dart';
 import 'push_notification_service.dart';
+import 'socket_service.dart';
 
 /// 서버가 응답은 했지만 처리하지 못한 경우(5xx) 등, 사용자에게 보여줄 수 있는 오류
 class ApiException implements Exception {
@@ -101,11 +102,31 @@ class ApiService {
     }
   }
 
+  Future<bool>? _refreshFuture;
+
   Future<void> logout() async {
+    try {
+      if (_accessToken != null && _accessToken!.isNotEmpty) {
+        await http
+            .delete(Uri.parse('${AppConfig.apiHost}/me/device-token'), headers: _headers())
+            .timeout(const Duration(seconds: 3));
+      }
+    } catch (_) {}
+    try {
+      SocketService().disconnect();
+    } catch (_) {}
     await setAuth(null, null);
   }
 
-  Future<bool> tryRefreshToken() async {
+  Future<bool> tryRefreshToken() {
+    if (_refreshFuture != null) return _refreshFuture!;
+    _refreshFuture = _doRefreshToken().whenComplete(() {
+      _refreshFuture = null;
+    });
+    return _refreshFuture!;
+  }
+
+  Future<bool> _doRefreshToken() async {
     final prefs = await SharedPreferences.getInstance();
     final rToken = prefs.getString('takeme_refresh_token') ?? _refreshToken;
     if (rToken == null || rToken.isEmpty) return false;
@@ -261,6 +282,17 @@ class ApiService {
       if (data['user'] != null && (data['user']['role'] == 'ACADEMY_ADMIN' || data['user']['role'] == 'SUPER_ADMIN')) {
         return {'success': false, 'isWebAccount': true, 'message': '본 계정은 웹기반 계정입니다.', 'data': data};
       }
+      if (data['requireApproval'] == true ||
+          data['requireOtp'] == true ||
+          data['requireOtpSetup'] == true ||
+          data['success'] == false ||
+          data['accessToken'] == null) {
+        return {
+          'success': false,
+          'message': data['message'] ?? '원장님 승인 또는 추가 인증이 필요합니다.',
+          'data': data,
+        };
+      }
       if (data['accessToken'] != null && data['user'] != null) {
         final user = UserModel.fromJson(data['user'], token: data['accessToken']);
         await setAuth(data['accessToken'], user, refreshToken: data['refreshToken']);
@@ -306,6 +338,11 @@ class ApiService {
     required String targetName,
     required String authCode,
     required String role,
+    int? vehicleId,
+    String? busNumber,
+    String? plateNumber,
+    String? birthDate,
+    String? phone,
     String? allergies,
     String? assignedClass,
   }) async {
@@ -318,6 +355,11 @@ class ApiService {
       'authCode': authCode.trim(),
       'role': role,
     };
+    if (vehicleId != null) body['vehicleId'] = vehicleId;
+    if (busNumber != null && busNumber.trim().isNotEmpty) body['busNumber'] = busNumber.trim();
+    if (plateNumber != null && plateNumber.trim().isNotEmpty) body['plateNumber'] = plateNumber.trim();
+    if (birthDate != null && birthDate.trim().isNotEmpty) body['birthDate'] = birthDate.trim();
+    if (phone != null && phone.trim().isNotEmpty) body['phone'] = phone.trim();
     if (allergies != null && allergies.trim().isNotEmpty) {
       body['allergies'] = allergies.trim();
     }
@@ -334,9 +376,31 @@ class ApiService {
     };
   }
 
+  Future<Map<String, dynamic>> verifyAuthCode(String authCode) async {
+    try {
+      final url = Uri.parse('${AppConfig.apiHost}/auth/verify-auth-code');
+      final res = await http.post(url, headers: _headers(), body: jsonEncode({'authCode': authCode.trim()})).timeout(const Duration(seconds: 10));
+      final data = _decodeBody(res);
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        return {
+          'success': true,
+          'academyName': data['academyName'],
+          'classes': (data['classes'] as List? ?? []).map((e) => e.toString()).toList(),
+          'vehicles': (data['vehicles'] as List? ?? [])
+              .whereType<Map>()
+              .map((v) => {'id': v['id'], 'busNumber': v['busNumber']?.toString() ?? ''})
+              .toList(),
+        };
+      }
+      return {'success': false, 'message': data['message']?.toString() ?? '유효하지 않은 인증코드입니다.'};
+    } catch (e) {
+      return {'success': false, 'message': '인증코드 확인 중 오류가 발생했습니다.'};
+    }
+  }
+
   Future<Map<String, dynamic>> deleteAccount(String email) async {
     final url = Uri.parse('${AppConfig.apiHost}/auth/account?email=${Uri.encodeComponent(email)}');
-    final res = await http.delete(url, headers: _headers());
+    final res = await deleteWithAuth(url);
     final data = _decodeBody(res);
     if (res.statusCode == 200) {
       await logout();
@@ -921,6 +985,40 @@ class ApiService {
     } catch (e) {
       debugPrint('[ApiService] markChatRoomAsRead error: $e');
       return false;
+    }
+  }
+
+  Future<Map<String, dynamic>> createLeaveRequest({
+    required int roomId,
+    required String applicantName,
+    required String applicantRole,
+    required String leaveType,
+    required String startDate,
+    required String endDate,
+    String? reason,
+    bool needSubstitute = true,
+  }) async {
+    try {
+      final url = Uri.parse('${AppConfig.apiHost}/chat/leave-request');
+      final res = await postWithAuth(url, {
+        'roomId': roomId,
+        'applicantName': applicantName,
+        'applicantRole': applicantRole,
+        'leaveType': leaveType,
+        'startDate': startDate,
+        'endDate': endDate,
+        'reason': reason ?? '개인 사유',
+        'needSubstitute': needSubstitute,
+      }).timeout(const Duration(seconds: 8));
+      final data = _decodeBody(res);
+      return {
+        'success': res.statusCode == 200 || res.statusCode == 201,
+        'message': data is Map ? (data['message'] ?? '휴가 신청이 접수되었습니다.') : '휴가 신청이 접수되었습니다.',
+        'data': data,
+      };
+    } catch (e) {
+      debugPrint('[ApiService] createLeaveRequest error: $e');
+      return {'success': false, 'message': friendlyError(e)};
     }
   }
 

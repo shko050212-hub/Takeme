@@ -334,6 +334,7 @@ export default function Landing() {
     const isWebAllowed = data.user && (
       data.user.role === 'ACADEMY_ADMIN' ||
       data.user.role === 'SUPER_ADMIN' ||
+      data.user.role === 'DESK_STAFF' ||
       data.user.role === 'TEACHER' ||
       data.user.role === 'HOMEROOM_TEACHER' ||
       data.user.role === 'SHUTTLE_TEACHER'
@@ -405,7 +406,10 @@ export default function Landing() {
         }
       }
     } else {
-      alert(data.message);
+      if (data.message && String(data.message).includes('잠겼습니다')) {
+        setShowSelfUnlock(true);
+      }
+      alert(data.message || '로그인에 실패했습니다.');
     }
   };
 
@@ -504,8 +508,14 @@ export default function Landing() {
                           <input
                             type="tel"
                             placeholder="010-1234-5678 (비워둘 시 등록된 번호로 발송)"
+                            inputMode="numeric"
+                            maxLength={13}
                             value={unlockPhone}
-                            onChange={(e) => setUnlockPhone(e.target.value)}
+                            onChange={(e) => {
+                              const d = String(e.target.value || '').replace(/[^\d]/g, '').slice(0, 11);
+                              const f = d.length <= 3 ? d : d.length <= 7 ? `${d.slice(0, 3)}-${d.slice(3)}` : `${d.slice(0, 3)}-${d.slice(3, 7)}-${d.slice(7, 11)}`;
+                              setUnlockPhone(f);
+                            }}
                             className="form-input text-xs"
                           />
                         </div>
@@ -854,9 +864,15 @@ export default function Landing() {
                   </label>
                   <input 
                     type="tel" 
-                    placeholder="010-1234-5678" 
-                    value={directorPhone} 
-                    onChange={e=>setDirectorPhone(e.target.value)} 
+                    placeholder="010-1234-5678"
+                    inputMode="numeric"
+                    maxLength={13}
+                    value={directorPhone}
+                    onChange={e => {
+                      const d = String(e.target.value || '').replace(/[^\d]/g, '').slice(0, 11);
+                      const f = d.length <= 3 ? d : d.length <= 7 ? `${d.slice(0, 3)}-${d.slice(3)}` : `${d.slice(0, 3)}-${d.slice(3, 7)}-${d.slice(7, 11)}`;
+                      setDirectorPhone(f);
+                    }}
                     className="form-input" 
                   />
                 </div>

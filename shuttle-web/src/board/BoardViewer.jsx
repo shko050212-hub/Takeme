@@ -519,7 +519,7 @@ export default function BoardViewer({
   const [selectedPostType, setSelectedPostType] = useState('ALL'); // 'ALL' | 'NOTICE' | 'POST'
 
   const isAdmin = currentUser.role === 'ACADEMY_ADMIN' || currentUser.role === 'SUPER_ADMIN';
-  const isTeacher = currentUser.role === 'TEACHER';
+  const isTeacher = currentUser.role === 'TEACHER' || currentUser.role === 'HOMEROOM_TEACHER' || currentUser.role === 'SHUTTLE_TEACHER';
   const teacherClass = currentUser.assignedClass || '';
   const [activeCommentPostId, setActiveCommentPostId] = useState(null);
   const [commentInputs, setCommentInputs] = useState({});
@@ -794,11 +794,15 @@ export default function BoardViewer({
     const text = commentInputs[postId]?.trim();
     if (!text) return;
 
-    const authorName = currentUser?.name ? `${currentUser.name} 관리자` : '관리자';
+    const authorRole = isAdmin ? 'ADMIN' : (currentUser?.role || 'TEACHER');
+    const authorName = currentUser?.name
+      ? (isAdmin ? `${currentUser.name} 관리자` : currentUser.name)
+      : (isAdmin ? '관리자' : '선생님');
+    const tempId = Date.now();
     const newComment = {
-      id: Date.now(),
+      id: tempId,
       authorName,
-      authorRole: 'ADMIN',
+      authorRole,
       content: text,
       createdAt: new Date().toISOString()
     };
@@ -819,15 +823,25 @@ export default function BoardViewer({
       const headers = { 'Content-Type': 'application/json' };
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
-      await fetch(`${API_BASE_URL}/routing/board/posts/${postId}/comments`, {
+      const res = await fetch(`${API_BASE_URL}/routing/board/posts/${postId}/comments`, {
         method: 'POST',
         headers,
         body: JSON.stringify({
           content: text,
           authorName,
-          authorRole: 'ADMIN'
+          authorRole
         })
       });
+      if (res.ok) {
+        const saved = await res.json().catch(() => null);
+        const realId = saved?.id || saved?.comment?.id;
+        if (realId) {
+          setPosts(prev => prev.map(p => p.id !== postId ? p : ({
+            ...p,
+            comments: (p.comments || []).map(c => c.id === tempId ? { ...c, id: realId } : c)
+          })));
+        }
+      }
     } catch (e) {
       console.warn('Comment API call failed, saved locally', e);
     }

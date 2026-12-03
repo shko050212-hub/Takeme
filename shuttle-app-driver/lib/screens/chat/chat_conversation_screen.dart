@@ -429,23 +429,28 @@ class _ChatConversationScreenState extends State<ChatConversationScreen> {
                               return;
                             }
                             setSheet(() => sending = true);
-                            final text = '[임직원 휴가·연차 신청서]\n'
-                                '신청자: ${nameCtrl.text.trim()} (차량기사)\n'
-                                '구분: $leaveType\n'
-                                '기간: ${fmt.format(start)} ~ ${fmt.format(end)}\n'
-                                '대체 인력 배정: ${needSubstitute ? '필요 (대체 기사/교사 배정 요청)' : '불필요'}\n'
-                                '신청 사유: ${reasonCtrl.text.trim().isEmpty ? '개인 사유' : reasonCtrl.text.trim()}\n\n'
-                                '원장님의 승인 결재를 부탁드립니다.';
-                            final ok = await _sendRaw(text);
+                            final res = await ApiService().createLeaveRequest(
+                              roomId: widget.roomId,
+                              applicantName: nameCtrl.text.trim(),
+                              applicantRole: 'DRIVER',
+                              leaveType: leaveType,
+                              startDate: fmt.format(start),
+                              endDate: fmt.format(end),
+                              reason: reasonCtrl.text.trim().isEmpty ? '개인 사유' : reasonCtrl.text.trim(),
+                              needSubstitute: needSubstitute,
+                            );
                             if (!ctx.mounted) return;
-                            if (ok) {
+                            if (res['success'] == true) {
                               Navigator.pop(ctx);
+                              _loadMessages();
                               if (mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('휴가 신청서를 보냈습니다.')));
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text(res['message']?.toString() ?? '휴가 신청서를 보냈습니다.')),
+                                );
                               }
                             } else {
                               setSheet(() => sending = false);
-                              _showSnack('신청서를 보내지 못했습니다. 다시 시도해 주세요.');
+                              _showSnack(res['message']?.toString() ?? '신청서를 보내지 못했습니다. 다시 시도해 주세요.');
                             }
                           },
                     style: ElevatedButton.styleFrom(
@@ -839,7 +844,14 @@ class _ChatConversationScreenState extends State<ChatConversationScreen> {
                         ),
             ),
             // Bottom Input Bar or System Room Notice
-            if (widget.isSystem || widget.title == 'TakeMe 알림' || widget.room?['type'] == 'SYSTEM' || widget.room?['name'] == 'TakeMe 알림' || widget.room?['isSystem'] == true)
+            if (widget.isSystem ||
+                widget.title == 'TakeMe 알림' ||
+                widget.title == '공지사항' ||
+                widget.room?['type'] == 'SYSTEM' ||
+                widget.room?['type'] == 'NOTIFICATION_SYSTEM' ||
+                widget.room?['name'] == 'TakeMe 알림' ||
+                widget.room?['name'] == '공지사항' ||
+                widget.room?['isSystem'] == true)
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),

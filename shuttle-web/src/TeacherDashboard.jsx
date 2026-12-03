@@ -44,6 +44,8 @@ export default function TeacherDashboard({
   students = [],
   availableClasses = ['햇살반', '열매반', '풀잎반', '새싹반'],
   selectedAcademyId,
+  activeEducationLevel = '유치원',
+  busLocations = {},
   socket,
   onLogout,
   onRefreshData,
@@ -106,6 +108,8 @@ export default function TeacherDashboard({
   const [isAttendanceLoading, setIsAttendanceLoading] = useState(false);
   const [isSubmittingAttendance, setIsSubmittingAttendance] = useState(false);
 
+  const attendanceLoadedDateRef = useRef(null);
+
   const fetchAttendance = useCallback(async (date) => {
     const targetDate = date || attendanceDate;
     const cacheKey = `takeme_attendance_cache_${targetDate}`;
@@ -115,11 +119,11 @@ export default function TeacherDashboard({
       const cached = localStorage.getItem(cacheKey);
       if (cached) {
         setAttendanceData(JSON.parse(cached));
-      } else if (!attendanceData || attendanceData.date !== targetDate) {
+      } else if (attendanceLoadedDateRef.current !== targetDate) {
         setIsAttendanceLoading(true);
       }
     } catch (_) {
-      if (!attendanceData) setIsAttendanceLoading(true);
+      if (attendanceLoadedDateRef.current !== targetDate) setIsAttendanceLoading(true);
     }
 
     try {
@@ -137,6 +141,7 @@ export default function TeacherDashboard({
       });
       if (res.ok) {
         const data = await res.json();
+        attendanceLoadedDateRef.current = targetDate;
         setAttendanceData(data);
         try {
           localStorage.setItem(cacheKey, JSON.stringify(data));
@@ -147,7 +152,7 @@ export default function TeacherDashboard({
     } finally {
       setIsAttendanceLoading(false);
     }
-  }, [attendanceDate, attendanceData]);
+  }, [attendanceDate]);
 
   useEffect(() => {
     if (activeNavTab === 'attendance') {
@@ -644,8 +649,7 @@ export default function TeacherDashboard({
       if (onRefreshData) onRefreshData();
     };
 
-    socket.on('chatMessage', handleChatMessage);
-    socket.on('paymentDecision', handleChatMessage);
+    socket.on('receiveMessage', handleChatMessage);
     socket.on('routeUpdated', handleRouteUpdated);
     socket.on('changeRequestCreated', handleStudentStatusChanged);
     socket.on('changeRequestDecided', handleStudentStatusChanged);
@@ -654,8 +658,7 @@ export default function TeacherDashboard({
     socket.on('childBoardStatusChanged', handleStudentStatusChanged);
 
     return () => {
-      socket.off('chatMessage', handleChatMessage);
-      socket.off('paymentDecision', handleChatMessage);
+      socket.off('receiveMessage', handleChatMessage);
       socket.off('routeUpdated', handleRouteUpdated);
       socket.off('changeRequestCreated', handleStudentStatusChanged);
       socket.off('changeRequestDecided', handleStudentStatusChanged);
@@ -1425,6 +1428,7 @@ export default function TeacherDashboard({
               currentUser={localTeacherUser}
               availableClasses={teacherClass ? [teacherClass, ...availableClasses] : availableClasses}
               academyId={selectedAcademyId || academy?.id}
+              activeEducationLevel={activeEducationLevel}
             />
           </div>
         ) : activeNavTab === 'shuttle' ? (
@@ -1783,8 +1787,9 @@ export default function TeacherDashboard({
               isClosing={false}
               currentUser={localTeacherUser}
               selectedAcademyId={selectedAcademyId}
+              activeEducationLevel={activeEducationLevel}
               availableClasses={availableClasses}
-              selectedClass={teacherClass || 'ALL'}
+              selectedClass={boardSelectedClass || teacherClass || 'ALL'}
               setSelectedClass={setBoardSelectedClass}
               searchKeyword={boardSearchKeyword}
               setSearchKeyword={setBoardSearchKeyword}
@@ -1801,6 +1806,7 @@ export default function TeacherDashboard({
             <MessagePanel
               currentUser={localTeacherUser}
               selectedAcademyId={selectedAcademyId}
+              activeEducationLevel={activeEducationLevel}
               socket={socket}
               isClosing={false}
             />
@@ -2880,8 +2886,9 @@ export default function TeacherDashboard({
               {(() => {
                 const academyLat = Number(academy?.lat || academy?.latitude) || 37.5665;
                 const academyLng = Number(academy?.lng || academy?.longitude) || 126.9780;
-                const busLat = Number(selectedBusForMap.currentLat || academyLat);
-                const busLng = Number(selectedBusForMap.currentLng || academyLng);
+                const liveLoc = busLocations?.[Number(selectedBusForMap.id)] || busLocations?.[String(selectedBusForMap.id)];
+                const busLat = Number(liveLoc?.lat || selectedBusForMap.currentLat || academyLat);
+                const busLng = Number(liveLoc?.lng || selectedBusForMap.currentLng || academyLng);
 
                 return (
                   <MapContainer

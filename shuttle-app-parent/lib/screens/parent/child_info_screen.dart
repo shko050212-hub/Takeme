@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../services/api_service.dart';
+import '../../utils/phone_formatter.dart';
 
 class _GuardianFormRow {
   final TextEditingController name;
@@ -274,6 +275,7 @@ class _ChildInfoScreenState extends State<ChildInfoScreen> {
         child: TextField(
           controller: c,
           keyboardType: keyboard,
+          inputFormatters: keyboard == TextInputType.phone ? [PhoneNumberFormatter()] : null,
           maxLines: maxLines,
           style: const TextStyle(fontSize: 16),
           decoration: InputDecoration(

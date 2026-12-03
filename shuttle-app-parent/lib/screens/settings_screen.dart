@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../services/api_service.dart';
+import '../utils/phone_formatter.dart';
 import '../models/student_model.dart';
 import '../models/user_model.dart';
 import 'login_screen.dart';
@@ -82,6 +83,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 TextField(
                   controller: phoneCtrl,
                   keyboardType: TextInputType.phone,
+                  inputFormatters: [PhoneNumberFormatter()],
                   decoration: InputDecoration(
                     hintText: '010-0000-0000',
                     labelText: '휴대폰 번호',

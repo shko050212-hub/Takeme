@@ -131,14 +131,6 @@ export class ChatController {
     return this.chatService.hideRoom(Number(id), user.sub);
   }
 
-  @Post('rooms/:id/read')
-  async markAsRead(
-    @AuthUser() user: JwtPayload,
-    @Param('id') id: string,
-  ) {
-    return this.chatService.markRoomMessagesRead(parseInt(id, 10), user.sub);
-  }
-
   // ============================================================
   // 결재 및 탑승 신청
   // ============================================================

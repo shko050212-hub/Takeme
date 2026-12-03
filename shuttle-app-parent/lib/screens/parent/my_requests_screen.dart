@@ -78,7 +78,9 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
 
     try {
       final id = studentId is int ? studentId : int.parse(studentId.toString());
-      final res = await ApiService().cancelTodayBoarding(id);
+      final reqIdRaw = item['id'];
+      final reqId = reqIdRaw is int ? reqIdRaw : int.tryParse(reqIdRaw?.toString() ?? '');
+      final res = await ApiService().cancelTodayBoarding(id, requestId: reqId);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -106,6 +108,8 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
         return const Color(0xFFDCFCE7);
       case 'REJECTED':
         return const Color(0xFFFEE2E2);
+      case 'CANCELLED':
+        return const Color(0xFFF1F5F9);
       case 'PENDING':
       default:
         return const Color(0xFFFEF3C7);
@@ -118,6 +122,8 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
         return const Color(0xFF15803D);
       case 'REJECTED':
         return const Color(0xFFB91C1C);
+      case 'CANCELLED':
+        return const Color(0xFF64748B);
       case 'PENDING':
       default:
         return const Color(0xFFB45309);
@@ -130,6 +136,8 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
         return '승인 완료';
       case 'REJECTED':
         return '반려됨';
+      case 'CANCELLED':
+        return '취소됨';
       case 'PENDING':
       default:
         return '승인 대기중';

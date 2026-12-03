@@ -2101,6 +2101,7 @@ export class RoutingService implements OnModuleInit {
         plateNumber: v.plateNumber,
         driverName: v.driverName,
         driverPhone: v.driverPhone,
+        driverBirthDate: v.driverBirthDate || '',
         teacherName: v.teacherName ? formatTeacherName(v.teacherName) : '미정',
         teacherPhone: v.teacherPhone,
         capacity: v.capacity,
@@ -2190,7 +2191,7 @@ export class RoutingService implements OnModuleInit {
     // Query pending approval requests (미결재 신청 건은 당일 및 이후 예정건 모두 조회하여 원장 지도에 노출)
     const studentIds = dbStudents.map(s => s.id);
     const pendingApprovals: any[] = studentIds.length > 0 ? await this.studentRepository.query(`
-      SELECT ar.id, ar."studentId", ar.type, ar."targetDate", ar.direction, ar."newAddress", ar."newLatitude", ar."newLongitude",
+      SELECT ar.id, ar."studentId", ar.type, ar."targetDate", ar.direction, ar.reason, ar."newAddress", ar."newLatitude", ar."newLongitude",
              ar."targetVehicleId", v."busNumber" as "busNumber"
       FROM approval_requests ar
       LEFT JOIN vehicles v ON ar."targetVehicleId" = v.id
@@ -2279,9 +2280,12 @@ export class RoutingService implements OnModuleInit {
       const isNotRiding = isRideOverride ? false : Boolean(st.isNotRiding || isAbsence || isNoShuttle || parsedRaw['미탑승'] || parsedRaw['차량미탑승']);
       const needsAddress = !isNotRiding && (!st.address || st.latitude === null || st.latitude === undefined || isNaN(st.latitude) || !st.longitude || isNaN(st.longitude) || !!parsedRaw['주소입력필요']);
 
+      const isPendingRideRequest = Boolean(
+        pendingReq && (pendingReq.type === 'ONE_TIME_BOARDING' || pendingReq.type === 'CHANGE_LOCATION')
+      );
       const isOneTimeRide = Boolean(
         isOneTimeBoarding ||
-        Boolean(pendingReq) ||
+        isPendingRideRequest ||
         (override && (override.overrideType === OverrideType.CHANGE_LOCATION || override.overrideType === OverrideType.PICKUP || override.overrideType === OverrideType.LATENESS || override.overrideType === OverrideType.INDIVIDUAL_DISMISSAL)) ||
         (parsedRaw.isTemporaryRide && (!parsedRaw.temporaryRideDate || parsedRaw.temporaryRideDate === todayStr || parsedRaw.temporaryRideDate === targetDateStr)) ||
         (parsedRaw.rideType === 'TODAY_ONLY' && (!parsedRaw.temporaryRideDate || parsedRaw.temporaryRideDate === todayStr || parsedRaw.temporaryRideDate === targetDateStr)) ||
@@ -2298,7 +2302,7 @@ export class RoutingService implements OnModuleInit {
         // 결석 또는 셔틀 미이용 시 해당 호차 탑승자 명단에서 완전 제외
         effectiveBusId = null;
         effectiveDepartureBusId = null;
-      } else if (hasNewerPending && pendingReq.targetVehicleId) {
+      } else if (hasNewerPending && isPendingRideRequest && pendingReq.targetVehicleId) {
         // 최신 결재 대기 중인 일일 탑승/변경 신청: 신청된 대상 차량으로 임시 배정하여 해당 차량 맵에 노출
         effectiveBusId = Number(pendingReq.targetVehicleId);
         if (!pendingReq.direction || pendingReq.direction === 'ALL' || pendingReq.direction === 'AFTERNOON') {
@@ -2310,7 +2314,7 @@ export class RoutingService implements OnModuleInit {
         if (!override.direction || override.direction === 'ALL' || override.direction === 'AFTERNOON') {
           effectiveDepartureBusId = override.newVehicleId;
         }
-      } else if (pendingReq && pendingReq.targetVehicleId) {
+      } else if (isPendingRideRequest && pendingReq.targetVehicleId) {
         effectiveBusId = Number(pendingReq.targetVehicleId);
         if (!pendingReq.direction || pendingReq.direction === 'ALL' || pendingReq.direction === 'AFTERNOON') {
           effectiveDepartureBusId = Number(pendingReq.targetVehicleId);
@@ -2339,7 +2343,7 @@ export class RoutingService implements OnModuleInit {
         ? Number(pendingReq.newLongitude)
         : ((override && override.longitude) ? Number(override.longitude) : ((pendingReq?.newLongitude != null && !isNaN(pendingReq.newLongitude)) ? Number(pendingReq.newLongitude) : st.longitude));
 
-      const effectiveBoardingType = isOneTimeBoarding || isOneTimeRide || Boolean(pendingReq)
+      const effectiveBoardingType = isOneTimeBoarding || isPendingRideRequest
         ? 'BOTH'
         : (parsedRaw['탑승구분'] || (isNotRiding ? 'NONE' : (st.assignedDepartureVehicle && !st.assignedVehicle ? 'AFTERNOON_ONLY' : (!st.assignedDepartureVehicle && st.assignedVehicle ? 'MORNING_ONLY' : 'BOTH'))));
 
@@ -2404,7 +2408,8 @@ export class RoutingService implements OnModuleInit {
         studentUserId: st.studentUser?.id || null,
         parentUserId: st.parentUser?.id || null,
         isLocked: !!(st.parentUser?.isLocked || st.studentUser?.isLocked),
-        approvalStatus: hasNewerPending ? 'PENDING' : (override ? 'APPROVED' : st.approvalStatus),
+        approvalStatus: st.approvalStatus,
+        dailyApprovalStatus: hasNewerPending ? 'PENDING' : (override ? 'APPROVED' : null),
         approvalRequestId: (hasNewerPending ? pendingReq?.id : (override?.approvalRequest?.id || pendingReq?.id)) || null,
         requestId: (hasNewerPending ? pendingReq?.id : (override?.approvalRequest?.id || pendingReq?.id)) || null,
         teacherMemo: st.teacherMemo || '',
@@ -2508,26 +2513,47 @@ export class RoutingService implements OnModuleInit {
     student.approvalStatus = 'UNREGISTERED';
     await this.studentRepository.save(student);
 
-    // Completely delete the user account
-    if (sUser) await this.userRepository.remove(sUser);
-    if (pUser) await this.userRepository.remove(pUser);
+    // Completely delete the user account only if no other student still references it
+    if (sUser) {
+      const otherStudentRefs = await this.studentRepository.count({ where: { studentUser: { id: sUser.id } } });
+      if (otherStudentRefs === 0) await this.userRepository.remove(sUser);
+    }
+    if (pUser) {
+      const otherParentRefs = await this.studentRepository.count({ where: { parentUser: { id: pUser.id } } });
+      if (otherParentRefs === 0) await this.userRepository.remove(pUser);
+    }
     
     await this.logAudit({
       action: 'STUDENT_REVOKE',
       targetType: 'STUDENT',
       targetId: String(studentId),
-      details: `원생(${student.name}) 등록 해제 및 연동 계정 삭제`,
+      details: `원생(${student.name}) 등록 해제 및 연동 계정 정리`,
     });
 
     return { success: true };
   }
 
   async approveStaff(vehicleId: number, role: 'DRIVER' | 'TEACHER' | 'SHUTTLE_TEACHER') {
-    const vehicle = await this.vehicleRepository.findOne({ where: { id: vehicleId } });
+    const vehicle = await this.vehicleRepository.findOne({
+      where: { id: vehicleId },
+      relations: { driverUser: true, teacherUser: true },
+    });
     if (!vehicle) throw new BadRequestException('차량을 찾을 수 없습니다.');
     
-    if (role === 'DRIVER') vehicle.driverApprovalStatus = 'APPROVED';
-    if (role === 'TEACHER' || role === 'SHUTTLE_TEACHER') vehicle.teacherApprovalStatus = 'APPROVED';
+    if (role === 'DRIVER') {
+      vehicle.driverApprovalStatus = 'APPROVED';
+      if (vehicle.driverUser) {
+        vehicle.driverUser.approvalStatus = 'APPROVED';
+        await this.userRepository.save(vehicle.driverUser);
+      }
+    }
+    if (role === 'TEACHER' || role === 'SHUTTLE_TEACHER') {
+      vehicle.teacherApprovalStatus = 'APPROVED';
+      if (vehicle.teacherUser) {
+        vehicle.teacherUser.approvalStatus = 'APPROVED';
+        await this.userRepository.save(vehicle.teacherUser);
+      }
+    }
     
     await this.vehicleRepository.save(vehicle);
 
@@ -2571,6 +2597,149 @@ export class RoutingService implements OnModuleInit {
     });
 
     return { success: true };
+  }
+
+  async preRegisterStaff(
+    body: {
+      role: 'DRIVER' | 'SHUTTLE_TEACHER' | 'HOMEROOM_TEACHER';
+      name: string;
+      phone: string;
+      birthDate?: string;
+      vehicleId?: number;
+      plateNumber?: string;
+      assignedClass?: string;
+    },
+    academyId?: number,
+    userId?: number,
+  ) {
+    const academy = await this.getAcademy(academyId, userId);
+    if (!academy) throw new BadRequestException('유치원 정보를 찾을 수 없습니다.');
+
+    const role = String(body?.role || '').trim().toUpperCase();
+    const rawName = String(body?.name || '').trim();
+    const digits = String(body?.phone || '').replace(/[^0-9]/g, '').slice(0, 11);
+    const formattedPhone =
+      digits.length === 11
+        ? `${digits.slice(0, 3)}-${digits.slice(3, 7)}-${digits.slice(7)}`
+        : digits.length >= 8
+        ? `${digits.slice(0, 3)}-${digits.slice(3, 7)}-${digits.slice(7)}`
+        : '';
+    const normBirthDate = normalizeBirthDate(body?.birthDate) || '';
+
+    if (!rawName) throw new BadRequestException('성함을 입력해 주세요.');
+    if (digits.length < 10) throw new BadRequestException('연락처를 올바르게 입력해 주세요. (예: 010-1234-5678)');
+
+    if (role === 'DRIVER') {
+      if (!body.vehicleId) throw new BadRequestException('배정할 호차(차량)를 선택해 주세요.');
+      const plate = String(body.plateNumber || '').trim();
+      if (!plate) throw new BadRequestException('차량번호를 입력해 주세요.');
+      if (!normBirthDate) throw new BadRequestException('기사님 생년월일을 입력해 주세요.');
+
+      const vehicle = await this.vehicleRepository.findOne({
+        where: { id: Number(body.vehicleId), academy: { id: academy.id } },
+        relations: { driverUser: true },
+      });
+      if (!vehicle) throw new BadRequestException('선택한 차량을 찾을 수 없습니다.');
+
+      vehicle.plateNumber = plate;
+      vehicle.driverName = rawName;
+      vehicle.driverBirthDate = normBirthDate;
+      vehicle.driverPhone = formattedPhone;
+      if (!vehicle.driverUser) {
+        vehicle.driverApprovalStatus = 'UNREGISTERED';
+      }
+      await this.vehicleRepository.save(vehicle);
+
+      return {
+        success: true,
+        role: 'DRIVER',
+        message: `${vehicle.busNumber} 기사님(${rawName}) 사전 등록이 완료되었습니다.`,
+        vehicleId: vehicle.id,
+      };
+    }
+
+    if (role === 'SHUTTLE_TEACHER') {
+      if (!body.vehicleId) throw new BadRequestException('배정할 호차(차량)를 선택해 주세요.');
+      const plate = String(body.plateNumber || '').trim();
+      if (!plate) throw new BadRequestException('차량번호를 입력해 주세요.');
+
+      const vehicle = await this.vehicleRepository.findOne({
+        where: { id: Number(body.vehicleId), academy: { id: academy.id } },
+        relations: { teacherUser: true },
+      });
+      if (!vehicle) throw new BadRequestException('선택한 차량을 찾을 수 없습니다.');
+
+      vehicle.plateNumber = plate;
+      vehicle.teacherName = formatTeacherName(rawName);
+      vehicle.teacherPhone = formattedPhone;
+      if (!vehicle.teacherUser) {
+        vehicle.teacherApprovalStatus = 'UNREGISTERED';
+      }
+      await this.vehicleRepository.save(vehicle);
+
+      return {
+        success: true,
+        role: 'SHUTTLE_TEACHER',
+        message: `${vehicle.busNumber} 차량선생님(${vehicle.teacherName}) 사전 등록이 완료되었습니다.`,
+        vehicleId: vehicle.id,
+      };
+    }
+
+    if (role === 'HOMEROOM_TEACHER') {
+      const assignedClass = String(body.assignedClass || '').trim();
+      if (!assignedClass) throw new BadRequestException('담당 분반(반명)을 입력하거나 선택해 주세요.');
+      if (!normBirthDate) throw new BadRequestException('담임교사 생년월일을 입력해 주세요.');
+
+      const formattedName = formatTeacherName(rawName);
+      const baseName = cleanTeacherBaseName(rawName);
+
+      // 동일 기관의 미가입 사전등록 행이 있으면 갱신, 없으면 신규 사전등록 행 생성 (향후 가입 시 merge 대상)
+      const existingTeachers = await this.userRepository.find({
+        where: {
+          academy: { id: academy.id },
+          role: In([UserRole.TEACHER, UserRole.HOMEROOM_TEACHER]),
+        },
+      });
+      let target = existingTeachers.find(
+        t =>
+          t.approvalStatus === 'UNREGISTERED' &&
+          cleanTeacherBaseName(t.name || '') === baseName &&
+          String(t.assignedClass || '').trim() === assignedClass,
+      );
+
+      if (target) {
+        target.name = formattedName;
+        target.assignedClass = assignedClass;
+        target.birthDate = normBirthDate;
+        target.phone = formattedPhone;
+        target.role = UserRole.HOMEROOM_TEACHER;
+        await this.userRepository.save(target);
+      } else {
+        const tempEmail = `teacher_pending_${academy.id}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}@pending.takeme`;
+        target = this.userRepository.create({
+          name: formattedName,
+          email: tempEmail,
+          passwordHash: 'PRE_REGISTERED_TEMP',
+          role: UserRole.HOMEROOM_TEACHER,
+          assignedClass,
+          birthDate: normBirthDate,
+          phone: formattedPhone,
+          academy,
+          academyId: academy.id,
+          approvalStatus: 'UNREGISTERED',
+        });
+        await this.userRepository.save(target);
+      }
+
+      return {
+        success: true,
+        role: 'HOMEROOM_TEACHER',
+        message: `${assignedClass} 담임교사(${formattedName}) 사전 등록이 완료되었습니다.`,
+        teacherId: target.id,
+      };
+    }
+
+    throw new BadRequestException('지원하지 않는 스태프 역할군입니다.');
   }
 
   async revokeTeacher(teacherId: number) {
@@ -3870,6 +4039,9 @@ export class RoutingService implements OnModuleInit {
       '하원시간': studentData.outTime || '',
       '비고': studentData.note || ''
     };
+    if (Array.isArray(studentData.guardians) && studentData.guardians.length > 0) {
+      syncGuardiansToRaw(raw, studentData.guardians);
+    }
 
     // Duplicate name disambiguation (동명이인: 김민수 (1234) - 전화번호 뒷 4자리)
     const existingSameName = await this.studentRepository.find({
@@ -4054,7 +4226,8 @@ export class RoutingService implements OnModuleInit {
       where: [
         { academy: { id: academy.id }, assignedVehicle: { id: vehicleId } },
         { academy: { id: academy.id }, assignedDepartureVehicle: { id: vehicleId } }
-      ]
+      ],
+      relations: { assignedVehicle: true, assignedDepartureVehicle: true },
     });
 
     if (otherVehicles.length > 0 && studentsOfVehicle.length > 0) {
@@ -4223,6 +4396,7 @@ export class RoutingService implements OnModuleInit {
       plateNumber: data.plateNumber ? String(data.plateNumber).trim() : '',
       driverName: data.driverName ? String(data.driverName).trim() : '미정',
       driverPhone: data.driverPhone ? String(data.driverPhone).trim() : '000-0000-0000',
+      driverBirthDate: data.driverBirthDate ? (normalizeBirthDate(data.driverBirthDate) || String(data.driverBirthDate).trim()) : null,
       teacherName: data.teacherName ? formatTeacherName(String(data.teacherName).trim()) : '미정',
       teacherPhone: data.teacherPhone ? String(data.teacherPhone).trim() : '000-0000-0000',
       capacity: Number(data.capacity) || 25,
@@ -4244,6 +4418,7 @@ export class RoutingService implements OnModuleInit {
       plateNumber: saved.plateNumber,
       driverName: saved.driverName,
       driverPhone: saved.driverPhone,
+      driverBirthDate: saved.driverBirthDate || '',
       teacherName: saved.teacherName,
       teacherPhone: saved.teacherPhone,
       capacity: saved.capacity,
@@ -4299,6 +4474,16 @@ export class RoutingService implements OnModuleInit {
         subUser.failedLoginAttempts = 0;
       }
       await this.userRepository.save(subUser);
+      if (body.isDriverResting) {
+        vehicle.driverUser = subUser;
+        vehicle.driverApprovalStatus = 'APPROVED';
+      } else if (origDriverUserId && vehicle.driverUser?.id !== origDriverUserId) {
+        const origUser = await this.userRepository.findOne({ where: { id: origDriverUserId } });
+        if (origUser) vehicle.driverUser = origUser;
+      }
+    } else if (!body.isDriverResting && origDriverUserId && vehicle.driverUser?.id !== origDriverUserId) {
+      const origUser = await this.userRepository.findOne({ where: { id: origDriverUserId } });
+      if (origUser) vehicle.driverUser = origUser;
     }
 
     // Handle Substitute Teacher Account
@@ -4329,7 +4514,19 @@ export class RoutingService implements OnModuleInit {
         subUser.failedLoginAttempts = 0;
       }
       await this.userRepository.save(subUser);
+      if (body.isTeacherResting) {
+        vehicle.teacherUser = subUser;
+        vehicle.teacherApprovalStatus = 'APPROVED';
+      } else if (origTeacherUserId && vehicle.teacherUser?.id !== origTeacherUserId) {
+        const origUser = await this.userRepository.findOne({ where: { id: origTeacherUserId } });
+        if (origUser) vehicle.teacherUser = origUser;
+      }
+    } else if (!body.isTeacherResting && origTeacherUserId && vehicle.teacherUser?.id !== origTeacherUserId) {
+      const origUser = await this.userRepository.findOne({ where: { id: origTeacherUserId } });
+      if (origUser) vehicle.teacherUser = origUser;
     }
+
+    await this.vehicleRepository.save(vehicle);
 
     this.substituteStaffMap.set(busId, {
       isDriverResting: Boolean(body.isDriverResting),
@@ -4485,7 +4682,7 @@ export class RoutingService implements OnModuleInit {
     const academy = await this.getAcademy(academyId, userId);
     const students = await this.studentRepository.find({ 
       where: academy ? { academy: { id: academy.id } } : {},
-      relations: { assignedVehicle: true, schedules: { assignedVehicle: true } } 
+      relations: { assignedVehicle: true, assignedDepartureVehicle: true, parentUser: true, schedules: { assignedVehicle: true } } 
     });
     const workbook = new ExcelJS.Workbook();
     
@@ -4608,7 +4805,7 @@ export class RoutingService implements OnModuleInit {
     return Buffer.from(buffer as any);
   }
   async createAbsence(body: { studentId: number, startDate: string, endDate: string }) {
-    const student = await this.studentRepository.findOne({ where: { id: body.studentId } });
+    const student = await this.studentRepository.findOne({ where: { id: body.studentId }, relations: { academy: true } });
     if (!student) throw new BadRequestException('Student not found');
     
     const override = this.scheduleOverrideRepository.create({
@@ -4618,7 +4815,7 @@ export class RoutingService implements OnModuleInit {
       overrideType: OverrideType.ABSENCE,
     });
     const saved = await this.scheduleOverrideRepository.save(override);
-    this.notifyRouteUpdated(undefined, `[결석 등록] ${student.name} 원아 결석이 등록되었습니다.`);
+    this.notifyRouteUpdated(student.academy?.id, `[결석 등록] ${student.name} 원아 결석이 등록되었습니다.`);
     return saved;
   }
 
@@ -4636,8 +4833,12 @@ export class RoutingService implements OnModuleInit {
   }
 
   async deleteAbsence(id: number) {
+    const existing = await this.scheduleOverrideRepository.findOne({
+      where: { id },
+      relations: { student: { academy: true } },
+    });
     await this.scheduleOverrideRepository.delete(id);
-    this.notifyRouteUpdated(undefined, `[결석 취소] 원아 결석 처리가 취소되었습니다.`);
+    this.notifyRouteUpdated(existing?.student?.academy?.id, `[결석 취소] 원아 결석 처리가 취소되었습니다.`);
     return { success: true };
   }
 
@@ -5351,14 +5552,16 @@ export class RoutingService implements OnModuleInit {
         rawObj['연락처'] = item.phone;
       }
 
-      // 등원 차량 반영
+      // 등원 차량 반영 (모든 기본 요일 BOARDING 슬롯 일괄 동기화)
       const inBus = item.inBusId !== undefined ? item.inBusId : (item.assignedBusId !== undefined ? item.assignedBusId : item.assignedVehicleId);
       if (inBus !== undefined) {
         const inVehicle = inBus ? await this.vehicleRepository.findOne({ where: { id: Number(inBus), academy: { id: academy.id } } }) : null;
-        let inSched = student.schedules?.find(s => s.type === 'BOARDING');
-        if (inSched) {
-          inSched.assignedVehicle = inVehicle as any;
-          await scheduleRepo.save(inSched);
+        const inScheds = (student.schedules || []).filter(s => s.type === 'BOARDING' && !s.isCustomLocation && !s.isManualVehicle);
+        if (inScheds.length > 0) {
+          for (const sc of inScheds) {
+            sc.assignedVehicle = inVehicle as any;
+          }
+          await scheduleRepo.save(inScheds);
         } else if (inVehicle) {
           const newSched = scheduleRepo.create({
             student,
@@ -5379,14 +5582,16 @@ export class RoutingService implements OnModuleInit {
         }
       }
 
-      // 하원 차량 반영
+      // 하원 차량 반영 (모든 기본 요일 ALIGHTING 슬롯 일괄 동기화)
       const outBus = item.outBusId !== undefined ? item.outBusId : item.assignedDepartureBusId;
       if (outBus !== undefined) {
         const outVehicle = outBus ? await this.vehicleRepository.findOne({ where: { id: Number(outBus), academy: { id: academy.id } } }) : null;
-        let outSched = student.schedules?.find(s => s.type === 'ALIGHTING');
-        if (outSched) {
-          outSched.assignedVehicle = outVehicle as any;
-          await scheduleRepo.save(outSched);
+        const outScheds = (student.schedules || []).filter(s => s.type === 'ALIGHTING' && !s.isCustomLocation && !s.isManualVehicle);
+        if (outScheds.length > 0) {
+          for (const sc of outScheds) {
+            sc.assignedVehicle = outVehicle as any;
+          }
+          await scheduleRepo.save(outScheds);
         } else if (outVehicle) {
           const newSched = scheduleRepo.create({
             student,
@@ -5412,6 +5617,13 @@ export class RoutingService implements OnModuleInit {
         if (student.isNotRiding) {
           student.assignedVehicle = null as any;
           student.assignedDepartureVehicle = null as any;
+          if (student.schedules && student.schedules.length > 0) {
+            for (const sc of student.schedules) {
+              sc.isRiding = false;
+              sc.assignedVehicle = null as any;
+            }
+            await scheduleRepo.save(student.schedules);
+          }
         }
       }
 
@@ -5599,6 +5811,7 @@ export class RoutingService implements OnModuleInit {
       email: t.email && t.email.includes('@pending.takeme') ? '' : (t.email || ''),
       name: t.name ? formatTeacherName(t.name) : '미등록 교사',
       phone: t.phone || '',
+      birthDate: t.birthDate || '',
       assignedClass: t.assignedClass || '',
       approvalStatus: t.approvalStatus || 'APPROVED',
       isLocked: !!t.isLocked,
@@ -5665,10 +5878,15 @@ export class RoutingService implements OnModuleInit {
   }
 
   async approveTeacher(teacherId: number, academyId?: number, userId?: number) {
+    if (!teacherId || Number.isNaN(teacherId)) {
+      throw new BadRequestException('교사 ID가 올바르지 않습니다.');
+    }
     const academy = await this.getAcademy(academyId, userId);
-    const teacher = await this.userRepository.findOne({
-      where: { id: teacherId, academy: academy ? { id: academy.id } : undefined }
-    });
+    const where: any = { id: teacherId };
+    if (academy?.id) {
+      where.academy = { id: academy.id };
+    }
+    const teacher = await this.userRepository.findOne({ where });
     if (!teacher) throw new BadRequestException('해당 교사를 찾을 수 없습니다.');
 
     teacher.approvalStatus = 'APPROVED';

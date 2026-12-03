@@ -1,4 +1,4 @@
-import { Controller, Post, Get, Body, Delete, Query, BadRequestException, Req, UseGuards } from '@nestjs/common';
+import { Controller, Post, Get, Body, Delete, Query, BadRequestException, ForbiddenException, Req, UseGuards } from '@nestjs/common';
 import type { Request } from 'express';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
@@ -40,9 +40,17 @@ export class AuthController {
   }
 
   @Delete('account')
-  async deleteAccount(@Query('email') email: string) {
-    if (!email) throw new BadRequestException('이메일이 필요합니다.');
-    return this.authService.deleteAccount(email);
+  @UseGuards(JwtAuthGuard)
+  async deleteAccount(@Req() req: any, @Query('email') email: string) {
+    const requesterEmail = String(req?.user?.email || '').trim().toLowerCase();
+    const targetEmail = String(email || requesterEmail).trim().toLowerCase();
+    if (!targetEmail) throw new BadRequestException('이메일이 필요합니다.');
+    const role = String(req?.user?.role || '');
+    const isAdmin = role === 'SUPER_ADMIN' || role === 'ACADEMY_ADMIN';
+    if (!isAdmin && requesterEmail !== targetEmail) {
+      throw new ForbiddenException('본인 계정만 탈퇴할 수 있습니다.');
+    }
+    return this.authService.deleteAccount(targetEmail);
   }
 
   @Post('login')

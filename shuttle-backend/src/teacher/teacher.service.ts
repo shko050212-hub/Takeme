@@ -94,13 +94,23 @@ export class TeacherService implements OnModuleInit {
 
   async onModuleInit() {
     try {
-      // 서버 구동 시 사용자가 직접 결석 처리하지 않고 남아 있던 결석 상태를 탑승 대기(WAITING)로 일괄 복구
-      const res = await this.studentRepository.update(
-        { boardStatus: 'ABSENT' },
-        { boardStatus: 'WAITING' },
+      // 오늘 유효한 ABSENCE ScheduleOverride가 없는 과거 잔존 ABSENT만 WAITING으로 복구
+      const todayOverrides = await this.getActiveOverridesForToday().catch(() => []);
+      const activeAbsentIds = new Set(
+        todayOverrides
+          .filter(o => o.overrideType === OverrideType.ABSENCE && o.student?.id)
+          .map(o => o.student.id),
       );
-      if (res.affected && res.affected > 0) {
-        console.log(`[TeacherService] Reset ${res.affected} ABSENT students to WAITING on startup.`);
+      const absentStudents = await this.studentRepository.find({ where: { boardStatus: 'ABSENT' } });
+      const toResetIds = absentStudents.filter(s => !activeAbsentIds.has(s.id)).map(s => s.id);
+      if (toResetIds.length > 0) {
+        const res = await this.studentRepository.update(
+          { id: In(toResetIds) },
+          { boardStatus: 'WAITING' },
+        );
+        if (res.affected && res.affected > 0) {
+          console.log(`[TeacherService] Reset ${res.affected} stale ABSENT students to WAITING on startup (preserved ${activeAbsentIds.size} today absences).`);
+        }
       }
     } catch (e) {
       console.warn('[TeacherService] Reset ABSENT on startup error:', e);
@@ -204,7 +214,8 @@ export class TeacherService implements OnModuleInit {
     const nowKst = new Date(Date.now() + 9 * 3600 * 1000);
     const dayMap = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
     const todayDayKey = dayMap[nowKst.getUTCDay()];
-    const isMorning = mode ? (mode === 'MORNING') : (nowKst.getUTCHours() < 12);
+    const normMode = String(mode || '').toUpperCase();
+    const isMorning = mode ? (normMode === 'MORNING' || normMode === 'GOTO') : (nowKst.getUTCHours() < 12);
     const schedType = isMorning ? 'BOARDING' : 'ALIGHTING';
 
     const defaultStudents = await this.studentRepository.find({ 
@@ -274,7 +285,7 @@ export class TeacherService implements OnModuleInit {
 
         // 2순위: 오늘 요일×방향 정규 슬롯(student_schedules)이 존재하면 슬롯 기준으로 탑승 여부·배정 차량 판정
         if (todaySlot) {
-          if (!hasTodayBoardingOverride && todaySlot.isRiding === false) {
+          if (!hasTodayBoardingOverride && (s.isNotRiding || todaySlot.isRiding === false)) {
             return false;
           }
           const slotVehId = todaySlot.assignedVehicle?.id || null;
@@ -315,7 +326,12 @@ export class TeacherService implements OnModuleInit {
         }
       })
       .map(s => {
-      const override = overrides.find(o => o.student?.id === s.id);
+      const targetDir = isMorning ? 'MORNING' : 'AFTERNOON';
+      const override = overrides.find(o => {
+        if (o.student?.id !== s.id) return false;
+        const dir = String(o.direction || 'ALL').toUpperCase();
+        return dir === 'ALL' || dir === targetDir;
+      });
       if (override) {
         if (absentTypes.includes(override.overrideType)) {
           // 결석, 직접 픽업, 셔틀 미이용 신청 원아: 기존 호차 탑승자 명단에서 완전히 제외
@@ -522,6 +538,9 @@ export class TeacherService implements OnModuleInit {
             ...guardianFields(s),
             gender: s.gender || null,
             className: user.assignedClass,
+            teacherMemo: s.teacherMemo || '',
+            vehicleName: s.assignedVehicle?.busNumber || null,
+            assignedVehicleId: s.assignedVehicle?.id || null,
           };
         });
     }
@@ -624,7 +643,7 @@ export class TeacherService implements OnModuleInit {
       return { stops: [], routePoints: [], academy: null, vehicleId: null };
     }
 
-    const vehicle = await this.findAssignedVehicle(user.id, { academy: true });
+    const vehicle = await this.findAssignedVehicle(user.id, { academy: true, driverUser: true });
     if (!vehicle) return { stops: [], routePoints: [], academy: null, vehicleId: null };
 
     const students = await this.getTodayStudentsForVehicle(vehicle.id, mode);
@@ -791,25 +810,36 @@ export class TeacherService implements OnModuleInit {
     const resultList: any[] = [];
     const seenTexts = new Set<string>();
 
-    // 1. ParentMessage 조회 (공지 및 직접 지정된 메시지)
+    // 1. ParentMessage 조회 (공지 및 직접 지정된 메시지 — 본인 기관/본인 수신 한정)
     const messages = await this.messageRepository.find({
-      relations: { student: true, receiverUser: true },
+      relations: { student: { academy: true }, receiverUser: true },
       order: { createdAt: 'DESC' }
     });
 
     const isHomeroom = (user.role as string) === 'HOMEROOM_TEACHER' || user.role === UserRole.HOMEROOM_TEACHER || !!user.assignedClass;
     const isShuttle = (user.role as string) === 'SHUTTLE_TEACHER' || user.role === UserRole.SHUTTLE_TEACHER || (!user.assignedClass && user.role === UserRole.TEACHER);
+    const userAcademyId = user.academyId || (user as any).academy?.id || null;
 
     for (const m of messages) {
+      const msgAcademyId = m.student?.academy?.id || m.receiverUser?.academyId || null;
+      if (userAcademyId && msgAcademyId && Number(msgAcademyId) !== Number(userAcademyId)) {
+        continue;
+      }
+      if (m.receiverUser && m.receiverUser.id !== user.id) {
+        continue;
+      }
       const roles = Array.isArray(m.targetRoles) ? m.targetRoles : [];
       const roleMatches =
-        roles.includes('ALL') ||
-        (isHomeroom && (roles.includes('HOMEROOM_TEACHER') || (roles.includes('TEACHER') && !roles.includes('SHUTTLE_TEACHER')))) ||
-        (isShuttle && (roles.includes('SHUTTLE_TEACHER') || (roles.includes('TEACHER') && !roles.includes('HOMEROOM_TEACHER'))));
+        !m.receiverUser &&
+        (
+          roles.includes('ALL') ||
+          (isHomeroom && (roles.includes('HOMEROOM_TEACHER') || (roles.includes('TEACHER') && !roles.includes('SHUTTLE_TEACHER')))) ||
+          (isShuttle && (roles.includes('SHUTTLE_TEACHER') || (roles.includes('TEACHER') && !roles.includes('HOMEROOM_TEACHER'))))
+        );
 
       const isTarget =
         (m.receiverUser && m.receiverUser.id === user.id) ||
-        roleMatches;
+        (roleMatches && (!userAcademyId || !msgAcademyId || Number(msgAcademyId) === Number(userAcademyId)));
 
       if (isTarget) {
         const dedupeKey = `${m.message}_${new Date(m.createdAt).getMinutes()}`;
@@ -1186,13 +1216,12 @@ export class TeacherService implements OnModuleInit {
       if (vehicleWithDriver?.academy?.owner?.id) {
         recipientIds.push(vehicleWithDriver.academy.owner.id);
       }
-      // 해당 학원의 모든 원장님(ACADEMY_ADMIN)에게도 반드시 전송
-      const admins = await this.userRepository.find({
-        where: [
-          ...(targetAcademyId ? [{ role: UserRole.ACADEMY_ADMIN, academyId: targetAcademyId }] : []),
-          { role: UserRole.ACADEMY_ADMIN }
-        ]
-      });
+      // 해당 학원의 원장님(ACADEMY_ADMIN)에게만 전송 (타 기관 누출 방지)
+      const admins = targetAcademyId
+        ? await this.userRepository.find({
+            where: { role: UserRole.ACADEMY_ADMIN, academyId: targetAcademyId },
+          })
+        : [];
       for (const admin of admins) {
         if (admin.id && !recipientIds.includes(admin.id)) {
           recipientIds.push(admin.id);
@@ -1237,7 +1266,21 @@ export class TeacherService implements OnModuleInit {
       relations: { parentUser: true, assignedVehicle: true, assignedDepartureVehicle: true }
     });
     if (!student) throw new BadRequestException('원아를 찾을 수 없습니다.');
-    const isAssigned = student.assignedVehicle?.id === vehicle.id || student.assignedDepartureVehicle?.id === vehicle.id;
+    let isAssigned = student.assignedVehicle?.id === vehicle.id || student.assignedDepartureVehicle?.id === vehicle.id;
+    if (!isAssigned && this.studentScheduleRepository && typeof this.studentScheduleRepository.findOne === 'function') {
+      const nowKst = new Date(Date.now() + 9 * 3600 * 1000);
+      const dayMap = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+      const todayDayKey = dayMap[nowKst.getUTCDay()];
+      const slotMatch = await this.studentScheduleRepository.findOne({
+        where: {
+          student: { id: studentId },
+          dayOfWeek: todayDayKey,
+          assignedVehicle: { id: vehicle.id },
+          isRiding: true,
+        },
+      }).catch(() => null);
+      if (slotMatch) isAssigned = true;
+    }
     if (!isAssigned) {
       const overrides = await this.getActiveOverridesForToday();
       const isMovedIn = overrides.some(o => o.student?.id === studentId && (o.overrideType === OverrideType.CHANGE_LOCATION || o.overrideType === OverrideType.ONE_TIME_BOARDING) && o.newVehicleId === vehicle.id);
@@ -1351,7 +1394,7 @@ export class TeacherService implements OnModuleInit {
     };
   }
 
-  async unboardStudent(email: string, studentId: number) {
+  async unboardStudent(email: string, studentId: number, mode?: string) {
     const user = await this.userRepository.findOne({ where: { email } });
     if (!user) throw new BadRequestException('User not found');
 
@@ -1364,8 +1407,13 @@ export class TeacherService implements OnModuleInit {
     });
     if (!student) throw new BadRequestException('Student not found');
 
-    const todayStudents = await this.getTodayStudentsForVehicle(vehicle.id);
-    const isOurStudent = todayStudents.some(s => s.id === student.id);
+    let todayStudents = await this.getTodayStudentsForVehicle(vehicle.id, mode);
+    let isOurStudent = todayStudents.some(s => s.id === student.id);
+    if (!isOurStudent) {
+      const altMode = String(mode || '').toUpperCase() === 'MORNING' ? 'AFTERNOON' : 'MORNING';
+      const altStudents = await this.getTodayStudentsForVehicle(vehicle.id, altMode);
+      isOurStudent = altStudents.some(s => s.id === student.id);
+    }
     if (!isOurStudent) {
       throw new BadRequestException('해당 차량에 배정된 원아가 아닙니다.');
     }
@@ -1391,7 +1439,7 @@ export class TeacherService implements OnModuleInit {
     const user = await this.userRepository.findOne({ where: { email } });
     if (!user) throw new BadRequestException('User not found');
 
-    const vehicle = await this.findAssignedVehicle(user.id, { academy: true });
+    const vehicle = await this.findAssignedVehicle(user.id, { academy: true, driverUser: true });
     if (!vehicle) throw new BadRequestException('Assigned vehicle not found');
 
     const isMemoryOperating = this.locationGateway?.operatingVehicles?.get(vehicle.id) === true;
@@ -1742,12 +1790,12 @@ export class TeacherService implements OnModuleInit {
     const teacherUser = await this.userRepository.findOne({ where: { email: teacherEmail } });
     if (!teacherUser) throw new BadRequestException('Teacher user not found');
 
-    const vehicle = await this.findAssignedVehicle(teacherUser.id);
+    const vehicle = await this.findAssignedVehicle(teacherUser.id, { academy: true });
     if (!vehicle) throw new BadRequestException('Assigned vehicle not found');
 
     const student = await this.studentRepository.findOne({ 
       where: { studentUser: { id: studentUser.id } },
-      relations: { parentUser: true, assignedVehicle: true }
+      relations: { parentUser: true, assignedVehicle: true, academy: true }
     });
     if (!student) throw new BadRequestException('Student record not found');
 
@@ -1773,7 +1821,7 @@ export class TeacherService implements OnModuleInit {
     await this.appendBoardingLog(vehicle.id, student.id, student.adminDisplayName || student.name, 'QR');
 
     // 4. 전원 탑승 완료 여부 검사 및 원장/기사 실시간 알림 발송
-    const allBoardedRes = await this.checkAndNotifyAllBoarded(vehicle, student.academy?.id);
+    const allBoardedRes = await this.checkAndNotifyAllBoarded(vehicle, student.academy?.id || vehicle.academy?.id || teacherUser.academyId || undefined);
 
     return { 
       success: true, 
@@ -1784,8 +1832,24 @@ export class TeacherService implements OnModuleInit {
   }
 
   async getStaffList(email?: string) {
-    const admin = await this.userRepository.findOne({ where: { role: UserRole.ACADEMY_ADMIN } });
-    const vehicles = await this.vehicleRepository.find({ relations: { driverUser: true, teacherUser: true } });
+    let academyId: number | null = null;
+    if (email) {
+      const caller = await this.userRepository.findOne({ where: { email }, relations: { academy: true } });
+      academyId = caller?.academy?.id || caller?.academyId || null;
+      if (!academyId && caller) {
+        const callerVeh = await this.findAssignedVehicle(caller.id, { academy: true });
+        academyId = callerVeh?.academy?.id || null;
+      }
+    }
+    const admin = academyId
+      ? await this.userRepository.findOne({ where: { role: UserRole.ACADEMY_ADMIN, academyId } })
+      : null;
+    const vehicles = academyId
+      ? await this.vehicleRepository.find({
+          where: { academy: { id: academyId } },
+          relations: { driverUser: true, teacherUser: true },
+        })
+      : [];
     return {
       admin: admin ? { id: admin.id, name: admin.name, role: admin.role } : null,
       vehicles: vehicles.map(v => ({
@@ -2021,10 +2085,7 @@ export class TeacherService implements OnModuleInit {
 
     // 자동 재배정은 제거하고 비상 알림만 전송
     for (const student of unboardedStudents) {
-      const parentUser = await this.userRepository.createQueryBuilder('user')
-        .leftJoin('user.parentStudents', 'student')
-        .where('student.id = :studentId', { studentId: student.id })
-        .getOne();
+      const parentUser = student.parentUser || null;
 
       if (parentUser) {
         const msg = this.messageRepository.create({
@@ -2121,7 +2182,8 @@ export class TeacherService implements OnModuleInit {
     const overrides = await this.getActiveOverridesForToday();
 
     const qb = this.studentRepository.createQueryBuilder('s')
-      .leftJoinAndSelect('s.assignedVehicle', 'vehicle');
+      .leftJoinAndSelect('s.assignedVehicle', 'vehicle')
+      .leftJoinAndSelect('s.parentUser', 'parentUser');
 
     if (academyId) {
       qb.where('s.academyId = :academyId', { academyId });
@@ -2129,21 +2191,32 @@ export class TeacherService implements OnModuleInit {
     qb.andWhere('(s.className = :assignedClass OR s.className IS NULL OR s.className = \'\')', { assignedClass });
 
     const allStudents = await qb.getMany();
+    const academyVehicles = academyId
+      ? await this.vehicleRepository.find({ where: { academy: { id: academyId } } })
+      : [];
+    const vehicleNameById = new Map<number, string>(academyVehicles.map(v => [v.id, v.busNumber || `${v.id}호차`]));
 
     const classStudents = allStudents.filter(s => isSameClass(getStudentClassName(s), assignedClass));
 
     const students = classStudents.map(s => {
-      const override = overrides.find(o => o.student.id === s.id);
+      const override = overrides.find(o => o.student?.id === s.id);
       let vehicleName = s.assignedVehicle?.busNumber || '미지정';
       if (override && override.newVehicleId) {
-        vehicleName = `${override.newVehicleId}호차 (임시변경)`;
+        const mappedBus = vehicleNameById.get(override.newVehicleId) || `${override.newVehicleId}호차`;
+        vehicleName = `${mappedBus} (임시변경)`;
       }
 
       let status = 'WAITING';
       let statusText = '탑승 대기';
-      if (s.boardStatus === 'BOARDED') {
+      if (override && [OverrideType.ABSENCE, OverrideType.PICKUP, OverrideType.INDIVIDUAL_DISMISSAL, OverrideType.NO_SHUTTLE].includes(override.overrideType)) {
+        status = 'ABSENT';
+        statusText = '결석 (미탑승)';
+      } else if (s.boardStatus === 'BOARDED') {
         status = 'BOARDED';
         statusText = '탑승 완료';
+      } else if (s.boardStatus === 'DROPPED') {
+        status = 'DROPPED';
+        statusText = '하차 완료';
       } else if (s.boardStatus === 'ABSENT') {
         status = 'ABSENT';
         statusText = '결석 (미탑승)';
@@ -2531,12 +2604,18 @@ export class TeacherService implements OnModuleInit {
     // targetRoles(전체/역할 공지)는 수신자가 지정되지 않은 공지성 메시지에 한해서만 적용.
     const msgQb = this.messageRepository.createQueryBuilder('msg')
       .leftJoinAndSelect('msg.student', 'student')
+      .leftJoinAndSelect('student.academy', 'studentAcademy')
       .where('msg.receiverUserId = :uid', { uid: user.id });
 
+    const userAcadId = user.academyId || (user as any).academy?.id;
     if (user.role === 'DRIVER') {
-      msgQb.orWhere('(msg.receiverUserId IS NULL AND msg.targetRoles LIKE :dRole)', { dRole: '%DRIVER%' });
-    } else if (user.role === 'HOMEROOM_TEACHER' || user.role === 'TEACHER') {
-      msgQb.orWhere('(msg.receiverUserId IS NULL AND msg.targetRoles LIKE :tRole)', { tRole: '%TEACHER%' });
+      if (userAcadId) {
+        msgQb.orWhere('(msg.receiverUserId IS NULL AND msg.targetRoles LIKE :dRole AND (studentAcademy.id = :uAcadId OR student.id IS NULL))', { dRole: '%DRIVER%', uAcadId: userAcadId });
+      }
+    } else if (user.role === 'HOMEROOM_TEACHER' || user.role === 'TEACHER' || user.role === 'SHUTTLE_TEACHER') {
+      if (userAcadId) {
+        msgQb.orWhere('(msg.receiverUserId IS NULL AND msg.targetRoles LIKE :tRole AND (studentAcademy.id = :uAcadId OR student.id IS NULL))', { tRole: '%TEACHER%', uAcadId: userAcadId });
+      }
     }
 
     const msgs = await msgQb.orderBy('msg.createdAt', 'DESC').take(30).getMany();

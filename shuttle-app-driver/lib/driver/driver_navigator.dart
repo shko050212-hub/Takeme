@@ -501,7 +501,10 @@ class DriverNavigator extends ChangeNotifier {
     emergencySending = true;
     notifyListeners();
     try {
-      await _post('/teacher/emergency');
+      await _post(
+        '/teacher/emergency',
+        position != null ? {'lat': position!.lat, 'lng': position!.lng} : null,
+      );
       _speak('긴급 사고 및 고장 알림을 원장님과 타 차량에 전송했습니다. 안전한 곳에 정차해 주세요.');
       emergencySending = false;
       notifyListeners();
@@ -615,7 +618,7 @@ class DriverNavigator extends ChangeNotifier {
           vehicleId = int.tryParse('${v['id']}');
           vehicleName = '${v['name'] ?? ''}';
         }
-        final route = await ApiService().getTeacherRoute(user.email);
+        final route = await ApiService().getTeacherRoute(user.email, mode: directionMode);
         if (route != null) {
           vehicleId ??= route.vehicleId;
           if (route.academyLat != null && route.academyLng != null) {
@@ -627,6 +630,9 @@ class DriverNavigator extends ChangeNotifier {
                   s.name,
                   GeoPoint(s.latitude, s.longitude),
                   stopMemo: s.stopMemo ?? s.address,
+                  isOneTimeBoarding: s.isOneTimeBoarding,
+                  isOverride: s.isOverride,
+                  overrideType: s.overrideType,
                   studentId: s.studentId,
                 )));
         }
@@ -1453,9 +1459,9 @@ class DriverNavigator extends ChangeNotifier {
     if (serverLive && vehicleId != null) {
       SocketService().sendOperationStatus(vehicleId: vehicleId!, isOperating: false);
     }
+    await _clearRoutePathOnServer();
     _resetDriving();
     _syncOverlay();
-    _clearRoutePathOnServer();
     busy = false;
     notifyListeners();
     _speak(testMode ? '테스트를 종료합니다.' : '차량 내부 확인이 완료되어 운행을 종료합니다. 수고하셨습니다.');

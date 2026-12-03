@@ -87,7 +87,7 @@ export class TeacherController {
     return this.teacherService.getOperationLogs(email, month);
   }
 
-  @SetMetadata('isPublic', true)
+  @Roles('ACADEMY_ADMIN', 'SUPER_ADMIN')
   @Post('reset-all-absent')
   async resetAllAbsent() {
     return this.teacherService.resetAllAbsentStudents();
@@ -105,9 +105,13 @@ export class TeacherController {
   }
 
   @Post('unboard-student')
-  async unboardStudent(@AuthEmail() email: string, @Body() body: { studentId: number }) {
+  async unboardStudent(
+    @AuthEmail() email: string,
+    @Body() body: { studentId: number; mode?: string },
+    @Query('mode') queryMode?: string,
+  ) {
     if (!email || !body?.studentId) throw new BadRequestException('필수 정보 누락');
-    return this.teacherService.unboardStudent(email, body.studentId);
+    return this.teacherService.unboardStudent(email, body.studentId, body?.mode || queryMode);
   }
 
   @Post('escort/check-in')
@@ -252,7 +256,7 @@ export class TeacherController {
     return this.teacherService.readMessage(email, messageId);
   }
 
-  @Roles('DRIVER', 'TEACHER', 'ACADEMY_ADMIN', 'SUPER_ADMIN')
+  @Roles('DRIVER', 'TEACHER', 'HOMEROOM_TEACHER', 'SHUTTLE_TEACHER', 'DESK_STAFF', 'ACADEMY_ADMIN', 'SUPER_ADMIN')
   @Get('academy/attendance-today')
   async getAcademyAttendanceToday(
     @Query('academyId') academyId: string,

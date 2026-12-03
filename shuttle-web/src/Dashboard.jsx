@@ -342,8 +342,8 @@ export const getStudentExtraBusInfo = (st, buses = [], students = [], operationM
   const isPureNotRiding = Boolean((st.isNotRiding || bType === 'NONE' || isOutside6kmNotRiding) && !isOneTimeStudent);
 
   const isApprovalPending = Boolean(
-    (st.approvalStatus === 'PENDING' || st.raw?.approvalStatus === 'PENDING' || st.raw?.paymentStatus === 'PENDING') &&
-    st.approvalStatus !== 'APPROVED'
+    (st.dailyApprovalStatus === 'PENDING' || st.raw?.approvalStatus === 'PENDING' || st.raw?.paymentStatus === 'PENDING') &&
+    st.dailyApprovalStatus !== 'APPROVED'
   );
 
   if (isPureNotRiding || isApprovalPending) {
@@ -729,7 +729,7 @@ export default function Dashboard({ initialEducationLevel } = {}) {
   })();
   const isAuthenticated = Boolean(currentUser && currentUser.id && currentUser.role);
   const isTeacherRole = currentUser.role === 'TEACHER' || currentUser.role === 'HOMEROOM_TEACHER' || currentUser.role === 'SHUTTLE_TEACHER';
-  const isWebAdmin = currentUser.role === 'ACADEMY_ADMIN' || currentUser.role === 'SUPER_ADMIN';
+  const isWebAdmin = currentUser.role === 'ACADEMY_ADMIN' || currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'DESK_STAFF';
   const isWebAllowedUser = isWebAdmin || isTeacherRole;
 
   useEffect(() => {
@@ -2137,6 +2137,21 @@ export default function Dashboard({ initialEducationLevel } = {}) {
       if (data && data.vehicleId) {
         const vidNum = Number(data.vehicleId);
         const vidStr = data.vehicleId.toString();
+        const parsedLat = parseFloat(data.lat);
+        const parsedLng = parseFloat(data.lng);
+        if (data.isOperating === false || !Number.isFinite(parsedLat) || !Number.isFinite(parsedLng)) {
+          setOperatingBuses(prev => ({
+            ...prev,
+            [vidNum]: false,
+            [vidStr]: false
+          }));
+          setBusLocations(prev => {
+            const next = { ...prev };
+            delete next[vidNum];
+            return next;
+          });
+          return;
+        }
         setOperatingBuses(prev => ({
           ...prev,
           [vidNum]: true,
@@ -2145,12 +2160,23 @@ export default function Dashboard({ initialEducationLevel } = {}) {
         setBusLocations(prev => ({
           ...prev,
           [vidNum]: {
-            lat: parseFloat(data.lat),
-            lng: parseFloat(data.lng),
+            lat: parsedLat,
+            lng: parsedLng,
             timestamp: data.timestamp
           }
         }));
       }
+    });
+
+    socket.on('emergencyAlert', (data) => {
+      handleIncomingDirectorAlert({
+        id: data?.id || Date.now(),
+        category: 'EMERGENCY',
+        title: `[긴급 SOS] ${data?.busNumber || '차량'} 비상 상황 발생`,
+        message: data?.message || '차량 비상 SOS가 접수되었습니다. 즉시 확인해 주세요.',
+        timestamp: data?.timestamp || new Date().toISOString(),
+        data,
+      });
     });
 
     socket.on('authError', (err) => {
@@ -2165,7 +2191,7 @@ export default function Dashboard({ initialEducationLevel } = {}) {
       if (stId) {
         setStudents(prev => prev.map(s => s.id === stId ? {
           ...s,
-          approvalStatus: 'PENDING',
+          dailyApprovalStatus: 'PENDING',
           raw: { ...(s.raw || {}), approvalStatus: 'PENDING', isPendingApproval: true, pendingRequest: data }
         } : s));
       }
@@ -2192,10 +2218,10 @@ export default function Dashboard({ initialEducationLevel } = {}) {
       });
       const stId = req?.studentId || req?.student?.id;
       if (stId) {
-        setStudents(prev => prev.map(s => s.id === stId ? { ...s, approvalStatus: req.decision, raw: { ...(s.raw || {}), approvalStatus: req.decision } } : s));
+        setStudents(prev => prev.map(s => s.id === stId ? { ...s, dailyApprovalStatus: req.decision, raw: { ...(s.raw || {}), approvalStatus: req.decision } } : s));
         setHighlightedStudentId(prev => prev === stId ? null : prev);
       }
-      loadInitialState();
+      loadInitialState(undefined, { silent: true });
     });
 
     socket.on('childBoardStatusChanged', (data) => {
@@ -2210,7 +2236,7 @@ export default function Dashboard({ initialEducationLevel } = {}) {
     });
 
     socket.on('attendanceSubmitted', () => {
-      loadInitialState();
+      loadInitialState(undefined, { silent: true });
     });
 
     socket.on('changeRequestCancelled', (data) => {
@@ -2232,27 +2258,29 @@ export default function Dashboard({ initialEducationLevel } = {}) {
           delete updatedRaw.rideType;
           delete updatedRaw.temporaryRideDate;
           delete updatedRaw.tempRide;
+          delete updatedRaw.approvalStatus;
           return {
             ...s,
             isOneTimeRide: false,
             oneTimeType: null,
-            isNotRiding: data?.isNotRiding !== undefined ? data.isNotRiding : (updatedRaw.originalIsNotRiding !== undefined ? updatedRaw.originalIsNotRiding : false),
+            isNotRiding: data?.isNotRiding !== undefined ? data.isNotRiding : (updatedRaw.originalIsNotRiding !== undefined ? updatedRaw.originalIsNotRiding : s.isNotRiding),
             boardStatus: data?.boardStatus || 'WAITING',
-            approvalStatus: 'NONE',
+            dailyApprovalStatus: null,
             raw: updatedRaw,
           };
         }));
       }
-      loadInitialState();
+      loadInitialState(undefined, { silent: true });
     });
     socket.on('routeUpdated', () => {
-      loadInitialState();
+      loadInitialState(undefined, { silent: true });
     });
     socket.on('studentStatusChanged', () => {
-      loadInitialState();
+      loadInitialState(undefined, { silent: true });
     });
 
     return () => {
+      socket.off('emergencyAlert');
       socket.off('directorAlert', handleIncomingDirectorAlert);
       socket.off('globalDirectorAlert', handleIncomingDirectorAlert);
       socket.off('changeRequestCreated');
@@ -2307,6 +2335,8 @@ export default function Dashboard({ initialEducationLevel } = {}) {
 
   const handleLogout = () => {
     if (window.confirm('로그아웃 하시겠습니까?')) {
+      localStorage.removeItem('takeme_token');
+      localStorage.removeItem('takeme_refresh_token');
       localStorage.removeItem('takeme_user');
       localStorage.removeItem('takeme_selected_academy_id');
       localStorage.removeItem('takeme_academy');
@@ -2452,11 +2482,17 @@ export default function Dashboard({ initialEducationLevel } = {}) {
           students: students.map(s => ({
             id: s.id,
             assignedBusId: s.assignedBusId,
+            assignedDepartureBusId: s.assignedDepartureBusId,
             isNotRiding: s.isNotRiding,
             boardingLocation: s.boardingLocation,
           }))
         })
       });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        alert(errData.message || '서버 저장에 실패했습니다.');
+        return;
+      }
       alert('모든 배차 및 원생 변경사항이 서버에 안전하게 저장되었습니다.');
     } catch (e) {
       alert('변경사항이 로컬 상태에 적용되었습니다.');
@@ -2576,6 +2612,42 @@ export default function Dashboard({ initialEducationLevel } = {}) {
       console.error(e);
       alert('처리 중 오류가 발생했습니다.');
     }
+  };
+
+  const handleApproveTeacher = async (teacherId) => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/routing/approve-teacher`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ teacherId })
+      });
+      if (res.ok) {
+        setTeachers(prev => prev.map(t => t.id === teacherId ? { ...t, approvalStatus: 'APPROVED' } : t));
+        if (typeof fetchTeachers === 'function') await fetchTeachers();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        alert(data.message || '교사 승인 처리 중 오류가 발생했습니다.');
+      }
+    } catch (e) {
+      console.error(e);
+      alert('처리 중 오류가 발생했습니다.');
+    }
+  };
+
+  const handlePreRegisterStaff = async (payload) => {
+    const targetAcademyId = selectedAcademyId || currentUser?.academyId;
+    const res = await fetch(`${API_BASE_URL}/routing/staff/pre-register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, academyId: targetAcademyId })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.message || '스태프 사전 등록 중 오류가 발생했습니다.');
+    }
+    if (typeof refreshAllData === 'function') await refreshAllData();
+    if (typeof fetchTeachers === 'function') await fetchTeachers();
+    return data;
   };
 
   const handleRevokeTeacher = async (teacherId) => {
@@ -3368,10 +3440,12 @@ export default function Dashboard({ initialEducationLevel } = {}) {
     });
   };
 
-  const loadInitialState = async (overrideAcademyId) => {
+  const loadInitialState = async (overrideAcademyId, options = {}) => {
     if (!isAuthenticated) return;
     try {
-      setIsInitializing(true);
+      if (!options?.silent) {
+        setIsInitializing(true);
+      }
 
       // 교육 부문(activeEducationLevel)과 기관 테넌트 엄격 일치 검증
       let targetAcademyId = overrideAcademyId !== undefined ? overrideAcademyId : selectedAcademyId;
@@ -5165,13 +5239,15 @@ const parseKindergartenExcelSheet = (sheet) => {
         currentUser={currentUser}
         academy={academy}
         buses={buses}
+        busLocations={busLocations}
         students={students}
         availableClasses={availableClasses}
         selectedAcademyId={selectedAcademyId}
+        activeEducationLevel={activeEducationLevel}
         socket={socketRef.current}
         onLogout={handleLogout}
         onRefreshData={() => {
-          loadInitialState(selectedAcademyId);
+          loadInitialState(selectedAcademyId, { silent: true });
         }}
         boardPosts={boardPosts}
         setBoardPosts={setBoardPosts}
@@ -8445,7 +8521,9 @@ const parseKindergartenExcelSheet = (sheet) => {
             handleRevokeStudent={handleRevokeStudent}
             handleApproveStaff={handleApproveStaff}
             handleRevokeStaff={handleRevokeStaff}
+            handleApproveTeacher={handleApproveTeacher}
             handleRevokeTeacher={handleRevokeTeacher}
+            handlePreRegisterStaff={handlePreRegisterStaff}
             fetchTeachers={fetchTeachers}
             refreshAllData={refreshAllData}
             handleGenerateAuthCode={handleGenerateAuthCode}

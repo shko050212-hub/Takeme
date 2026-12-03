@@ -122,7 +122,7 @@ export default function StudentTableManager({
       const className = overrides.className !== undefined ? overrides.className : (st.className || raw['반명'] || raw['반'] || '');
       const phone = overrides.phone !== undefined ? overrides.phone : (st.parentPhone || st.phone || raw['부모연락처'] || raw['학부모연락처'] || raw['연락처'] || '');
       const inBusId = overrides.inBusId !== undefined ? overrides.inBusId : (inSched?.assignedVehicle?.id || st.assignedBusId || '');
-      const outBusId = overrides.outBusId !== undefined ? overrides.outBusId : (outSched?.assignedVehicle?.id || st.assignedBusId || '');
+      const outBusId = overrides.outBusId !== undefined ? overrides.outBusId : (outSched?.assignedVehicle?.id || st.assignedDepartureBusId || '');
 
       return {
         ...st,
@@ -444,8 +444,14 @@ export default function StudentTableManager({
                       <input
                         type="text"
                         placeholder="010-0000-0000"
+                        inputMode="numeric"
+                        maxLength={13}
                         value={st.currentPhone || ''}
-                        onChange={e => handleFieldChange(st.id, 'phone', e.target.value)}
+                        onChange={e => {
+                          const d = String(e.target.value || '').replace(/[^\d]/g, '').slice(0, 11);
+                          const f = d.length <= 3 ? d : d.length <= 7 ? `${d.slice(0, 3)}-${d.slice(3)}` : `${d.slice(0, 3)}-${d.slice(3, 7)}-${d.slice(7, 11)}`;
+                          handleFieldChange(st.id, 'phone', f);
+                        }}
                         className="w-full px-2 py-1 bg-white border border-slate-200 rounded-md text-xs font-mono focus:ring-1 focus:ring-blue-500"
                       />
                     </td>

@@ -13,7 +13,9 @@ export default function AuthViewer({
   handleRevokeStudent,
   handleApproveStaff,
   handleRevokeStaff,
+  handleApproveTeacher,
   handleRevokeTeacher,
+  handlePreRegisterStaff,
   fetchTeachers,
   refreshAllData,
   handleGenerateAuthCode,
@@ -28,6 +30,62 @@ export default function AuthViewer({
   const [substituteRoleTab, setSubstituteRoleTab] = useState('DRIVER'); // 'DRIVER' | 'TEACHER'
   const [substituteStatusFilter, setSubstituteStatusFilter] = useState('ALL'); // 'ALL' | 'ACTIVE' | 'INACTIVE'
   const [visiblePasswords, setVisiblePasswords] = useState({});
+  const [showStaffAddModal, setShowStaffAddModal] = useState(false);
+  const [isSavingStaff, setIsSavingStaff] = useState(false);
+  const [staffForm, setStaffForm] = useState({
+    role: 'DRIVER', // 'DRIVER' | 'SHUTTLE_TEACHER' | 'HOMEROOM_TEACHER'
+    vehicleId: '',
+    plateNumber: '',
+    assignedClass: '',
+    name: '',
+    birthDate: '',
+    phone: '',
+  });
+
+  const formatPhone344 = (value) => {
+    const digits = String(value || '').replace(/[^\d]/g, '').slice(0, 11);
+    if (digits.length <= 3) return digits;
+    if (digits.length <= 7) return `${digits.slice(0, 3)}-${digits.slice(3)}`;
+    return `${digits.slice(0, 3)}-${digits.slice(3, 7)}-${digits.slice(7, 11)}`;
+  };
+
+  const openStaffAddModal = (defaultRole) => {
+    const initRole = defaultRole || (currentTab === 'TEACHER' ? 'HOMEROOM_TEACHER' : 'DRIVER');
+    const firstBus = buses[0];
+    setStaffForm({
+      role: initRole,
+      vehicleId: firstBus ? String(firstBus.id) : '',
+      plateNumber: firstBus?.plateNumber || '',
+      assignedClass: availableClasses[0] || '',
+      name: '',
+      birthDate: '',
+      phone: '',
+    });
+    setShowStaffAddModal(true);
+  };
+
+  const handleSubmitStaffAdd = async (e) => {
+    e.preventDefault();
+    if (typeof handlePreRegisterStaff !== 'function') return;
+    setIsSavingStaff(true);
+    try {
+      const res = await handlePreRegisterStaff({
+        role: staffForm.role,
+        vehicleId: staffForm.role === 'HOMEROOM_TEACHER' ? undefined : Number(staffForm.vehicleId),
+        plateNumber: staffForm.role === 'HOMEROOM_TEACHER' ? undefined : staffForm.plateNumber.trim(),
+        assignedClass: staffForm.role === 'HOMEROOM_TEACHER' ? staffForm.assignedClass.trim() : undefined,
+        name: staffForm.name.trim(),
+        birthDate: staffForm.role === 'SHUTTLE_TEACHER' ? undefined : staffForm.birthDate.trim(),
+        phone: formatPhone344(staffForm.phone),
+      });
+      setShowStaffAddModal(false);
+      alert(res?.message || '스태프 사전 등록이 완료되었습니다.');
+    } catch (err) {
+      alert(err?.message || '스태프 등록 중 오류가 발생했습니다.');
+    } finally {
+      setIsSavingStaff(false);
+    }
+  };
 
   // Extract all unique class names from students
   const availableClasses = useMemo(() => {
@@ -191,6 +249,14 @@ export default function AuthViewer({
 
         {/* Tab Pills & Actions */}
         <div className="flex items-center gap-3 flex-wrap">
+          <button
+            type="button"
+            onClick={() => openStaffAddModal()}
+            className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-extrabold transition shadow-xs flex items-center gap-1.5 cursor-pointer active:scale-95"
+          >
+            <span>+ 스태프 추가</span>
+          </button>
+
           {/* Sub-tab Switcher Pills */}
           <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200">
             <button
@@ -770,13 +836,24 @@ export default function AuthViewer({
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-bold text-slate-900 text-base whitespace-nowrap">{formatTeacherName(teacher.name)}</span>
-                            <span className="text-[11px] bg-green-100 text-green-700 px-2.5 py-0.5 rounded-full font-bold border border-green-200 whitespace-nowrap">
-                              가입 승인됨
-                            </span>
+                            {teacher.approvalStatus === 'UNREGISTERED' ? (
+                              <span className="text-[11px] bg-slate-100 text-slate-600 px-2.5 py-0.5 rounded-full font-bold border border-slate-200 whitespace-nowrap">
+                                사전등록 (미가입)
+                              </span>
+                            ) : teacher.approvalStatus === 'PENDING' ? (
+                              <span className="text-[11px] bg-amber-100 text-amber-800 px-2.5 py-0.5 rounded-full font-bold border border-amber-300 whitespace-nowrap">
+                                승인 대기
+                              </span>
+                            ) : (
+                              <span className="text-[11px] bg-green-100 text-green-700 px-2.5 py-0.5 rounded-full font-bold border border-green-200 whitespace-nowrap">
+                                가입 승인됨
+                              </span>
+                            )}
                           </div>
                           <div className="text-xs text-slate-500 mt-1 truncate" title={teacher.email}>
-                            <span>{teacher.email}</span>
+                            <span>{teacher.email || '앱 회원가입 대기 중'}</span>
                             {teacher.phone && <span className="text-slate-400"> • {teacher.phone}</span>}
+                            {teacher.birthDate && <span className="text-slate-400"> • {teacher.birthDate}</span>}
                           </div>
                         </div>
                       </div>
@@ -801,6 +878,14 @@ export default function AuthViewer({
                       </div>
 
                       <div className="flex items-center gap-1.5">
+                        {teacher.approvalStatus === 'PENDING' && handleApproveTeacher && (
+                          <button
+                            onClick={() => handleApproveTeacher(teacher.id)}
+                            className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl transition shadow-xs cursor-pointer"
+                          >
+                            최종 승인
+                          </button>
+                        )}
                         {teacher.isLocked && handleUnlockUser && (
                           <button
                             onClick={() => handleUnlockUser(teacher.id)}
@@ -1205,6 +1290,181 @@ export default function AuthViewer({
         )}
 
       </div>
+
+      {/* 스태프 사전 등록 모달 (역할군별 입력 항목 동적 전환) */}
+      {showStaffAddModal && (
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-slate-900/50 backdrop-blur-xs" onClick={() => setShowStaffAddModal(false)} />
+          <div className="relative z-10 bg-white rounded-2xl shadow-2xl w-full max-w-md border border-slate-200 overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+              <div>
+                <h3 className="text-base font-black text-slate-900">스태프 사전 등록</h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  앱 회원가입 시 아래 입력한 정보와 일치해야 가입 및 승인 요청이 가능합니다.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowStaffAddModal(false)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-200/60"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitStaffAdd} className="p-6 space-y-4">
+              {/* 역할군 선택 */}
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">역할군 선택</label>
+                <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200">
+                  {[
+                    { key: 'DRIVER', label: '기사님' },
+                    { key: 'SHUTTLE_TEACHER', label: '차량선생님' },
+                    { key: 'HOMEROOM_TEACHER', label: '담임교사' },
+                  ].map(r => (
+                    <button
+                      key={r.key}
+                      type="button"
+                      onClick={() => setStaffForm(prev => ({ ...prev, role: r.key }))}
+                      className={`py-2 rounded-lg text-xs font-extrabold transition cursor-pointer ${
+                        staffForm.role === r.key
+                          ? 'bg-blue-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:bg-white/70'
+                      }`}
+                    >
+                      {r.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 차량 스태프(기사님 / 차량선생님): 배정 호차 + 차량번호 */}
+              {(staffForm.role === 'DRIVER' || staffForm.role === 'SHUTTLE_TEACHER') && (
+                <>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">배정 호차 (차량) *</label>
+                    <select
+                      required
+                      value={staffForm.vehicleId}
+                      onChange={e => {
+                        const vid = e.target.value;
+                        const found = buses.find(b => String(b.id) === String(vid));
+                        setStaffForm(prev => ({
+                          ...prev,
+                          vehicleId: vid,
+                          plateNumber: found?.plateNumber || prev.plateNumber,
+                        }));
+                      }}
+                      className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-blue-500"
+                    >
+                      <option value="">차량 선택</option>
+                      {buses.map(b => (
+                        <option key={b.id} value={String(b.id)}>
+                          {b.name}{b.plateNumber ? ` (${b.plateNumber})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">차량번호 *</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="예: 경기70자 4085"
+                      value={staffForm.plateNumber}
+                      onChange={e => setStaffForm(prev => ({ ...prev, plateNumber: e.target.value }))}
+                      className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                </>
+              )}
+
+              {/* 담임교사: 담당 분반 */}
+              {staffForm.role === 'HOMEROOM_TEACHER' && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">담당 분반 (반명) *</label>
+                  <input
+                    type="text"
+                    required
+                    list="staff-class-suggestions"
+                    placeholder="예: 햇살반, 열매반"
+                    value={staffForm.assignedClass}
+                    onChange={e => setStaffForm(prev => ({ ...prev, assignedClass: e.target.value }))}
+                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500"
+                  />
+                  <datalist id="staff-class-suggestions">
+                    {availableClasses.map(cls => (
+                      <option key={cls} value={cls} />
+                    ))}
+                  </datalist>
+                </div>
+              )}
+
+              {/* 공통: 성함 */}
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  {staffForm.role === 'DRIVER' ? '기사님 성함' : staffForm.role === 'SHUTTLE_TEACHER' ? '차량선생님 성함' : '담임교사 성함'} *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="예: 김철수"
+                  value={staffForm.name}
+                  onChange={e => setStaffForm(prev => ({ ...prev, name: e.target.value }))}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500"
+                />
+              </div>
+
+              {/* 기사님 / 담임교사: 생년월일 */}
+              {(staffForm.role === 'DRIVER' || staffForm.role === 'HOMEROOM_TEACHER') && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">생년월일 *</label>
+                  <input
+                    type="date"
+                    required
+                    value={staffForm.birthDate}
+                    onChange={e => setStaffForm(prev => ({ ...prev, birthDate: e.target.value }))}
+                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+              )}
+
+              {/* 공통: 연락처 (숫자만 3-4-4) */}
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">연락처 *</label>
+                <input
+                  type="text"
+                  required
+                  inputMode="numeric"
+                  maxLength={13}
+                  placeholder="010-1234-5678"
+                  value={staffForm.phone}
+                  onChange={e => setStaffForm(prev => ({ ...prev, phone: formatPhone344(e.target.value) }))}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowStaffAddModal(false)}
+                  className="px-4 py-2 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                >
+                  취소
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingStaff}
+                  className="px-4 py-2 text-xs font-extrabold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-xs disabled:opacity-50 cursor-pointer"
+                >
+                  {isSavingStaff ? '저장 중...' : '사전 등록 저장'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

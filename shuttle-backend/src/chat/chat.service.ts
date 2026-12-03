@@ -256,7 +256,7 @@ export class ChatService implements OnModuleInit {
         .createQueryBuilder()
         .update(ChatMessage)
         .set({ deliverAt: null })
-        .where('deliverAt IS NOT NULL')
+        .where('"deliverAt" IS NOT NULL')
         .execute();
     } catch (e) {
       console.warn('[ChatService] Error clearing deliverAt on init:', e);
@@ -381,14 +381,6 @@ export class ChatService implements OnModuleInit {
 
     if (this.chatGateway?.server) {
       this.chatGateway.broadcastMessageToRoom(room.id, saved, [userId]);
-      this.chatGateway.server.to(`user_${userId}`).emit('roomUpdated', { roomId: room.id });
-      this.chatGateway.server.to(`user_${userId}`).emit('notificationReceived', {
-        type: options?.type || 'SYSTEM',
-        title,
-        message,
-        roomId: room.id,
-        createdAt: saved.createdAt,
-      });
     }
 
     // 휴대폰 푸시 (앱이 꺼져 있어도 알림창에 뜬다). 알림 설정은 위에서 이미 확인했다
@@ -720,39 +712,60 @@ export class ChatService implements OnModuleInit {
     if (!user) return [];
     const userId = user.id;
 
-    const targetAcademyId = user.academyId || null;
-
-    // Ensure '공지사항' exists and user is member
-    let notiSystemRoom = await this.roomRepo.findOne({
-      where: {
-        type: ChatRoomType.NOTIFICATION_SYSTEM,
-        name: In(ACADEMY_NOTI_ROOM_NAMES),
-        ...(targetAcademyId ? { academyId: targetAcademyId } : {}),
-      },
-      relations: { members: { user: true } },
-    });
-
-    if (notiSystemRoom && notiSystemRoom.name !== ACADEMY_NOTI_ROOM_NAME) {
-      await this.roomRepo.update(notiSystemRoom.id, { name: ACADEMY_NOTI_ROOM_NAME });
-      notiSystemRoom.name = ACADEMY_NOTI_ROOM_NAME;
+    let targetAcademyId = user.academyId || null;
+    if (!targetAcademyId && (user.role === UserRole.PARENT || user.role === UserRole.STUDENT)) {
+      const st = await this.studentRepo.findOne({
+        where: user.role === UserRole.STUDENT ? { studentUser: { id: userId } } : { parentUser: { id: userId } },
+        relations: { academy: true },
+      });
+      if (st?.academy?.id) {
+        targetAcademyId = st.academy.id;
+        await this.userRepo.update(userId, { academyId: targetAcademyId }).catch(() => {});
+      }
+    } else if (!targetAcademyId && (user.role === UserRole.DRIVER || user.role === UserRole.SHUTTLE_TEACHER || user.role === UserRole.TEACHER)) {
+      const vh = await this.vehicleRepo.findOne({
+        where: user.role === UserRole.DRIVER ? { driverUser: { id: userId } } : { teacherUser: { id: userId } },
+        relations: { academy: true },
+      });
+      if (vh?.academy?.id) {
+        targetAcademyId = vh.academy.id;
+        await this.userRepo.update(userId, { academyId: targetAcademyId }).catch(() => {});
+      }
     }
 
-    if (!notiSystemRoom) {
-      notiSystemRoom = this.roomRepo.create({
-        name: ACADEMY_NOTI_ROOM_NAME,
-        type: ChatRoomType.NOTIFICATION_SYSTEM,
-        academyId: targetAcademyId,
+    // Ensure '공지사항' exists and user is member (기관 ID가 확인된 경우에만 해당 기관 공지방에 합류)
+    if (targetAcademyId) {
+      let notiSystemRoom = await this.roomRepo.findOne({
+        where: {
+          type: ChatRoomType.NOTIFICATION_SYSTEM,
+          name: In(ACADEMY_NOTI_ROOM_NAMES),
+          academyId: targetAcademyId,
+        },
+        relations: { members: { user: true } },
       });
-      notiSystemRoom = await this.roomRepo.save(notiSystemRoom);
-    }
 
-    const isNotiMember = (notiSystemRoom.members || []).some(m => m.user?.id === userId);
-    if (!isNotiMember) {
-      const notiMember = this.memberRepo.create({
-        room: notiSystemRoom,
-        user: { id: userId },
-      });
-      await this.memberRepo.save(notiMember);
+      if (notiSystemRoom && notiSystemRoom.name !== ACADEMY_NOTI_ROOM_NAME) {
+        await this.roomRepo.update(notiSystemRoom.id, { name: ACADEMY_NOTI_ROOM_NAME });
+        notiSystemRoom.name = ACADEMY_NOTI_ROOM_NAME;
+      }
+
+      if (!notiSystemRoom) {
+        notiSystemRoom = this.roomRepo.create({
+          name: ACADEMY_NOTI_ROOM_NAME,
+          type: ChatRoomType.NOTIFICATION_SYSTEM,
+          academyId: targetAcademyId,
+        });
+        notiSystemRoom = await this.roomRepo.save(notiSystemRoom);
+      }
+
+      const isNotiMember = (notiSystemRoom.members || []).some(m => m.user?.id === userId);
+      if (!isNotiMember) {
+        const notiMember = this.memberRepo.create({
+          room: notiSystemRoom,
+          user: { id: userId },
+        });
+        await this.memberRepo.save(notiMember);
+      }
     }
 
     // 개인 알림방 보장 ("TakeMe 알림")
@@ -878,6 +891,13 @@ export class ChatService implements OnModuleInit {
       if (room.type === ChatRoomType.PAYMENT_SYSTEM) {
         continue;
       }
+      // 방의 학제 정보를 필터링 전에 먼저 채움
+      if (room.academyId && !(room as any).educationLevel) {
+        const acad = await this.academyRepo.findOne({ where: { id: room.academyId } });
+        if (acad?.educationLevel) {
+          (room as any).educationLevel = acad.educationLevel === 'ELEMENTARY' ? '초등부' : (acad.educationLevel === 'MIDDLE_HIGH' ? '중,고등부' : '유치원');
+        }
+      }
       // 학제 격리: 방의 학제 정보가 지정되어 있고 현재 학제와 다르면 제외
       if ((room as any).educationLevel && educationLevel && (room as any).educationLevel !== educationLevel) {
         continue;
@@ -908,13 +928,6 @@ export class ChatService implements OnModuleInit {
         }
       } else {
         (room as any).displayName = room.name;
-      }
-
-      if (room.academyId) {
-        const acad = await this.academyRepo.findOne({ where: { id: room.academyId } });
-        if (acad?.educationLevel) {
-          (room as any).educationLevel = acad.educationLevel === 'ELEMENTARY' ? '초등부' : (acad.educationLevel === 'MIDDLE_HIGH' ? '중,고등부' : '유치원');
-        }
       }
 
       deduplicatedRooms.push(room);
@@ -1101,9 +1114,9 @@ export class ChatService implements OnModuleInit {
         this.chatGateway.server?.to(`chat_${roomId}`).emit('messagesRead', {
           roomId,
           userId: currentUserId,
+          readerUserId: currentUserId,
           messageIds: updatedIds,
         });
-        this.chatGateway.broadcastReadStatus(roomId, currentUserId);
       }
     }
 
@@ -1156,16 +1169,13 @@ export class ChatService implements OnModuleInit {
       ).catch(() => {});
     }
 
-    if (toSave.length > 0) {
-      await this.messageRepo.save(toSave);
-      await this.memberRepo.update(
-        { room: { id: roomId }, user: { id: userId } },
-        { lastReadAt: new Date() },
-      ).catch(() => {});
-    }
-
     if (updatedIds.length > 0) {
-      this.chatGateway.broadcastReadStatus(roomId, userId);
+      this.chatGateway.server?.to(`chat_${roomId}`).emit('messagesRead', {
+        roomId,
+        userId,
+        readerUserId: userId,
+        messageIds: updatedIds,
+      });
     }
 
     return { success: true, count: updatedIds.length };
@@ -1361,41 +1371,6 @@ export class ChatService implements OnModuleInit {
       }
     } catch (bridgeErr) {
       console.warn('[ChatService] ParentMessage sync error:', bridgeErr);
-    }
-
-    // AWS SNS 모바일 푸시 알림 발송: 대화방의 다른 멤버들에게 푸시 전송
-    try {
-      if (room && room.members) {
-        const senderName = user.name || user.email || 'TakeMe';
-        const isDirect = room.type === ChatRoomType.DIRECT || room.members.length <= 2;
-        const pushTitle = isDirect ? senderName : `${room.name || '대화방'} (${senderName})`;
-        let pushBody = (text || '').trim();
-        if (!pushBody) {
-          if (type === 'IMAGE' || payload?.imageUrl || payload?.photoUrl || payload?.fileUrl) {
-            pushBody = '사진을 보냈습니다.';
-          } else {
-            pushBody = '새 메시지가 도착했습니다.';
-          }
-        }
-
-        for (const m of room.members) {
-          if (m.user && m.user.id !== user.id) {
-            // 교사 방해금지 시간(deliverAt) 중이면 교사에게는 즉시 푸시를 보내지 않음 (익일 08:00 해제 시 발송)
-            if (deliverAt && ChatService.TEACHER_ROLES.has(String(m.user.role))) {
-              continue;
-            }
-            await this.sendPushToUser(m.user.id, pushTitle, pushBody, {
-              roomId,
-              type: 'CHAT_MESSAGE',
-              senderId: user.id,
-              senderName,
-              messageId: saved.id,
-            });
-          }
-        }
-      }
-    } catch (pushErr) {
-      console.warn('[ChatService] Push notification error in sendMessageAndBroadcast:', pushErr);
     }
 
     return fullMessage;
@@ -1918,6 +1893,134 @@ export class ChatService implements OnModuleInit {
       throw new ForbiddenException('해당 1:1 결재 건은 지정된 담당 차량선생님 또는 원장님만 결재할 수 있습니다.');
     }
 
+    // 3-1. 결석/직접하원/개별하원/지각/셔틀미이용 결재 카드는 임시탑승 로직을 타지 않도록 분리 처리
+    const rawChangeType = String(payload.changeType || payload.type || '').toUpperCase();
+    const inferredNonRideType =
+      ['ABSENCE', 'PICKUP', 'INDIVIDUAL_DISMISSAL', 'NO_SHUTTLE', 'LATENESS'].includes(rawChangeType)
+        ? rawChangeType
+        : message.text?.includes('[원아 결석계')
+          ? 'ABSENCE'
+          : message.text?.includes('[등원 지각 알림서]')
+            ? 'LATENESS'
+            : message.text?.includes('[연장 보육 / 개별 하원 신청서]')
+              ? 'INDIVIDUAL_DISMISSAL'
+              : null;
+
+    if (inferredNonRideType) {
+      const deciderName = decider.name || decider.email;
+      const linkedReqId = Number(payload.approvalRequestId || payload.requestId || 0) || null;
+      let student: Student | null = payload.studentId
+        ? await this.studentRepo.findOne({ where: { id: Number(payload.studentId) }, relations: { academy: true, parentUser: true } })
+        : null;
+
+      if (linkedReqId) {
+        const linkedReq = await this.approvalRepo.findOne({
+          where: { id: linkedReqId },
+          relations: { student: { academy: true, parentUser: true } },
+        });
+        if (linkedReq) {
+          if (!student && linkedReq.student) student = linkedReq.student;
+          linkedReq.status = decision === 'APPROVED' ? ApprovalStatus.APPROVED : ApprovalStatus.REJECTED;
+          linkedReq.processedBy = decider;
+          linkedReq.processedAt = new Date();
+          await this.approvalRepo.save(linkedReq);
+
+          if (decision === 'APPROVED' && student) {
+            const targetDate = linkedReq.targetDate || linkedReq.startDate || kstDateString();
+            const ovTypeMap: Record<string, OverrideType> = {
+              ABSENCE: OverrideType.ABSENCE,
+              PICKUP: OverrideType.PICKUP,
+              INDIVIDUAL_DISMISSAL: OverrideType.INDIVIDUAL_DISMISSAL,
+              NO_SHUTTLE: OverrideType.NO_SHUTTLE,
+              LATENESS: OverrideType.LATENESS,
+            };
+            const ov = this.overrideRepo.create({
+              student,
+              startDate: targetDate,
+              endDate: linkedReq.endDate || targetDate,
+              overrideType: ovTypeMap[inferredNonRideType] || OverrideType.ABSENCE,
+              direction: linkedReq.direction || ('ALL' as any),
+              reason: linkedReq.reason || payload.reason || undefined,
+              approvalRequest: linkedReq,
+            });
+            await this.overrideRepo.save(ov);
+            if (inferredNonRideType === 'ABSENCE' && targetDate === kstDateString()) {
+              student.boardStatus = 'ABSENT';
+              await this.studentRepo.save(student);
+            }
+          }
+        }
+      } else if (decision === 'APPROVED' && student) {
+        const targetDate = payload.targetDate || kstDateString();
+        const ovTypeMap: Record<string, OverrideType> = {
+          ABSENCE: OverrideType.ABSENCE,
+          PICKUP: OverrideType.PICKUP,
+          INDIVIDUAL_DISMISSAL: OverrideType.INDIVIDUAL_DISMISSAL,
+          NO_SHUTTLE: OverrideType.NO_SHUTTLE,
+          LATENESS: OverrideType.LATENESS,
+        };
+        const ov = this.overrideRepo.create({
+          student,
+          startDate: targetDate,
+          endDate: payload.endDate || targetDate,
+          overrideType: ovTypeMap[inferredNonRideType] || OverrideType.ABSENCE,
+          reason: payload.reason || undefined,
+        });
+        await this.overrideRepo.save(ov);
+        if (inferredNonRideType === 'ABSENCE' && targetDate === kstDateString()) {
+          student.boardStatus = 'ABSENT';
+          await this.studentRepo.save(student);
+        }
+      }
+
+      const typeLabelMap: Record<string, string> = {
+        ABSENCE: '결석',
+        PICKUP: '직접 하원',
+        INDIVIDUAL_DISMISSAL: '개별 하원',
+        NO_SHUTTLE: '셔틀 미이용',
+        LATENESS: '등원 지각',
+      };
+      const typeLabel = typeLabelMap[inferredNonRideType] || '통학 변동';
+      const studentName = student?.adminDisplayName || student?.name || payload.studentName || '원아';
+      const decisionKr = decision === 'APPROVED' ? '승인' : '반려';
+
+      message.payload = {
+        ...payload,
+        status: decision,
+        decidedBy: deciderName,
+        decidedAt: new Date().toISOString(),
+      };
+      await this.messageRepo.save(message);
+      if (message.room?.id) {
+        await this.broadcastToRoom(message.room.id, { ...message, roomId: message.room.id });
+        const noticeMsg = this.messageRepo.create({
+          room: message.room,
+          sender: decider,
+          text: `[${typeLabel} ${decisionKr}] ${deciderName}님이 ${studentName} 원아의 ${typeLabel} 신청을 ${decisionKr}했습니다.`,
+          type: 'TEXT',
+          readBy: [decider.id],
+        });
+        const savedNotice = await this.messageRepo.save(noticeMsg);
+        await this.broadcastToRoom(message.room.id, { ...savedNotice, roomId: message.room.id });
+      }
+      if (linkedReqId) {
+        await this.syncPaymentRequestDecision(linkedReqId, decision, deciderName);
+      }
+      if (student?.parentUser?.id) {
+        await this.sendSystemNotificationToUser(
+          student.parentUser.id,
+          `${typeLabel} 신청 ${decisionKr}`,
+          `${studentName} 원아의 ${typeLabel} 신청이 ${decisionKr}되었습니다.`,
+          { type: 'change_request' },
+        ).catch(() => {});
+      }
+      const acadId = student?.academy?.id || message.room?.academyId || decider.academyId;
+      if (acadId && this.locationGateway) {
+        this.locationGateway.broadcastRouteUpdated(acadId);
+      }
+      return { success: true, status: decision, changeType: inferredNonRideType };
+    }
+
     if (decision === 'APPROVED') {
       // 4. 차량 결정 및 배정
       let vehicle: Vehicle | null = null;
@@ -2421,14 +2524,14 @@ export class ChatService implements OnModuleInit {
         : String(decision).toUpperCase().includes('CANCEL')
         ? 'CANCELLED'
         : 'REJECTED';
-      const targetMsg = messages.find((m) => {
+      const targetMsgs = messages.filter((m) => {
         let p = m.payload;
         if (typeof p === 'string') {
           try { p = JSON.parse(p); } catch (_) {}
         }
         return p && (Number(p.requestId) === Number(requestId) || Number(p.approvalRequestId) === Number(requestId));
       });
-      if (targetMsg) {
+      for (const targetMsg of targetMsgs) {
         let currentPayload = targetMsg.payload;
         if (typeof currentPayload === 'string') {
           try { currentPayload = JSON.parse(currentPayload); } catch (_) {}

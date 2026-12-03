@@ -209,8 +209,8 @@ class _ParentChatRoomListScreenState extends State<ParentChatRoomListScreen> {
       creatorEmail: _myEmail ?? 'parent@takeme.com',
     );
 
-    if (res['success'] && res['data'] != null) {
-      final newRoomId = res['data']['id'] as int;
+    if (res['success'] == true && res['data'] != null && res['data']['id'] != null) {
+      final newRoomId = (res['data']['id'] as num).toInt();
       if (mounted) {
         _loadRooms();
         _enterRoom(newRoomId, name, roleName, name, isGroup: false);
@@ -249,8 +249,8 @@ class _ParentChatRoomListScreenState extends State<ParentChatRoomListScreen> {
       creatorEmail: _myEmail ?? 'parent@takeme.com',
     );
 
-    if (res['success'] && res['data'] != null) {
-      final newRoomId = res['data']['id'] as int;
+    if (res['success'] == true && res['data'] != null && res['data']['id'] != null) {
+      final newRoomId = (res['data']['id'] as num).toInt();
       if (mounted) {
         _loadRooms();
         _enterRoom(newRoomId, groupName, '그룹 채팅', '${userIds.length + 1}명 참여 중', isGroup: true, memberCount: userIds.length + 1);

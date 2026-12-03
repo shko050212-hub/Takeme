@@ -34,6 +34,9 @@ export class User {
   @Column({ type: 'varchar', nullable: true, transformer: encryptionTransformer })
   phone: string | null;
 
+  @Column({ type: 'varchar', nullable: true })
+  birthDate: string | null; // 생년월일 (YYYY-MM-DD, 담임교사/기사님 사전등록 및 가입 인증용)
+
   @Column({ nullable: true })
   assignedClass: string; // 유치원 담당 반 (예: 햇살반)
 

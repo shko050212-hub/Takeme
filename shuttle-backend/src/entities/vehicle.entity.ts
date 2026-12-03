@@ -20,6 +20,9 @@ export class Vehicle {
   @Column({ default: '000-0000-0000', transformer: encryptionTransformer })
   driverPhone: string;
 
+  @Column({ type: 'varchar', nullable: true })
+  driverBirthDate: string | null; // 기사님 생년월일 (YYYY-MM-DD, 가입 인증용)
+
   @Column({ default: '미정' })
   teacherName: string;
 

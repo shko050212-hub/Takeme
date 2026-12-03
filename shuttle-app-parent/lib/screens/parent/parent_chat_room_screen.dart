@@ -1378,7 +1378,8 @@ class _ParentChatRoomScreenState extends State<ParentChatRoomScreen> {
                             ),
             ),
 
-            // 하단 입력 바 (교사 대화방과 100% 동일한 [+] 버튼 및 단일 캡슐형 입력 구조)
+            // 하단 입력 바 (알림 전용 방에서는 숨김)
+            if (!isAlertRoom)
             Container(
               decoration: const BoxDecoration(
                 color: Colors.white,
