@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { API_BASE_URL } from './config';
+import { getHomonymInfo } from './utils/homonymUtil';
 
 function calculateAge(birthDate) {
   if (!birthDate) return '-';
@@ -391,8 +392,20 @@ export default function StudentTableManager({
 
                     {/* 이름 */}
                     <td className="py-2.5 px-3">
-                      <div className="font-bold text-slate-800">{st.name}</div>
-                      {st.realName && st.realName !== st.name && (
+                      {(() => {
+                        const homonym = getHomonymInfo(st, students);
+                        return (
+                          <div className="font-bold text-slate-800 flex items-center gap-1 flex-wrap">
+                            <span>{homonym ? homonym.baseName : st.name}</span>
+                            {homonym?.phoneLast4 && (
+                              <span className="text-[11px] font-extrabold text-amber-700 bg-amber-50 border border-amber-300 px-1 py-0.2 rounded">
+                                ({homonym.phoneLast4})
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
+                      {st.realName && st.realName !== st.name && !st.name?.includes('(') && (
                         <div className="text-[10px] text-slate-400">({st.realName})</div>
                       )}
                     </td>

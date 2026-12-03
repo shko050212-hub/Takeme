@@ -1672,6 +1672,15 @@ export class RoutingService implements OnModuleInit {
       where: { academy: { id: academy.id }, date: todayStr },
     }).catch(() => []);
 
+    // 동명이인 판별을 위한 이름별 카운트 (순수 이름 기준)
+    const studentNameCounts = new Map<string, number>();
+    for (const s of dbStudents) {
+      const baseName = String(s.name || '').replace(/\s*\([0-9*\-\s]{4,}\)\s*$/, '').trim();
+      if (baseName) {
+        studentNameCounts.set(baseName, (studentNameCounts.get(baseName) || 0) + 1);
+      }
+    }
+
     let formattedStudents = dbStudents.map(st => {
       let parsedRaw: any = {};
       try {
@@ -1783,10 +1792,29 @@ export class RoutingService implements OnModuleInit {
         ? 'BOTH'
         : (parsedRaw['탑승구분'] || (isNotRiding ? 'NONE' : (st.assignedDepartureVehicle && !st.assignedVehicle ? 'AFTERNOON_ONLY' : (!st.assignedDepartureVehicle && st.assignedVehicle ? 'MORNING_ONLY' : 'BOTH'))));
 
+      const resolvedParentPhone =
+        st.phone ||
+        st.parentUser?.phone ||
+        parsedRaw['부모연락처'] ||
+        parsedRaw['연락처'] ||
+        parsedRaw['보호자연락처'] ||
+        parsedRaw['보호자 연락처'] ||
+        parsedRaw['학부모연락처'] ||
+        parsedRaw['보호자1 연락처'] ||
+        parsedRaw['전화번호'] ||
+        parsedRaw['학부모전화번호'] ||
+        '';
+      const phoneDigits = String(resolvedParentPhone || '').replace(/\D/g, '');
+      const phoneLast4 = phoneDigits.length >= 4 ? phoneDigits.slice(-4) : '';
+      const baseStudentName = String(st.name || '').replace(/\s*\([0-9*\-\s]{4,}\)\s*$/, '').trim();
+      const isHomonym = (studentNameCounts.get(baseStudentName) || 0) > 1;
+
       return {
         id: st.id,
         name: st.adminDisplayName || st.name,
         realName: st.name,
+        isHomonym,
+        phoneLast4,
         gender: st.gender || parsedRaw['성별'] || '',
         birthDate: st.birthDate || parsedRaw['생년월일'] || parsedRaw['생일'] || '',
         className: st.className || getStudentClassName(st),
@@ -3058,19 +3086,23 @@ export class RoutingService implements OnModuleInit {
       '비고': studentData.note || ''
     };
 
-    // Duplicate name disambiguation (동명이인: 김민수(부모님 전화번호))
+    // Duplicate name disambiguation (동명이인: 김민수 (1234) - 전화번호 뒷 4자리)
     const existingSameName = await this.studentRepository.find({
       where: { name: studentData.name, academy: { id: academy.id } }
     });
     let adminDisplayName = studentData.name;
     const currentPhone = studentData.parentPhone || studentData.phone || raw['부모연락처'] || raw['보호자연락처'] || '';
+    const currentDigits = String(currentPhone || '').replace(/\D/g, '');
+    const currentLast4 = currentDigits.length >= 4 ? currentDigits.slice(-4) : '';
     if (existingSameName.length > 0) {
-      adminDisplayName = currentPhone ? `${studentData.name}(${String(currentPhone).trim()})` : studentData.name;
+      adminDisplayName = currentLast4 ? `${studentData.name} (${currentLast4})` : studentData.name;
       for (const exist of existingSameName) {
         if (!exist.adminDisplayName || !exist.adminDisplayName.includes('(')) {
-          const existPhone = (exist as any).parentPhone || (exist.raw && (exist.raw['부모연락처'] || exist.raw['보호자연락처'] || exist.raw['연락처'] || exist.raw['전화번호']));
-          if (existPhone) {
-            exist.adminDisplayName = `${exist.name}(${String(existPhone).trim()})`;
+          const existPhone = (exist as any).parentPhone || exist.phone || (exist.raw && (exist.raw['부모연락처'] || exist.raw['보호자연락처'] || exist.raw['연락처'] || exist.raw['전화번호']));
+          const existDigits = String(existPhone || '').replace(/\D/g, '');
+          const existLast4 = existDigits.length >= 4 ? existDigits.slice(-4) : '';
+          if (existLast4) {
+            exist.adminDisplayName = `${exist.name} (${existLast4})`;
             await this.studentRepository.save(exist).catch(() => {});
           }
         }

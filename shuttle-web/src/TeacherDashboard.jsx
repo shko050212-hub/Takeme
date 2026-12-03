@@ -6,6 +6,7 @@ import MessagePanel from './MessagePanel';
 import LogViewer from './LogViewer';
 import { API_BASE_URL } from './config';
 import { formatTeacherName } from './utils/teacherUtil';
+import { getHomonymInfo } from './utils/homonymUtil';
 import { compressImage } from './utils/imageCompressor';
 
 // Haversine Distance Helper
@@ -1047,7 +1048,17 @@ export default function TeacherDashboard({
         {/* 1. 학생명 */}
         <td className="py-2.5 px-3">
           <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="font-extrabold text-slate-900 text-xs sm:text-sm tracking-tight">{st.name}</span>
+            {(() => {
+              const homonym = getHomonymInfo(st, students);
+              return (
+                <span className="font-extrabold text-slate-900 text-xs sm:text-sm tracking-tight">
+                  {homonym ? homonym.baseName : st.name}
+                  {homonym?.phoneLast4 && (
+                    <span className="ml-1 text-amber-700 font-bold">({homonym.phoneLast4})</span>
+                  )}
+                </span>
+              );
+            })()}
             {genderStr && genderStr !== '-' && (
               <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${genderStr === '남' ? 'bg-blue-50 text-blue-700 border border-blue-200' : 'bg-pink-50 text-pink-700 border border-pink-200'}`}>
                 {genderStr}
@@ -1493,7 +1504,18 @@ export default function TeacherDashboard({
                       >
                         <div>
                           <div className="flex items-center justify-between mb-2">
-                            <span className="text-sm font-extrabold text-slate-900">{st.name}</span>
+                            {(() => {
+                              const fullSt = students.find((s) => Number(s.id) === Number(st.studentId || st.id)) || st;
+                              const homonym = getHomonymInfo({ ...fullSt, ...st, parentPhone: st.parentPhone || fullSt.parentPhone || fullSt.phone }, students);
+                              return (
+                                <span className="text-sm font-extrabold text-slate-900">
+                                  {homonym ? homonym.baseName : st.name}
+                                  {homonym?.phoneLast4 && (
+                                    <span className="ml-1 text-amber-700 font-bold">({homonym.phoneLast4})</span>
+                                  )}
+                                </span>
+                              );
+                            })()}
                             <span
                               className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold ${
                                 isBoarded
@@ -1664,7 +1686,18 @@ export default function TeacherDashboard({
                         <div className="flex items-start justify-between">
                           <div>
                             <div className="flex items-center gap-1.5">
-                              <h3 className="font-extrabold text-slate-900 text-sm sm:text-base">{st.name}</h3>
+                              {(() => {
+                                const fullSt = students.find((s) => Number(s.id) === Number(st.studentId || st.id)) || st;
+                                const homonym = getHomonymInfo({ ...fullSt, ...st, parentPhone: st.parentPhone || fullSt.parentPhone || fullSt.phone }, students);
+                                return (
+                                  <h3 className="font-extrabold text-slate-900 text-sm sm:text-base">
+                                    {homonym ? homonym.baseName : st.name}
+                                    {homonym?.phoneLast4 && (
+                                      <span className="ml-1 text-amber-700 font-bold text-xs">({homonym.phoneLast4})</span>
+                                    )}
+                                  </h3>
+                                );
+                              })()}
                               {st.boardStatus === 'BOARDED' && (
                                 <span className="px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold rounded-md">
                                   셔틀탑승 완료
@@ -2491,7 +2524,17 @@ export default function TeacherDashboard({
                                   </div>
                                   <div>
                                     <div className="flex items-center gap-1.5 flex-wrap">
-                                      <h4 className="font-extrabold text-slate-900 text-sm tracking-tight">{student.name}</h4>
+                                      {(() => {
+                                        const homonym = getHomonymInfo(student, students);
+                                        return (
+                                          <h4 className="font-extrabold text-slate-900 text-sm tracking-tight">
+                                            {homonym ? homonym.baseName : student.name}
+                                            {homonym?.phoneLast4 && (
+                                              <span className="ml-1 text-amber-700 font-bold text-xs">({homonym.phoneLast4})</span>
+                                            )}
+                                          </h4>
+                                        );
+                                      })()}
                                       {gender && (
                                         <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${gender === '남' ? 'bg-blue-50 text-blue-700 border border-blue-200' : 'bg-pink-50 text-pink-700 border border-pink-200'}`}>
                                           {gender}

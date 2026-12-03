@@ -22,6 +22,9 @@ import ApprovalRequestManager from './ApprovalRequestManager';
 import HelpManualCard from './settings/HelpManualCard';
 import AdminMainHome from './home/AdminMainHome';
 import { formatTeacherName, cleanTeacherBaseName } from './utils/teacherUtil';
+import { getHomonymInfo as getHomonymInfoBase, formatStudentName } from './utils/homonymUtil';
+
+export const getHomonymInfo = getHomonymInfoBase;
 
 
 // Fix Leaflet default icon issue
@@ -120,60 +123,7 @@ const calcDistToBusKm = (stLat, stLng, bus) => {
   return minDist;
 };
 
-// 동명이인 식별 헬퍼 (노란색 테두리 및 다른반이면 반명 -> 반같으면 부모성함 -> 성함도같으면 전화번호 표기)
-export const getHomonymInfo = (st, allStudents = []) => {
-  if (!st || !st.name) return null;
-  const name = st.name.trim();
-  const sameNameStudents = allStudents.filter(s => s && s.name && s.name.trim() === name);
-  if (sameNameStudents.length <= 1) return null;
-
-  const getStClass = (s) => (s.className || s.raw?.['반명'] || s.raw?.['반'] || s.raw?.['학급'] || '').trim();
-  const getStParent = (s) => (s.parentName || s.raw?.['보호자 성함'] || s.raw?.['학부모 성함'] || s.raw?.['학부모명'] || s.raw?.['보호자1 성함'] || s.raw?.['보호자성함'] || '').trim();
-  const getStPhone = (s) => (s.parentPhone || s.phone || s.raw?.['부모연락처'] || s.raw?.['보호자연락처'] || s.raw?.['보호자 연락처'] || s.raw?.['전화번호'] || s.raw?.['연락처'] || '').trim();
-
-  const myClass = getStClass(st);
-  const myParent = getStParent(st);
-  const myPhone = getStPhone(st);
-
-  // 1. 다른 반이면 -> 반명 (새싹반 등) 표기
-  const hasDiffClass = sameNameStudents.some(s => s.id !== st.id && getStClass(s) !== myClass);
-  if (hasDiffClass) {
-    return {
-      isHomonym: true,
-      level: 'CLASS',
-      label: myClass || '반 미지정',
-      subLabel: null,
-      parentName: myParent,
-      phone: myPhone,
-      className: myClass
-    };
-  }
-
-  // 2. 반이 같다면 -> 부모님 성함 표기
-  const hasDiffParent = sameNameStudents.some(s => s.id !== st.id && getStParent(s) !== myParent);
-  if (hasDiffParent) {
-    return {
-      isHomonym: true,
-      level: 'PARENT',
-      label: myParent ? `부모: ${myParent}` : (myClass ? `${myClass}` : '보호자 미지정'),
-      subLabel: null,
-      parentName: myParent,
-      phone: myPhone,
-      className: myClass
-    };
-  }
-
-  // 3. 성함도 같다면 -> 전화번호를 아래에 표기
-  return {
-    isHomonym: true,
-    level: 'PHONE',
-    label: myParent ? `부모: ${myParent}` : (myClass || '동명이인'),
-    subLabel: myPhone ? `전화번호: ${myPhone}` : '전화번호 미등록',
-    parentName: myParent,
-    phone: myPhone,
-    className: myClass
-  };
-};
+// 동명이인 식별 헬퍼는 ./utils/homonymUtil 에서 공용으로 재내보내기함
 
 // 학원 기준 운행 반경 및 버스 구역 예외 검사 헬퍼 (차량 운행 구역 내 학생은 무조건 정상 탑승/할당)
 const checkSixKmRule = (st, buses = [], academy = null, maxRadiusKm = 6.0) => {
@@ -5584,7 +5534,10 @@ const parseKindergartenExcelSheet = (sheet) => {
                                       className="font-extrabold text-slate-800 hover:text-blue-600 underline cursor-pointer truncate"
                                       title="지도에서 위치 보기"
                                     >
-                                      {st.name}
+                                      {isHomonym ? homonym.baseName : st.name}
+                                      {isHomonym && homonym.phoneLast4 && (
+                                        <span className="ml-1 text-amber-700 font-bold">({homonym.phoneLast4})</span>
+                                      )}
                                     </span>
                                     {isHomonym && (
                                       <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-400 font-black text-[10px] shrink-0" title={homonym.subLabel}>
@@ -5705,7 +5658,10 @@ const parseKindergartenExcelSheet = (sheet) => {
                                             className="font-black text-slate-900 hover:text-blue-600 underline cursor-pointer truncate"
                                             title="지도에서 위치 확인"
                                           >
-                                            {st.name}
+                                            {isHomonym ? homonym.baseName : st.name}
+                                            {isHomonym && homonym.phoneLast4 && (
+                                              <span className="ml-1 text-amber-700 font-bold">({homonym.phoneLast4})</span>
+                                            )}
                                           </span>
                                           {isHomonym ? (
                                             <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-400 font-black text-[10px] shrink-0" title={homonym.subLabel}>
@@ -5925,7 +5881,12 @@ const parseKindergartenExcelSheet = (sheet) => {
                                   <div className="flex flex-col min-w-0 pr-1">
                                     <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                                       <span className="px-1.5 py-0.2 bg-rose-500 text-white rounded text-[11px] font-black">1회</span>
-                                      <span className="font-extrabold text-rose-950 truncate">{st.name}</span>
+                                      <span className="font-extrabold text-rose-950 truncate">
+                                        {isHomonym ? homonym.baseName : st.name}
+                                        {isHomonym && homonym.phoneLast4 && (
+                                          <span className="ml-1 text-amber-700 font-bold">({homonym.phoneLast4})</span>
+                                        )}
+                                      </span>
                                       {isHomonym && (
                                         <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-400 font-black text-[10px] shrink-0" title={homonym.subLabel}>
                                           {homonym.label}
@@ -6018,7 +5979,12 @@ const parseKindergartenExcelSheet = (sheet) => {
                                         }`}>
                                           {bType === 'MORNING_ONLY' ? '등원만' : bType === 'AFTERNOON_ONLY' ? '하원만' : '등·하원'}
                                         </span>
-                                        <span className="font-extrabold text-slate-900 truncate">{st.name}</span>
+                                        <span className="font-extrabold text-slate-900 truncate">
+                                          {isHomonym ? homonym.baseName : st.name}
+                                          {isHomonym && homonym.phoneLast4 && (
+                                            <span className="ml-1 text-amber-700 font-bold">({homonym.phoneLast4})</span>
+                                          )}
+                                        </span>
                                         {isHomonym && (
                                           <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-400 font-black text-[10px] shrink-0" title={homonym.subLabel}>
                                             {homonym.label}
@@ -6088,7 +6054,10 @@ const parseKindergartenExcelSheet = (sheet) => {
                       style={{ backgroundColor: needsAddress ? '#ef4444' : (st.color || bus?.color || '#3b82f6') }} 
                     />
                     <span className="font-black text-slate-900 text-[16px] shrink-0 tracking-tight">
-                      {st.name}
+                      {isHomonym ? homonym.baseName : st.name}
+                      {isHomonym && homonym.phoneLast4 && (
+                        <span className="ml-1 text-amber-700 text-[13px] font-bold">({homonym.phoneLast4})</span>
+                      )}
                     </span>
                     {isHomonym ? (
                       <span 
@@ -8446,7 +8415,7 @@ const parseKindergartenExcelSheet = (sheet) => {
               html: isApprovalPending ? `
                 <div style="position: relative; display: flex; flex-direction: column; align-items: center; z-index: 1000;">
                   <div style="position: absolute; top: -30px; background: #d97706; color: white; padding: 2.5px 8px; border-radius: 9999px; font-size: 11px; font-weight: 900; white-space: nowrap; box-shadow: 0 4px 12px rgba(217,119,6,0.5); border: 2px solid #fde68a; animation: bounce 1s infinite;">
-                    ★ ${st.name} (일일 결재 대기)
+                    ★ ${formatStudentName(st, students)} (일일 결재 대기)
                   </div>
                   <div style="position: absolute; width: 42px; height: 42px; border-radius: 50%; background: #f59e0b; opacity: 0.35; animation: ping 1.4s cubic-bezier(0, 0, 0.2, 1) infinite;"></div>
                   <div style="position: relative; background: #f59e0b; width: 28px; height: 28px; border-radius: 50%; border: 3px solid white; box-shadow: 0 4px 14px rgba(245,158,11,0.8); display: flex; align-items: center; justify-content: center; color: white; font-size: 10px; font-weight: 900;">
@@ -8456,7 +8425,7 @@ const parseKindergartenExcelSheet = (sheet) => {
               ` : isHighlighted ? `
                 <div style="position: relative; display: flex; flex-direction: column; align-items: center; z-index: 1000;">
                   <div style="position: absolute; top: -30px; background: #312e81; color: white; padding: 2.5px 8px; border-radius: 9999px; font-size: 11px; font-weight: 900; white-space: nowrap; box-shadow: 0 4px 12px rgba(49,46,129,0.5); border: 2px solid #818cf8; animation: bounce 1s infinite;">
-                    ★ ${st.name} 탑승지
+                    ★ ${formatStudentName(st, students)} 탑승지
                   </div>
                   <div style="position: absolute; width: 42px; height: 42px; border-radius: 50%; background: #4f46e5; opacity: 0.35; animation: ping 1.4s cubic-bezier(0, 0, 0.2, 1) infinite;"></div>
                   <div style="position: relative; background: #4f46e5; width: 26px; height: 26px; border-radius: 50%; border: 3px solid white; box-shadow: 0 4px 14px rgba(79,70,229,0.8); display: flex; align-items: center; justify-content: center; color: white; font-size: 11px; font-weight: 900;">
@@ -8485,7 +8454,7 @@ const parseKindergartenExcelSheet = (sheet) => {
                   </div>
                 </div>
               ` : `
-                <div style="background-color: ${stColor}; width: 14px; height: 14px; border-radius: 50%; border: 2px solid white; box-shadow: 0 2px 4px rgba(0,0,0,0.4);" title="${isHomonym ? `[동명이인: ${homonym.label}] ${st.name}` : st.name}"></div>
+                <div style="background-color: ${stColor}; width: 14px; height: 14px; border-radius: 50%; border: 2px solid white; box-shadow: 0 2px 4px rgba(0,0,0,0.4);" title="${isHomonym ? `[동명이인: ${homonym.label}] ${formatStudentName(st, students)}` : st.name}"></div>
               `,
               iconSize: (isApprovalPending || isHighlighted) ? [44, 44] : needsExtraBus ? [26, 26] : isOneTimeStudent ? [24, 24] : [14, 14],
               iconAnchor: (isApprovalPending || isHighlighted) ? [22, 22] : needsExtraBus ? [13, 13] : isOneTimeStudent ? [12, 12] : [7, 7]
@@ -8507,7 +8476,13 @@ const parseKindergartenExcelSheet = (sheet) => {
                   </div>
                 )}
                 <div className="font-bold text-lg mb-1 flex items-center justify-between">
-                  <span>{st.name} <span className="text-sm font-normal text-slate-500">{st.raw?.['성별']} / {st.raw?.['연령'] || st.raw?.['학년'] || ''}</span></span>
+                  <span>
+                    {isHomonym ? homonym.baseName : st.name}
+                    {isHomonym && homonym.phoneLast4 && (
+                      <span className="ml-1 text-sm font-bold text-amber-700">({homonym.phoneLast4})</span>
+                    )}{' '}
+                    <span className="text-sm font-normal text-slate-500">{st.raw?.['성별']} / {st.raw?.['연령'] || st.raw?.['학년'] || ''}</span>
+                  </span>
                   {isApprovalPending ? (
                     <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 border border-amber-300">
                       결재 승인 대기

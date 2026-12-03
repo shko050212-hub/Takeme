@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { API_BASE_URL } from '../config';
+import { getHomonymInfo } from '../utils/homonymUtil';
 
 const getTodayKST = () => new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().split('T')[0];
 
@@ -356,12 +357,22 @@ export default function StudentAttendanceViewer({
                         <tr key={st.id} className="hover:bg-slate-50/60 transition-colors">
                           {/* 원아명 */}
                           <td className="py-2.5 px-3.5 font-bold text-slate-800 whitespace-nowrap">
-                            <div className="flex items-center gap-1.5">
-                              <span>{st.name}</span>
-                              {st.gender && (
-                                <span className="text-[10px] text-slate-400">({st.gender})</span>
-                              )}
-                            </div>
+                            {(() => {
+                              const homonym = getHomonymInfo(st, students);
+                              return (
+                                <div className="flex items-center gap-1.5">
+                                  <span>
+                                    {homonym ? homonym.baseName : st.name}
+                                    {homonym?.phoneLast4 && (
+                                      <span className="ml-1 text-[11px] font-extrabold text-amber-700">({homonym.phoneLast4})</span>
+                                    )}
+                                  </span>
+                                  {st.gender && (
+                                    <span className="text-[10px] text-slate-400">({st.gender})</span>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </td>
 
                           {/* 탑승 (차량교사) */}

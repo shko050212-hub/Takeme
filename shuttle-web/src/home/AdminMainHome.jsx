@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { getOverallExpirySummary } from '../documents/documentStorage';
 import { getBusRiderDetails } from '../Dashboard';
+import { formatStudentName } from '../utils/homonymUtil';
 import { API_BASE_URL } from '../config';
 
 export default function AdminMainHome({
@@ -158,11 +159,12 @@ export default function AdminMainHome({
       );
       const isPureNotRiding = Boolean(st.isNotRiding || st.boardingType === 'NONE');
 
+      const displayName = formatStudentName(st, students);
       if (isAbsence) {
         list.push({
           id: `abs-${st.id}`,
           studentId: st.id,
-          name: st.name,
+          name: displayName,
           type: 'ABSENCE',
           typeLabel: '결석',
         });
@@ -170,7 +172,7 @@ export default function AdminMainHome({
         list.push({
           id: `loc-${st.id}`,
           studentId: st.id,
-          name: st.name,
+          name: displayName,
           type: 'LOCATION_CHANGE',
           typeLabel: '탑승지 변경',
         });
@@ -178,7 +180,7 @@ export default function AdminMainHome({
         list.push({
           id: `onetime-${st.id}`,
           studentId: st.id,
-          name: st.name,
+          name: displayName,
           type: 'ONE_TIME',
           typeLabel: '당일 1회 탑승',
         });
@@ -186,7 +188,7 @@ export default function AdminMainHome({
         list.push({
           id: `notriding-${st.id}`,
           studentId: st.id,
-          name: st.name,
+          name: displayName,
           type: 'SELF_WALK',
           typeLabel: '자가 등하원',
         });

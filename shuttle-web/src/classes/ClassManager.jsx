@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 
 import { formatTeacherName } from '../utils/teacherUtil';
+import { getHomonymInfo } from '../utils/homonymUtil';
 import { API_BASE_URL } from '../config';
 
 // Age parsing helper
@@ -1437,7 +1438,17 @@ export default function ClassManager({
                           </div>
                           <div>
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <h4 className="font-extrabold text-slate-900 text-xs">{st.name}</h4>
+                              {(() => {
+                                const homonym = getHomonymInfo(st, students);
+                                return (
+                                  <h4 className="font-extrabold text-slate-900 text-xs">
+                                    {homonym ? homonym.baseName : st.name}
+                                    {homonym?.phoneLast4 && (
+                                      <span className="ml-1 text-amber-700 font-bold">({homonym.phoneLast4})</span>
+                                    )}
+                                  </h4>
+                                );
+                              })()}
                               {gender && (
                                 <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded-md ${
                                   gender === '남' ? 'bg-blue-100 text-blue-700 border border-blue-200' : gender === '여' ? 'bg-pink-100 text-pink-700 border border-pink-200' : 'bg-slate-100 text-slate-600'
@@ -1669,7 +1680,17 @@ export default function ClassManager({
                               </div>
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5 flex-wrap">
-                                  <h4 className="font-extrabold text-slate-900 text-xs">{st.name}</h4>
+                                  {(() => {
+                                    const homonym = getHomonymInfo(st, students);
+                                    return (
+                                      <h4 className="font-extrabold text-slate-900 text-xs">
+                                        {homonym ? homonym.baseName : st.name}
+                                        {homonym?.phoneLast4 && (
+                                          <span className="ml-1 text-amber-700 font-bold">({homonym.phoneLast4})</span>
+                                        )}
+                                      </h4>
+                                    );
+                                  })()}
                                   {gender && (
                                     <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded-md ${
                                       gender === '남' ? 'bg-blue-100 text-blue-700 border border-blue-200' : gender === '여' ? 'bg-pink-100 text-pink-700 border border-pink-200' : 'bg-slate-100 text-slate-600'

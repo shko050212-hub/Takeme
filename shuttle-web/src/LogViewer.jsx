@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import { API_BASE_URL } from './config';
+import { formatStudentName } from './utils/homonymUtil';
 
 const getDaysInMonth = (year, month) => new Date(year, month + 1, 0).getDate();
 const getFirstDayOfMonth = (year, month) => new Date(year, month, 1).getDay();
@@ -29,6 +30,19 @@ export default function LogViewer({
   academyId = null,
   activeEducationLevel = '유치원',
 }) {
+  const formatLogStudentName = useCallback(
+    (stObj, fallbackName = '') => {
+      const target = (stObj?.id ? students.find((s) => Number(s.id) === Number(stObj.id)) : null) || stObj;
+      if (target) {
+        const merged = stObj ? { ...target, ...stObj, phone: stObj.phone || target.parentPhone || target.phone } : target;
+        const formatted = formatStudentName(merged, students);
+        if (formatted) return formatted;
+      }
+      return fallbackName || stObj?.name || '';
+    },
+    [students]
+  );
+
   // Resolved user info & role
   const resolvedUser = useMemo(() => {
     if (currentUser && currentUser.role) return currentUser;
@@ -1652,7 +1666,7 @@ export default function LogViewer({
                             </div>
                             <div>
                               <div className="flex items-center gap-2">
-                                <span className="font-black text-slate-800 text-sm">{abs.student?.name}</span>
+                                <span className="font-black text-slate-800 text-sm">{formatLogStudentName(abs.student)}</span>
                                 <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
                                   {abs.student?.className || '반 미배정'}
                                 </span>
@@ -1715,7 +1729,7 @@ export default function LogViewer({
                             </div>
                             <div>
                               <div className="flex items-center gap-2">
-                                <span className="font-black text-slate-800 text-sm">{change.student?.name}</span>
+                                <span className="font-black text-slate-800 text-sm">{formatLogStudentName(change.student)}</span>
                                 <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
                                   {change.student?.className || '반 미배정'}
                                 </span>
@@ -1786,7 +1800,7 @@ export default function LogViewer({
                             </div>
                             <div>
                               <div className="flex items-center gap-2">
-                                <span className="font-black text-slate-800 text-sm">{ride.studentName || ride.student?.name}</span>
+                                <span className="font-black text-slate-800 text-sm">{formatLogStudentName(ride.student || { id: ride.studentId, name: ride.studentName }, ride.studentName)}</span>
                                 <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
                                   일회성 셔틀 탑승 승인
                                 </span>
@@ -1814,7 +1828,7 @@ export default function LogViewer({
                             </div>
                             <div>
                               <div className="flex items-center gap-2">
-                                <span className="font-black text-slate-800 text-sm">{change.student?.name}</span>
+                                <span className="font-black text-slate-800 text-sm">{formatLogStudentName(change.student)}</span>
                                 <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
                                   {change.student?.className || '반 미배정'}
                                 </span>
