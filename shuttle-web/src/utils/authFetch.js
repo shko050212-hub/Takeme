@@ -20,7 +20,13 @@ export function setupFetchInterceptor() {
 
     const urlStr = typeof input === 'string' ? input : input?.url || '';
     const isAuthEndpoint = urlStr.includes('/auth/login') || urlStr.includes('/auth/register') || urlStr.includes('/auth/self-unlock');
-    if (token && !headers.has('Authorization') && !isAuthEndpoint && (urlStr.startsWith(API_BASE_URL) || urlStr.startsWith('/'))) {
+    const existingAuth = (headers.get('Authorization') || '').trim();
+    const isMissingOrInvalidAuth =
+      !existingAuth ||
+      existingAuth === 'Bearer' ||
+      existingAuth === 'Bearer null' ||
+      existingAuth === 'Bearer undefined';
+    if (token && isMissingOrInvalidAuth && !isAuthEndpoint && (urlStr.startsWith(API_BASE_URL) || urlStr.startsWith('/'))) {
       headers.set('Authorization', `Bearer ${token}`);
     }
 

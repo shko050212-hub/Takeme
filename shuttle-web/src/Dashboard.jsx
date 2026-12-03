@@ -3991,11 +3991,12 @@ const parseKindergartenExcelSheet = (sheet) => {
     try {
       setIsProcessing(true);
       const targetAcademyId = selectedAcademyId || currentUser?.academyId;
+      const token = localStorage.getItem('takeme_token') || localStorage.getItem('token') || '';
       const res = await fetch(`${API_BASE_URL}/routing/expand-zones-to-students`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
           'x-academy-id': String(targetAcademyId || '')
         },
         body: JSON.stringify({ academyId: targetAcademyId })
