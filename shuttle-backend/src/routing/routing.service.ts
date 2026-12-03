@@ -1267,8 +1267,49 @@ export class RoutingService implements OnModuleInit {
       }
     }
 
-    const validStudents = students.filter(s => s.latitude !== undefined && s.latitude !== null && !isNaN(s.latitude) &&
-                                               s.longitude !== undefined && s.longitude !== null && !isNaN(s.longitude));
+    const validStudents = students.filter(s => {
+      const lat = Number(s.latitude);
+      const lng = Number(s.longitude);
+      if (s.latitude === undefined || s.latitude === null || !Number.isFinite(lat)) return false;
+      if (s.longitude === undefined || s.longitude === null || !Number.isFinite(lng)) return false;
+      if (lat === 0 && lng === 0) return false;
+
+      let parsedRaw: any = {};
+      if (s.raw) {
+        if (typeof s.raw === 'string') {
+          try { parsedRaw = JSON.parse(s.raw); } catch (e) { parsedRaw = {}; }
+        } else if (typeof s.raw === 'object') {
+          parsedRaw = s.raw;
+        }
+      }
+
+      const boardingTypeRaw = String(parsedRaw['탑승구분'] || parsedRaw['등하원구분'] || '').trim().toUpperCase();
+      const isNotRidingStudent = Boolean(
+        s.isNotRiding ||
+        parsedRaw['미탑승'] === true ||
+        parsedRaw['차량미탑승'] === true ||
+        boardingTypeRaw === 'NONE' ||
+        boardingTypeRaw.includes('미탑승')
+      );
+      if (isNotRidingStudent) return false;
+
+      return true;
+    });
+
+    // 실제 탑승 원아가 0명인 경우 기존 매핑(전년도 구역 등)을 유지하고 조기 종료
+    if (validStudents.length === 0) {
+      return {
+        success: true,
+        count: 0,
+        vehicles: vehicles.map(v => ({
+          id: v.id,
+          busNumber: v.busNumber,
+          studentCount: 0,
+          capacity: v.capacity || 25,
+          vertices: Array.isArray(v.polygonCoordinates) ? v.polygonCoordinates.length : 0
+        }))
+      };
+    }
 
     // Vehicle matching helper
     const matchVehicle = (val: any): VehicleZoneState | null => {
@@ -1394,11 +1435,10 @@ export class RoutingService implements OnModuleInit {
       }
     }
 
-    // Now form dedicated, seamless, non-overlapping vehicle zones that touch along shared borders
+    // Now form dedicated, seamless, non-overlapping vehicle zones fitted strictly to actual riding students
+    // (미탑승 원아 및 탑승 인원이 0명인 구역은 제외하여 실제 탑승 원아 분포에 맞게 구역이 정확히 확장/축소되도록 처리)
     const studentPointsList = vehicleStates.map(vs => {
-      const studentPts = vs.assignedStudents.map(s => [Number(s.latitude), Number(s.longitude)] as [number, number]);
-      const basePts = vs.polygon.length > 0 ? vs.polygon : [];
-      return studentPts.length > 0 ? studentPts : basePts;
+      return vs.assignedStudents.map(s => [Number(s.latitude), Number(s.longitude)] as [number, number]);
     });
 
     const partitionedPolys = this.partitionVehicleZones(studentPointsList, 0.25);
@@ -1408,8 +1448,10 @@ export class RoutingService implements OnModuleInit {
       const poly = partitionedPolys[i];
       if (poly && poly.length >= 3) {
         vs.vehicle.polygonCoordinates = poly;
-        await this.vehicleRepository.save(vs.vehicle);
+      } else {
+        vs.vehicle.polygonCoordinates = null;
       }
+      await this.vehicleRepository.save(vs.vehicle);
     }
 
     // Save student assignments and update raw metadata
