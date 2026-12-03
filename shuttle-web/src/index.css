@@ -83,3 +83,19 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #94a3b8;
 }
+
+/* 창모드(1440px 미만) 하단 가로 스크롤바 조작 편의성 강화 */
+.dashboard-scroll-shell::-webkit-scrollbar {
+  height: 10px;
+}
+.dashboard-scroll-shell::-webkit-scrollbar-track {
+  background: #e2e8f0;
+}
+.dashboard-scroll-shell::-webkit-scrollbar-thumb {
+  background: #94a3b8;
+  border-radius: 9999px;
+  border: 2px solid #e2e8f0;
+}
+.dashboard-scroll-shell::-webkit-scrollbar-thumb:hover {
+  background: #64748b;
+}

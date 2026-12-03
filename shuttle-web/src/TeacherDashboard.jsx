@@ -1266,7 +1266,8 @@ export default function TeacherDashboard({
   }, []);
 
   return (
-    <div className="flex h-screen bg-slate-50 overflow-hidden font-sans">
+    <div className="w-full h-screen overflow-x-auto overflow-y-hidden bg-slate-50 dashboard-scroll-shell">
+      <div className="flex w-full min-w-[1440px] h-full bg-slate-50 overflow-hidden font-sans">
       {/* ======================================================== */}
       {/* 1. Left Navigation Rail (Matching Director Dashboard Layout) */}
       {/* ======================================================== */}
@@ -3338,6 +3339,7 @@ export default function TeacherDashboard({
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

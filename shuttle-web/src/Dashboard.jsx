@@ -5154,7 +5154,8 @@ const parseKindergartenExcelSheet = (sheet) => {
   }
 
   return (
-    <div className="flex h-screen bg-slate-50 overflow-hidden font-sans relative">
+    <div className="w-full h-screen overflow-x-auto overflow-y-hidden bg-slate-50 dashboard-scroll-shell">
+      <div className="flex w-full min-w-[1440px] h-full bg-slate-50 overflow-hidden font-sans relative">
       {/* Yearly Zone Mapping History Modal */}
       {showYearlyMappingModal && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
@@ -11321,6 +11322,7 @@ const parseKindergartenExcelSheet = (sheet) => {
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }
