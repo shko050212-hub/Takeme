@@ -1095,7 +1095,7 @@ export default function Dashboard({ initialEducationLevel } = {}) {
     });
   };
 
-  // Academy Operating Radius Setting (학원 기준 운행 권역 반경 KM 설정, 기본 6KM)
+  // Academy Operating Radius Setting (학원 기준 운행 권역 반경 KM 설정, DB 영구 저장, 기본 6KM)
   const [academyRadiusKm, setAcademyRadiusKm] = useState(() => {
     try {
       const saved = localStorage.getItem('takeme_academy_radius_km');
@@ -1104,13 +1104,32 @@ export default function Dashboard({ initialEducationLevel } = {}) {
     return 6;
   });
   const [isRadiusLegendOpen, setIsRadiusLegendOpen] = useState(false);
+  const radiusSaveTimerRef = useRef(null);
 
   const updateAcademyRadiusKm = (val) => {
     const num = Math.max(0.5, Math.min(50, parseFloat(val) || 6));
     setAcademyRadiusKm(num);
+    const targetAcademyId = selectedAcademyId || academy?.id || currentUser?.academyId;
     try {
       localStorage.setItem('takeme_academy_radius_km', String(num));
+      if (targetAcademyId) {
+        localStorage.setItem(`takeme_academy_radius_km_${targetAcademyId}`, String(num));
+      }
     } catch (_) {}
+
+    if (targetAcademyId) {
+      if (radiusSaveTimerRef.current) clearTimeout(radiusSaveTimerRef.current);
+      radiusSaveTimerRef.current = setTimeout(() => {
+        fetch(`${API_BASE_URL}/routing/academy/radius`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-academy-id': String(targetAcademyId),
+          },
+          body: JSON.stringify({ operatingRadiusKm: num, academyId: targetAcademyId }),
+        }).catch(err => console.error('Failed to save academy radius to DB:', err));
+      }, 300);
+    }
   };
 
   // Student Addition Modal State
@@ -3198,6 +3217,8 @@ export default function Dashboard({ initialEducationLevel } = {}) {
       const data = await res.json();
       
       if (data.academy && data.academy.name && data.academy.roadAddress && !isNaN(parseFloat(data.academy.latitude))) {
+        const dbRadius = Number(data.academy.operatingRadiusKm);
+        const resolvedRadius = Number.isFinite(dbRadius) && dbRadius > 0 ? dbRadius : 6;
         const formattedAcademy = {
           id: data.academy.id,
           name: data.academy.name,
@@ -3205,9 +3226,15 @@ export default function Dashboard({ initialEducationLevel } = {}) {
           businessNumber: data.academy.businessNumber || '',
           lat: parseFloat(data.academy.latitude),
           lng: parseFloat(data.academy.longitude),
-          authCode: data.academy.authCode
+          authCode: data.academy.authCode,
+          operatingRadiusKm: resolvedRadius
         };
         setAcademy(formattedAcademy);
+        setAcademyRadiusKm(resolvedRadius);
+        try {
+          localStorage.setItem('takeme_academy_radius_km', String(resolvedRadius));
+          localStorage.setItem(`takeme_academy_radius_km_${data.academy.id}`, String(resolvedRadius));
+        } catch (_) {}
         setAcademyForm({
           name: formattedAcademy.name,
           address: formattedAcademy.address,
@@ -4138,55 +4165,130 @@ const parseKindergartenExcelSheet = (sheet) => {
           return b;
         });
 
-        // 2. 수동 구역 변경에 따른 원아 재배정 및 자동 확장 / 증차 필요 판정
+        // 2. 수동 구역 변경에 따른 원아 재배정 (수동 확장 시 반경 밖 미배정 원아 자동 편입 + 수동 폴리곤 보존)
         let expandedVehiclesCount = 0;
         let extraBusRequiredCount = 0;
         let outside6kmCount = 0;
+        let manualAssignedCount = 0;
         let updatedStudents = [...students];
         const targetAcademyId = selectedAcademyId || currentUser?.academyId;
+        const editedBusObj = updatedBuses.find(b => b.id === editingZoneBusId);
 
         for (let i = 0; i < updatedStudents.length; i++) {
           const st = updatedStudents[i];
-          if (st.isNotRiding || getStudentBoardingType(st) === 'NONE') continue;
+          const stBType = getStudentBoardingType(st);
+          if (st.isNotRiding || stBType === 'NONE') continue;
           if (!st.lat || !st.lng) continue;
 
-          // 학원 운행 반경 밖 구역 외 미탑승 체크 (반경 밖이지만 버스 구역 내는 정상 탑승 예외)
+          const stPoint = turf.point([Number(st.lng), Number(st.lat)]);
+
+          // (A) 원장이 방금 수동으로 확장/편집한 구역 내부에 포함된 원아 -> 구역 외 미배정/미배정 상태였다면 자동으로 해당 차량에 배정!
+          let isInsideEditedZone = false;
+          if (editedBusObj?.turfPolygon) {
+            try {
+              isInsideEditedZone = turf.booleanPointInPolygon(stPoint, editedBusObj.turfPolygon);
+            } catch (_) {}
+          }
+
+          if (isInsideEditedZone) {
+            const curBusId = stBType === 'AFTERNOON_ONLY'
+              ? (st.assignedDepartureBusId || st.assignedDepartureVehicle?.id)
+              : (st.assignedBusId || st.assignedVehicle?.id);
+            if (curBusId !== editedBusObj.id) {
+              const editedBusRiders = updatedStudents.filter(s => {
+                const sb = getStudentBoardingType(s);
+                if (s.isNotRiding || sb === 'NONE' || s.id === st.id) return false;
+                return s.assignedBusId === editedBusObj.id || s.assignedDepartureBusId === editedBusObj.id;
+              });
+              const cap = Number(editedBusObj.capacity) || 25;
+              if (editedBusRiders.length < cap) {
+                const nextInBusId = stBType === 'AFTERNOON_ONLY' ? null : editedBusObj.id;
+                const nextOutBusId = stBType === 'MORNING_ONLY' ? null : editedBusObj.id;
+                updatedStudents[i] = {
+                  ...st,
+                  assignedBusId: nextInBusId,
+                  assignedDepartureBusId: nextOutBusId,
+                  assignedVehicle: nextInBusId ? editedBusObj : null,
+                  assignedDepartureVehicle: nextOutBusId ? editedBusObj : null,
+                  needsExtraBus: false
+                };
+                fetch(`${API_BASE_URL}/routing/student/${st.id}${targetAcademyId ? `?academyId=${targetAcademyId}` : ''}`, {
+                  method: 'PUT',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    assignedVehicleId: nextInBusId,
+                    assignedDepartureVehicleId: nextOutBusId,
+                    isNotRiding: false,
+                    skipZoneExpansion: true,
+                    academyId: targetAcademyId
+                  })
+                }).catch(err => console.error('Manual zone auto-assign save error:', err));
+                manualAssignedCount++;
+              } else {
+                updatedStudents[i] = {
+                  ...st,
+                  assignedBusId: null,
+                  assignedDepartureBusId: null,
+                  assignedVehicle: null,
+                  needsExtraBus: true
+                };
+                extraBusRequiredCount++;
+              }
+            }
+            continue;
+          }
+
+          // (B) 학원 운행 반경 밖 + 어떤 차량 구역에도 미포함 -> 도보/자차 미탑승(isNotRiding)으로 바꾸지 않고 '구역 외 미배정' 상태 유지
           const sixKm = checkSixKmRule(st, updatedBuses, academy, academyRadiusKm);
           if (sixKm.isOutside6km) {
+            if (st.assignedBusId || st.assignedDepartureBusId) {
+              fetch(`${API_BASE_URL}/routing/student/${st.id}${targetAcademyId ? `?academyId=${targetAcademyId}` : ''}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  assignedVehicleId: null,
+                  assignedDepartureVehicleId: null,
+                  skipZoneExpansion: true,
+                  academyId: targetAcademyId
+                })
+              }).catch(err => console.error('Outside-radius unassign save error:', err));
+            }
             updatedStudents[i] = {
               ...st,
-              isNotRiding: true,
-              boardingType: 'NONE',
               assignedBusId: null,
+              assignedDepartureBusId: null,
               assignedVehicle: null,
+              assignedDepartureVehicle: null,
               needsExtraBus: false
             };
             outside6kmCount++;
             continue;
           }
 
-          // 현재 배정된 버스 구역 내부인지 확인
-          const currentAssignedBus = updatedBuses.find(b => b.id === (st.assignedBusId || st.assignedVehicle?.id));
+          // (C) 반경 이내 원아: 현재 배정된 버스 구역 내부인지 확인
+          const currentAssignedBusId = stBType === 'AFTERNOON_ONLY'
+            ? (st.assignedDepartureBusId || st.assignedDepartureVehicle?.id)
+            : (st.assignedBusId || st.assignedVehicle?.id);
+          const currentAssignedBus = updatedBuses.find(b => b.id === currentAssignedBusId);
           let isInsideCurrentZone = false;
           if (currentAssignedBus?.turfPolygon) {
             try {
-              isInsideCurrentZone = turf.booleanPointInPolygon(turf.point([Number(st.lng), Number(st.lat)]), currentAssignedBus.turfPolygon);
+              isInsideCurrentZone = turf.booleanPointInPolygon(stPoint, currentAssignedBus.turfPolygon);
             } catch (_) {}
           }
 
-          // 만약 구역 밖이거나 미배정 상태라면:
           if (!currentAssignedBus || !isInsideCurrentZone) {
-            // 근처 5KM 이내의 다른 여유있는(정원 25명 미만) 차량 탐색
+            // 근처 5KM 이내의 다른 여유있는(정원 25명 미만) 차량 탐색 (방금 수동 축소한 구역은 제외)
             const availableNearbyBuses = updatedBuses.filter(b => {
+              if (b.id === editingZoneBusId) return false;
               const busRiders = updatedStudents.filter(s => !s.isNotRiding && (s.assignedBusId === b.id || s.assignedVehicle?.id === b.id));
               const capacity = Number(b.capacity) || 25;
-              if (busRiders.length >= capacity) return false; // 만석 차량 제외
+              if (busRiders.length >= capacity) return false;
               const dist = calcDistToBusKm(st.lat, st.lng, b);
-              return dist <= 5.0; // 5KM 이내
+              return dist <= 5.0;
             }).sort((a, b) => calcDistToBusKm(st.lat, st.lng, a) - calcDistToBusKm(st.lat, st.lng, b));
 
             if (availableNearbyBuses.length > 0) {
-              // 여유 차량이 있는 경우: 가장 가까운 여유 차량 구역을 자동으로 확장하여 이 학생을 포함시킴
               const targetBus = availableNearbyBuses[0];
               const expandedPoints = enforceConvexHull([...targetBus.polygon, [st.lat, st.lng]]);
               
@@ -4197,7 +4299,6 @@ const parseKindergartenExcelSheet = (sheet) => {
                 try { newTurfPoly = turf.polygon([closed]); } catch (_) {}
               }
 
-              // updatedBuses에 확장된 폴리곤 반영
               updatedBuses = updatedBuses.map(b => b.id === targetBus.id ? {
                 ...b,
                 polygon: expandedPoints,
@@ -4206,35 +4307,41 @@ const parseKindergartenExcelSheet = (sheet) => {
                 turfPolygon: newTurfPoly
               } : b);
 
-              // 서버에 해당 차량의 확장된 구역 저장
               fetch(`${API_BASE_URL}/routing/vehicle/${targetBus.id}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ polygonCoordinates: expandedPoints })
               }).catch(err => console.error('Auto-expand vehicle save error:', err));
 
-              // 학생 배정 업데이트
+              const nextInBusId = stBType === 'AFTERNOON_ONLY' ? null : targetBus.id;
+              const nextOutBusId = stBType === 'MORNING_ONLY' ? null : targetBus.id;
               updatedStudents[i] = {
                 ...st,
-                assignedBusId: targetBus.id,
-                assignedVehicle: targetBus,
+                assignedBusId: nextInBusId,
+                assignedDepartureBusId: nextOutBusId,
+                assignedVehicle: nextInBusId ? targetBus : null,
+                assignedDepartureVehicle: nextOutBusId ? targetBus : null,
                 needsExtraBus: false
               };
 
-              // 서버에 학생 차량 배정 저장
               fetch(`${API_BASE_URL}/routing/student/${st.id}${targetAcademyId ? `?academyId=${targetAcademyId}` : ''}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ assignedVehicleId: targetBus.id, academyId: targetAcademyId })
+                body: JSON.stringify({
+                  assignedVehicleId: nextInBusId,
+                  assignedDepartureVehicleId: nextOutBusId,
+                  skipZoneExpansion: true,
+                  academyId: targetAcademyId
+                })
               }).catch(err => console.error('Student vehicle reassign save error:', err));
 
               expandedVehiclesCount++;
             } else {
-              // 근처 5KM 내에 여유있는 차량이 없는 경우: '증차 필요'로 전환
               updatedStudents[i] = {
                 ...st,
                 needsExtraBus: true,
                 assignedBusId: null,
+                assignedDepartureBusId: null,
                 assignedVehicle: null
               };
               extraBusRequiredCount++;
@@ -4247,16 +4354,19 @@ const parseKindergartenExcelSheet = (sheet) => {
         localStorage.setItem('takeme_buses', JSON.stringify(updatedBuses));
         
         let feedbackMsg = '구역이 저장되었습니다.';
-        if (expandedVehiclesCount > 0 || extraBusRequiredCount > 0 || outside6kmCount > 0) {
+        if (manualAssignedCount > 0 || expandedVehiclesCount > 0 || extraBusRequiredCount > 0 || outside6kmCount > 0) {
           feedbackMsg += `\n\n[구역 변경에 따른 원아 자동 조정 안내]`;
+          if (manualAssignedCount > 0) {
+            feedbackMsg += `\n- 수동 확장 구역에 포함되어 자동 배정 완료: ${manualAssignedCount}명`;
+          }
           if (expandedVehiclesCount > 0) {
             feedbackMsg += `\n- 주변 5km 여유 차량 구역 자동 확장 및 배정: ${expandedVehiclesCount}명`;
           }
           if (extraBusRequiredCount > 0) {
-            feedbackMsg += `\n- 주변 5km 내 여유 차량 부재로 인한 '증차 필요' 등록: ${extraBusRequiredCount}명`;
+            feedbackMsg += `\n- 주변 5km 내 여유 차량 부재/만석으로 '증차 필요' 등록: ${extraBusRequiredCount}명`;
           }
           if (outside6kmCount > 0) {
-            feedbackMsg += `\n- 학원 반경 6km 초과 '구역 외 미탑승' 전환: ${outside6kmCount}명`;
+            feedbackMsg += `\n- 학원 반경 ${academyRadiusKm}km 초과 '구역 외 미배정' 대기: ${outside6kmCount}명`;
           }
         }
         alert(feedbackMsg);
@@ -4336,29 +4446,63 @@ const parseKindergartenExcelSheet = (sheet) => {
     try {
       const targetAcademyId = selectedAcademyId || currentUser.academyId;
 
-      // 1. Geocode boarding / dropoff location first (fallback to road address)
+      // 1. 기존 원아 수정 시 주소·승차지가 그대로이면 기존 DB 좌표 보존 (재지오코딩 좌표 이탈 원천 차단)
+      //    신규 추가 또는 주소 변경 시 동일 정류장/주소 원아의 기존 좌표를 우선 재사용
       let coords = null;
-      const inLocInput = (studentForm.inLocation || studentForm.boardingLocation || '').trim();
-      const outLocInput = (studentForm.outLocation || studentForm.dropoffLocation || '').trim();
+      const monSchedPre = studentForm.weeklySchedules?.MON || {};
+      const inLocInput = (monSchedPre.inLocation || studentForm.inLocation || studentForm.boardingLocation || '').trim();
+      const outLocInput = (monSchedPre.outLocation || studentForm.outLocation || studentForm.dropoffLocation || '').trim();
       const homeAddrInput = studentForm.address.trim();
-      const primaryTarget = inLocInput || outLocInput || homeAddrInput;
-      const addrsToTry = Array.from(new Set([primaryTarget, homeAddrInput].filter(Boolean)));
+      const normalizeStop = (str) => String(str || '').replace(/^\s*[\[\(]\s*\d+\s*호차[^\]\)]*[\]\)]\s*/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
 
-      if (!studentForm.isNotRiding && addrsToTry.length > 0) {
-        try {
-          const geoRes = await fetch(`${API_BASE_URL}/routing/geocode-bulk`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ addresses: addrsToTry })
-          });
-          if (geoRes.ok) {
-            const geocoded = await geoRes.json();
-            const primaryMatch = geocoded.find(g => g.address === primaryTarget && g.coords);
-            const fallbackMatch = geocoded.find(g => g.coords);
-            coords = primaryMatch?.coords || fallbackMatch?.coords || null;
+      const existingSt = editingStudentId ? students.find(s => s.id === editingStudentId) : null;
+      const existingLat = Number(existingSt?.lat);
+      const existingLng = Number(existingSt?.lng);
+      const hasExistingCoords = Boolean(
+        existingSt && Number.isFinite(existingLat) && Number.isFinite(existingLng) && !(existingLat === 0 && existingLng === 0)
+      );
+      const prevAddrNorm = String(existingSt?.address || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const nextAddrNorm = homeAddrInput.replace(/\s+/g, ' ').trim().toLowerCase();
+      const prevStopNorm = normalizeStop(existingSt?.boardingLocation);
+      const nextStopNorm = normalizeStop(inLocInput || homeAddrInput);
+      const isSameLocation = hasExistingCoords && prevAddrNorm === nextAddrNorm && (!nextStopNorm || !prevStopNorm || prevStopNorm === nextStopNorm);
+
+      if (isSameLocation) {
+        coords = { lat: existingLat, lng: existingLng };
+      } else if (!studentForm.isNotRiding) {
+        // 동일 정류장/도로명 주소를 쓰는 기존 원아 좌표 재사용 (한 지점 여러 원아 좌표 일치 보장)
+        const sharedPeer = students.find(s => {
+          if (s.id === editingStudentId) return false;
+          const sLat = Number(s.lat);
+          const sLng = Number(s.lng);
+          if (!Number.isFinite(sLat) || !Number.isFinite(sLng) || (sLat === 0 && sLng === 0)) return false;
+          if (nextStopNorm && normalizeStop(s.boardingLocation) === nextStopNorm) return true;
+          if (nextAddrNorm && String(s.address || '').replace(/\s+/g, ' ').trim().toLowerCase() === nextAddrNorm) return true;
+          return false;
+        });
+
+        if (sharedPeer) {
+          coords = { lat: Number(sharedPeer.lat), lng: Number(sharedPeer.lng) };
+        } else {
+          // 도로명 주소를 정류장 별칭보다 우선하여 지오코딩 (별칭 키워드 오매칭 방지)
+          const addrsToTry = Array.from(new Set([homeAddrInput, inLocInput, outLocInput].filter(Boolean)));
+          if (addrsToTry.length > 0) {
+            try {
+              const geoRes = await fetch(`${API_BASE_URL}/routing/geocode-bulk`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ addresses: addrsToTry })
+              });
+              if (geoRes.ok) {
+                const geocoded = await geoRes.json();
+                const roadMatch = geocoded.find(g => g.address === homeAddrInput && g.coords);
+                const fallbackMatch = geocoded.find(g => g.coords);
+                coords = roadMatch?.coords || fallbackMatch?.coords || null;
+              }
+            } catch (geoErr) {
+              console.warn('Geocoding error:', geoErr);
+            }
           }
-        } catch (geoErr) {
-          console.warn('Geocoding error:', geoErr);
         }
       }
 
@@ -4367,10 +4511,15 @@ const parseKindergartenExcelSheet = (sheet) => {
       const isMorningOnly = bType === 'MORNING_ONLY';
       const isAfternoonOnly = bType === 'AFTERNOON_ONLY';
 
-      let assignedBusId = (isNone || isAfternoonOnly) ? null : (studentForm.assignedBusId ? Number(studentForm.assignedBusId) : null);
-      let assignedDepartureBusId = (isNone || isMorningOnly) ? null : (studentForm.assignedDepartureBusId ? Number(studentForm.assignedDepartureBusId) : null);
+      const explicitInBusId = (isNone || isAfternoonOnly) ? null : (studentForm.assignedBusId ? Number(studentForm.assignedBusId) : null);
+      const explicitOutBusId = (isNone || isMorningOnly) ? null : (studentForm.assignedDepartureBusId ? Number(studentForm.assignedDepartureBusId) : null);
+      let assignedBusId = explicitInBusId;
+      let assignedDepartureBusId = explicitOutBusId;
+      let isOutsideRadiusUnassigned = false;
 
-      // 2. 점(승하차지) 변경 시 해당 좌표가 위치한 호차(차량 폴리곤)로 자동 매핑 및 저장
+      // 2. 반경(academyRadiusKm) 및 기존 차량 구역 포함 여부 판별
+      //    - 반경 밖 + 모든 기존 차량 구역 밖 -> 자동 배정/자동 확장하지 않고 구역 외 미배정(null)
+      //    - 반경 내(또는 이미 확장된 구역 내) -> 명시적 선택 차량 보존 > 포함 구역 > 5km 이내 여유 차량 (없으면 증차 필요)
       if (!isNone && coords && coords.lat && coords.lng) {
         const pt = turf.point([Number(coords.lng), Number(coords.lat)]);
         let matchedBus = null;
@@ -4386,28 +4535,37 @@ const parseKindergartenExcelSheet = (sheet) => {
           }
         }
 
-        // 구역 내에 포함된 경우 해당 호차로 자동 변경
+        const radiusCheck = checkSixKmRule({ lat: coords.lat, lng: coords.lng }, buses, academy, academyRadiusKm);
+
         if (matchedBus) {
-          if (!isAfternoonOnly) {
+          if (!isAfternoonOnly && !explicitInBusId) {
             assignedBusId = matchedBus.id;
           }
-          if (!isMorningOnly) {
+          if (!isMorningOnly && !explicitOutBusId) {
             assignedDepartureBusId = matchedBus.id;
           }
-        } else if (!assignedBusId) {
-          // 구역 외인 경우 기존 최소 거리 폴백
+        } else if (radiusCheck.isOutside6km && !explicitInBusId && !explicitOutBusId) {
+          // 반경 초과 & 모든 기존 구역 밖 -> 수동 구역 확장 전까지 구역 외 미배정 유지
+          assignedBusId = null;
+          assignedDepartureBusId = null;
+          isOutsideRadiusUnassigned = true;
+        } else if (!explicitInBusId && !explicitOutBusId) {
+          // 반경 이내 & 구역 밖 -> 5km 이내 여유(정원 미만) 차량 탐색 후 확장/배정 (없으면 증차 필요로 null 유지)
           let minDistance = Infinity;
+          let nearestAvailBusId = null;
           for (const bus of buses) {
-            if (bus.points && bus.points.length > 0) {
-              for (const bPt of bus.points) {
-                const busNode = turf.point([bPt[1], bPt[0]]);
-                const dist = turf.distance(pt, busNode);
-                if (dist < minDistance) {
-                  minDistance = dist;
-                  assignedBusId = bus.id;
-                }
-              }
+            const cap = Number(bus.capacity) || 25;
+            const ridersCount = students.filter(s => !s.isNotRiding && s.id !== editingStudentId && (s.assignedBusId === bus.id || s.assignedDepartureBusId === bus.id)).length;
+            if (ridersCount >= cap) continue;
+            const dist = calcDistToBusKm(coords.lat, coords.lng, bus);
+            if (dist < minDistance && dist <= 5.0) {
+              minDistance = dist;
+              nearestAvailBusId = bus.id;
             }
+          }
+          if (nearestAvailBusId) {
+            if (!isAfternoonOnly) assignedBusId = nearestAvailBusId;
+            if (!isMorningOnly) assignedDepartureBusId = nearestAvailBusId;
           }
         }
       }
@@ -4521,10 +4679,18 @@ const parseKindergartenExcelSheet = (sheet) => {
         );
       }
 
-      const busName = assignedBus?.name || (resData.student?.assignedBusId ? buses.find(b => b.id === resData.student.assignedBusId)?.name : '');
-      const busInfo = busName 
-        ? `[${busName}]에 배정되었으며, 차량 운행 구역이 원아 위치까지 자동으로 확장되었습니다!`
-        : '(구역 미배정)';
+      const busName =
+        (isAfternoonOnly ? assignedDepartureBus?.name : assignedBus?.name) ||
+        assignedBus?.name ||
+        assignedDepartureBus?.name ||
+        (resData.student?.assignedBusId ? buses.find(b => b.id === resData.student.assignedBusId)?.name : '');
+      const busInfo = isNone
+        ? '[셔틀 미탑승] 도보/자차 등하원으로 저장되었습니다.'
+        : busName
+        ? `[${busName}]에 배정되었으며, 차량 운행 구역이 원아 위치까지 반영되었습니다!`
+        : isOutsideRadiusUnassigned
+        ? `[구역 외 미배정] 학원 반경 ${academyRadiusKm}km 밖이며 기존 구역에 미포함되어 대기 상태로 저장되었습니다.\n수동으로 구역을 원아 위치까지 확장하면 자동으로 배정됩니다.`
+        : '[증차 필요 / 미배정] 주변 5km 내 여유 차량이 없어 미배정 상태로 등록되었습니다.';
       alert(
         editingStudentId
           ? `'${studentForm.name}' 원아 정보 및 주소가 성공적으로 수정되었습니다!\n${busInfo}${rebalanceNotice}`
@@ -8536,7 +8702,7 @@ const parseKindergartenExcelSheet = (sheet) => {
                   if (item.st.isAbsence || item.st.overrideType === 'ABSENCE') return '결석';
                   if (item.st.isPickup || item.st.overrideType === 'PICKUP') return '직접 픽업';
                   if (item.st.overrideType === 'INDIVIDUAL_DISMISSAL') return '개별 하원';
-                  if (item.isOutside6kmNotRiding) return '구역 외 미탑승';
+                  if (item.isOutside6kmNotRiding) return '구역 외 미배정';
                   return '미탑승';
                 };
 
@@ -8773,7 +8939,7 @@ const parseKindergartenExcelSheet = (sheet) => {
                   </div>
                 </div>
               ` : isPureNotRiding ? `
-                <div style="background-color: ${NOT_RIDING_COLOR}; width: 14px; height: 14px; border-radius: 50%; border: 2px solid white; box-shadow: 0 2px 4px rgba(0,0,0,0.35);" title="${isOutside6kmNotRiding ? '구역 외 미탑승 원아' : '미탑승 원아'}"></div>
+                <div style="background-color: ${NOT_RIDING_COLOR}; width: 14px; height: 14px; border-radius: 50%; border: 2px solid white; box-shadow: 0 2px 4px rgba(0,0,0,0.35);" title="${isOutside6kmNotRiding ? '구역 외 미배정 원아' : '미탑승 원아'}"></div>
               ` : isOneTimeStudent ? `
                 <div style="position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 900;">
                   <div style="position: absolute; top: -18px; background: #e11d48; color: white; padding: 1.5px 6px; border-radius: 6px; font-size: 10px; font-weight: 900; white-space: nowrap; box-shadow: 0 2px 6px rgba(225,29,72,0.5); border: 1px solid #fecdd3;">
@@ -8826,7 +8992,7 @@ const parseKindergartenExcelSheet = (sheet) => {
                     </span>
                   ) : isOutside6kmNotRiding ? (
                     <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-300">
-                      구역 외 미탑승
+                      구역 외 미배정
                     </span>
                   ) : isPureNotRiding ? (
                     <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-300">
@@ -8886,7 +9052,7 @@ const parseKindergartenExcelSheet = (sheet) => {
                 {isOutside6kmNotRiding && (
                   <div className="bg-slate-100 text-slate-700 border border-slate-300 text-xs font-bold p-2 rounded-lg mb-2 flex items-center justify-center gap-1.5 shadow-2xs">
                     <span className="w-2 h-2 rounded-full bg-slate-400"></span>
-                    <span>[구역 외 미탑승] 학원 반경 {academyRadiusKm}km 초과 (운행 구역 없음, {sixKmCheck.distKm.toFixed(1)}km)</span>
+                    <span>[구역 외 미배정] 학원 반경 {academyRadiusKm}km 초과 (수동 구역 확장 대기, {sixKmCheck.distKm.toFixed(1)}km)</span>
                   </div>
                 )}
 
@@ -9020,7 +9186,7 @@ const parseKindergartenExcelSheet = (sheet) => {
                     : needsExtraBus
                     ? '증차 필요 (주변 5KM 내 다른 배차 차량 없음)'
                     : isOutside6kmNotRiding
-                    ? `구역 외 미탑승 (학원 기준 ${sixKmCheck.distKm.toFixed(1)}km, ${academyRadiusKm}km 초과)`
+                    ? `구역 외 미배정 (학원 기준 ${sixKmCheck.distKm.toFixed(1)}km, ${academyRadiusKm}km 초과 · 수동 구역 확장 시 자동 배정)`
                     : isPureNotRiding
                     ? '셔틀 미탑승 (도보/자차)'
                     : isOneTimeStudent 

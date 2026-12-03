@@ -33,6 +33,9 @@ export class Academy {
   @Column({ type: 'varchar', default: 'KINDERGARTEN' })
   educationLevel: string; // 'KINDERGARTEN' | 'ELEMENTARY' | 'MIDDLE_HIGH'
 
+  @Column({ type: 'float', default: 6.0 })
+  operatingRadiusKm: number; // 학원 기준 운행 권역 반경 (KM, 기본 6KM)
+
   @OneToOne(() => User)
   @JoinColumn()
   owner: User;

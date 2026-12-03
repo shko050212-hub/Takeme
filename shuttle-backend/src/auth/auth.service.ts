@@ -580,7 +580,7 @@ export class AuthService {
     };
   }
 
-  async refreshToken(tokenStr: string) {
+  async refreshToken(tokenStr: string, clientIp?: string) {
     if (!tokenStr || typeof tokenStr !== 'string') {
       throw new UnauthorizedException('리프레시 토큰이 필요합니다.');
     }
@@ -602,6 +602,23 @@ export class AuthService {
     const isMatch = await bcrypt.compare(rawToken, user.refreshToken);
     if (!isMatch) {
       throw new UnauthorizedException('리프레시 토큰이 일치하지 않습니다.');
+    }
+
+    // 관리자 IP 바인딩 보안 검증 (ENABLE_ADMIN_IP_BINDING !== 'false'일 때 /auth/refresh에도 일관 적용)
+    const enableAdminIpBinding = process.env.ENABLE_ADMIN_IP_BINDING !== 'false';
+    const isAdminRole = user.role === UserRole.ACADEMY_ADMIN || user.role === UserRole.SUPER_ADMIN;
+    const normalizedCurrentIp = (clientIp || '').replace(/^.*:/, '');
+    const normalizedLoginIp = (user.lastLoginIp || '').replace(/^.*:/, '');
+    if (
+      enableAdminIpBinding &&
+      isAdminRole &&
+      normalizedLoginIp &&
+      normalizedCurrentIp &&
+      normalizedLoginIp !== normalizedCurrentIp &&
+      normalizedLoginIp !== '127.0.0.1' &&
+      normalizedCurrentIp !== '127.0.0.1'
+    ) {
+      throw new UnauthorizedException('토큰 초기화 되어 다시 로그인이 필요합니다.');
     }
 
     let academyId: number | null = null;
@@ -660,6 +677,7 @@ export class AuthService {
       role: user.role,
       academyId,
       sessionId,
+      clientIp: clientIp || user.lastLoginIp || undefined,
     });
 
     return {

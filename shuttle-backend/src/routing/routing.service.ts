@@ -1141,6 +1141,134 @@ export class RoutingService implements OnModuleInit {
     return savedVehicles;
   }
 
+  async updateAcademyRadius(operatingRadiusKm: number, academyId?: number, userId?: number) {
+    const academy = await this.getAcademy(academyId, userId);
+    if (!academy) {
+      throw new BadRequestException('유치원 정보를 찾을 수 없습니다.');
+    }
+    const parsed = Number(operatingRadiusKm);
+    const num = Number.isFinite(parsed) ? Math.max(0.5, Math.min(50, parsed)) : 6.0;
+    academy.operatingRadiusKm = num;
+    await this.academyRepository.save(academy);
+    this.notifyRouteUpdated(academy.id);
+    return { success: true, academyId: academy.id, operatingRadiusKm: num };
+  }
+
+  private normalizeStopKey(val?: string | null): string {
+    if (!val) return '';
+    return cleanStopLocationName(String(val))
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  private async findSharedStopCoords(
+    academyId: number,
+    address?: string | null,
+    boardingLocation?: string | null,
+    excludeStudentId?: number,
+  ): Promise<{ lat: number; lng: number } | null> {
+    const normStop = this.normalizeStopKey(boardingLocation);
+    const normAddr = String(address || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!normStop && !normAddr) return null;
+
+    const existing = await this.studentRepository.find({
+      where: { academy: { id: academyId } },
+      select: {
+        id: true,
+        address: true,
+        boardingLocation: true,
+        latitude: true,
+        longitude: true,
+      },
+    });
+
+    const validExisting = existing.filter(
+      s =>
+        s.id !== excludeStudentId &&
+        s.latitude !== null &&
+        s.latitude !== undefined &&
+        s.longitude !== null &&
+        s.longitude !== undefined &&
+        Number.isFinite(Number(s.latitude)) &&
+        Number.isFinite(Number(s.longitude)) &&
+        !(Number(s.latitude) === 0 && Number(s.longitude) === 0),
+    );
+
+    if (normStop) {
+      const stopMatch = validExisting.find(s => this.normalizeStopKey(s.boardingLocation) === normStop);
+      if (stopMatch) {
+        return { lat: Number(stopMatch.latitude), lng: Number(stopMatch.longitude) };
+      }
+    }
+    if (normAddr) {
+      const addrMatch = validExisting.find(
+        s => String(s.address || '').replace(/\s+/g, ' ').trim().toLowerCase() === normAddr,
+      );
+      if (addrMatch) {
+        return { lat: Number(addrMatch.latitude), lng: Number(addrMatch.longitude) };
+      }
+    }
+    return null;
+  }
+
+  private getEffectiveBoardingType(st: Student, parsedRaw: any = {}): 'NONE' | 'MORNING_ONLY' | 'AFTERNOON_ONLY' | 'BOTH' {
+    const rawType = String(parsedRaw['탑승구분'] || parsedRaw['등하원구분'] || '').trim().toUpperCase();
+    if (
+      st.isNotRiding ||
+      parsedRaw['미탑승'] === true ||
+      parsedRaw['차량미탑승'] === true ||
+      rawType === 'NONE' ||
+      rawType.includes('미탑승')
+    ) {
+      return 'NONE';
+    }
+    if (rawType === 'MORNING_ONLY' || rawType.includes('등원만')) return 'MORNING_ONLY';
+    if (rawType === 'AFTERNOON_ONLY' || rawType.includes('하원만')) return 'AFTERNOON_ONLY';
+    if (!st.assignedVehicle && st.assignedDepartureVehicle) return 'AFTERNOON_ONLY';
+    if (st.assignedVehicle && !st.assignedDepartureVehicle && !parsedRaw['하원차량']) return 'MORNING_ONLY';
+    return 'BOTH';
+  }
+
+  private parseVehiclePolygon(rawCoords: any): [number, number][] {
+    let rawPts = rawCoords;
+    while (typeof rawPts === 'string') {
+      try { rawPts = JSON.parse(rawPts); } catch (e) { break; }
+    }
+    if (!Array.isArray(rawPts)) return [];
+    return rawPts
+      .filter(p => Array.isArray(p) && p.length >= 2 && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
+      .map(p => [Number(p[0]), Number(p[1])] as [number, number]);
+  }
+
+  private isOutsideAcademyRadiusAndZones(
+    lat: number,
+    lng: number,
+    academy: Academy,
+    vehicles: Vehicle[],
+  ): { isOutside: boolean; isInsideExistingZone: boolean; matchedVehicle: Vehicle | null; distKm: number; radiusKm: number } {
+    const radiusKm = Number(academy.operatingRadiusKm) > 0 ? Number(academy.operatingRadiusKm) : 6.0;
+    for (const v of vehicles) {
+      const poly = this.parseVehiclePolygon(v.polygonCoordinates);
+      if (poly.length >= 3 && this.isPointInPolygon([lat, lng], poly)) {
+        return { isOutside: false, isInsideExistingZone: true, matchedVehicle: v, distKm: 0, radiusKm };
+      }
+    }
+    const acadLat = parseFloat(academy.latitude);
+    const acadLng = parseFloat(academy.longitude);
+    if (isNaN(acadLat) || isNaN(acadLng)) {
+      return { isOutside: false, isInsideExistingZone: false, matchedVehicle: null, distKm: 0, radiusKm };
+    }
+    const distKm = this.getDistanceKm(acadLat, acadLng, lat, lng);
+    return {
+      isOutside: distKm > radiusKm,
+      isInsideExistingZone: false,
+      matchedVehicle: null,
+      distKm,
+      radiusKm,
+    };
+  }
+
   async expandZonesToStudents(academyId?: number, userId?: number) {
     const academy = await this.getAcademy(academyId, userId);
     if (!academy) {
@@ -1325,10 +1453,14 @@ export class RoutingService implements OnModuleInit {
       return null;
     };
 
-    // Assign students to vehicle zones:
-    // 1. High priority: explicit vehicle in raw metadata (호차, 차량, 등원차량) or currently assignedVehicle
-    // 2. If no explicit bus, check if student coordinate is already inside a vehicle's polygon
-    // 3. Proximity to vehicle polygon / centroid
+    const CAPACITY = 25;
+    const operatingRadiusKm = Number(academy.operatingRadiusKm) > 0 ? Number(academy.operatingRadiusKm) : 6.0;
+    const acadLat = parseFloat(academy.latitude);
+    const acadLng = parseFloat(academy.longitude);
+
+    // Assign students to vehicle zones respecting:
+    // - 반경(operatingRadiusKm) 밖 & 기존 모든 구역 밖 -> 자동 확장/배정 금지 (구역 외 미배정 유지)
+    // - 반경 내(또는 이미 확장된 구역 내) -> 명시적 배정 차량(등원만/하원만 포함) > 기존 구역 > 5km 이내 여유 차량(25명 미만) > 증차 필요(미배정)
     for (const st of validStudents) {
       const sLat = Number(st.latitude);
       const sLng = Number(st.longitude);
@@ -1342,28 +1474,53 @@ export class RoutingService implements OnModuleInit {
         }
       }
 
+      const bType = this.getEffectiveBoardingType(st, parsedRaw);
+      const isAfternoonOnly = bType === 'AFTERNOON_ONLY';
+
+      // 기존 차량 구역 내부 여부 확인
+      let insideZoneVs: VehicleZoneState | null = null;
+      for (const vs of vehicleStates) {
+        if (vs.polygon.length >= 3 && this.isPointInPolygon([sLat, sLng], vs.polygon)) {
+          insideZoneVs = vs;
+          break;
+        }
+      }
+
+      const distFromAcademy = (!isNaN(acadLat) && !isNaN(acadLng))
+        ? this.getDistanceKm(acadLat, acadLng, sLat, sLng)
+        : 0;
+      const isOutsideRadius = !insideZoneVs && (!isNaN(acadLat) && !isNaN(acadLng)) && distFromAcademy > operatingRadiusKm;
+
+      // 반경 밖 + 모든 기존 차량 구역 밖 -> 구역 외 미배정 유지 (원장이 수동 구역 확장할 때까지 자동 확장 금지)
+      if (isOutsideRadius) {
+        if (st.assignedVehicle || st.assignedDepartureVehicle) {
+          st.assignedVehicle = null as any;
+          st.assignedDepartureVehicle = null as any;
+          await this.studentRepository.update(st.id, { assignedVehicle: null, assignedDepartureVehicle: null }).catch(() => {});
+        }
+        continue;
+      }
+
       let chosenVs: VehicleZoneState | null = null;
 
-      // 1. High priority: 관리자가 수동/엑셀로 지정한 명시적 차량(assignedVehicle, 등원차량, 호차, 차량) 최우선 보호!
-      const explicitBusStr = (st.assignedVehicle ? st.assignedVehicle.busNumber : null) || parsedRaw['등원차량'] || parsedRaw['호차'] || parsedRaw['차량'];
+      // 1. High priority: 관리자가 수동/엑셀로 지정한 명시적 차량 (등원만/하원만 구분 보존)
+      const explicitBusStr = isAfternoonOnly
+        ? ((st.assignedDepartureVehicle ? st.assignedDepartureVehicle.busNumber : null) || parsedRaw['하원차량'])
+        : ((st.assignedVehicle ? st.assignedVehicle.busNumber : null) || parsedRaw['등원차량'] || parsedRaw['호차'] || parsedRaw['차량']);
       if (explicitBusStr) {
         chosenVs = matchVehicle(explicitBusStr);
       }
 
-      // 2. 명시적 지정이 없는 미배정 원아의 경우에만 기존 차량 폴리곤(구역) 내부 포함 여부 확인
-      if (!chosenVs) {
-        for (const vs of vehicleStates) {
-          if (vs.polygon.length >= 3 && this.isPointInPolygon([sLat, sLng], vs.polygon)) {
-            chosenVs = vs;
-            break;
-          }
-        }
+      // 2. 명시적 지정이 없는 경우 기존 차량 폴리곤 내부 포함 여부 확인
+      if (!chosenVs && insideZoneVs) {
+        chosenVs = insideZoneVs;
       }
 
-      // 3. If still not resolved, assign to nearest vehicle
+      // 3. 반경 이내 & 기존 구역 밖 -> 5km 이내 여유(25명 미만) 차량 탐색 후 확장/배정 (없으면 증차 필요로 미배정 유지)
       if (!chosenVs) {
         let minDist = Infinity;
         for (const vs of vehicleStates) {
+          if (vs.assignedStudents.length >= CAPACITY) continue;
           let dist = Infinity;
           if (vs.polygon.length > 0) {
             for (const pt of vs.polygon) {
@@ -1373,15 +1530,21 @@ export class RoutingService implements OnModuleInit {
           } else if (vs.centroid[0] !== 0) {
             dist = this.getDistanceKm(sLat, sLng, vs.centroid[0], vs.centroid[1]);
           }
-          if (dist < minDist) {
+          if (dist < minDist && dist <= 5.0) {
             minDist = dist;
             chosenVs = vs;
           }
         }
       }
 
+      // 반경 내이지만 5km 이내 여유 차량이 전혀 없는 경우 -> 증차 필요 (배차 해제 상태 유지)
       if (!chosenVs) {
-        chosenVs = vehicleStates[0];
+        if (st.assignedVehicle || st.assignedDepartureVehicle) {
+          st.assignedVehicle = null as any;
+          st.assignedDepartureVehicle = null as any;
+          await this.studentRepository.update(st.id, { assignedVehicle: null, assignedDepartureVehicle: null }).catch(() => {});
+        }
+        continue;
       }
 
       chosenVs.assignedStudents.push(st);
@@ -1389,9 +1552,8 @@ export class RoutingService implements OnModuleInit {
     }
 
     // Capacitated Cluster Balancing:
-    // If a vehicle zone is overcrowded (> 25 students, e.g. 7호차 with 113 students),
+    // If a vehicle zone is overcrowded (> 25 students),
     // prioritize the 25 most clustered students for this vehicle, and distribute surplus to nearby under-capacity vehicles!
-    const CAPACITY = 25;
     for (const vs of vehicleStates) {
       if (vs.assignedStudents.length > CAPACITY) {
         const pts = vs.assignedStudents.map(s => [Number(s.latitude), Number(s.longitude)]);
@@ -1454,19 +1616,47 @@ export class RoutingService implements OnModuleInit {
       await this.vehicleRepository.save(vs.vehicle);
     }
 
-    // Save student assignments and update raw metadata
+    // Save student assignments and update raw metadata (등원만 / 하원만 탑승구분 엄격 보존)
     for (const vs of vehicleStates) {
       for (const st of vs.assignedStudents) {
-        st.assignedVehicle = vs.vehicle;
-
-        // 하원 차량 보존: 이미 지정된 하원 차량이 있으면 그대로 유지, 없을 때만 등원 차량으로 설정
-        if (!st.assignedDepartureVehicle) {
-          if (st.raw && st.raw['하원차량']) {
-            const dMatch = vehicleStates.find(v => v.vehicle.busNumber === st.raw['하원차량'] || String(v.vehicle.id) === String(st.raw['하원차량']));
-            st.assignedDepartureVehicle = dMatch ? dMatch.vehicle : vs.vehicle;
-          } else {
-            st.assignedDepartureVehicle = vs.vehicle;
+        if (!st.raw || typeof st.raw !== 'object') {
+          try {
+            st.raw = typeof st.raw === 'string' ? JSON.parse(st.raw) : {};
+          } catch {
+            st.raw = {};
           }
+        }
+        const bType = this.getEffectiveBoardingType(st, st.raw);
+
+        if (bType === 'MORNING_ONLY') {
+          st.assignedVehicle = vs.vehicle;
+          st.assignedDepartureVehicle = null as any;
+          st.raw['등원차량'] = vs.vehicle.busNumber;
+          st.raw['호차'] = vs.vehicle.busNumber;
+          st.raw['차량'] = vs.vehicle.busNumber;
+          delete st.raw['하원차량'];
+        } else if (bType === 'AFTERNOON_ONLY') {
+          st.assignedVehicle = null as any;
+          st.assignedDepartureVehicle = vs.vehicle;
+          delete st.raw['등원차량'];
+          delete st.raw['호차'];
+          delete st.raw['차량'];
+          st.raw['하원차량'] = vs.vehicle.busNumber;
+        } else {
+          st.assignedVehicle = vs.vehicle;
+          // 하원 차량 보존: 이미 지정된 하원 차량이 있으면 그대로 유지, 없을 때만 등원 차량으로 설정
+          if (!st.assignedDepartureVehicle) {
+            if (st.raw && st.raw['하원차량']) {
+              const dMatch = vehicleStates.find(v => v.vehicle.busNumber === st.raw['하원차량'] || String(v.vehicle.id) === String(st.raw['하원차량']));
+              st.assignedDepartureVehicle = dMatch ? dMatch.vehicle : vs.vehicle;
+            } else {
+              st.assignedDepartureVehicle = vs.vehicle;
+            }
+          }
+          st.raw['등원차량'] = vs.vehicle.busNumber;
+          st.raw['하원차량'] = st.assignedDepartureVehicle?.busNumber || vs.vehicle.busNumber;
+          st.raw['호차'] = vs.vehicle.busNumber;
+          st.raw['차량'] = vs.vehicle.busNumber;
         }
 
         // 정류장/탑승지 명칭에서 과거 엑셀의 하드코딩된 호차 접두사([2호차], (2호차) 등) 자동 정제
@@ -1474,11 +1664,6 @@ export class RoutingService implements OnModuleInit {
         st.dropoffLocation = cleanStopLocationName(st.dropoffLocation);
 
         st.color = vs.vehicle.colorHex;
-        if (!st.raw || typeof st.raw !== 'object') st.raw = {};
-        st.raw['등원차량'] = vs.vehicle.busNumber;
-        st.raw['하원차량'] = st.assignedDepartureVehicle?.busNumber || vs.vehicle.busNumber;
-        st.raw['호차'] = vs.vehicle.busNumber;
-        st.raw['차량'] = vs.vehicle.busNumber;
         if (st.raw['탑승지']) st.raw['탑승지'] = cleanStopLocationName(st.raw['탑승지']);
         if (st.raw['등원지']) st.raw['등원지'] = cleanStopLocationName(st.raw['등원지']);
         if (st.raw['하차지']) st.raw['하차지'] = cleanStopLocationName(st.raw['하차지']);
@@ -1490,12 +1675,13 @@ export class RoutingService implements OnModuleInit {
         }
         await this.studentRepository.save(st);
 
-        // Update schedule assignedVehicleId (등원: vs.vehicle, 하원: st.assignedDepartureVehicle)
+        // Update schedule assignedVehicleId (등원만/하원만 정확히 분리 반영)
+        const inVehId = st.assignedVehicle ? st.assignedVehicle.id : null;
         await this.studentRepository.query(
           `UPDATE student_schedules SET "assignedVehicleId" = $1 WHERE "studentId" = $2 AND "type" = 'BOARDING'`,
-          [vs.vehicle.id, st.id]
+          [inVehId, st.id]
         ).catch(() => {});
-        const outVehId = st.assignedDepartureVehicle ? st.assignedDepartureVehicle.id : vs.vehicle.id;
+        const outVehId = st.assignedDepartureVehicle ? st.assignedDepartureVehicle.id : null;
         await this.studentRepository.query(
           `UPDATE student_schedules SET "assignedVehicleId" = $1 WHERE "studentId" = $2 AND "type" = 'ALIGHTING'`,
           [outVehId, st.id]
@@ -2305,10 +2491,62 @@ export class RoutingService implements OnModuleInit {
     return output;
   }
 
-  // Generates dedicated, realistic, large zones for all vehicles that:
-  // 1. Cover extensive neighborhood service sectors (~2.5km to ~5.0km span)
-  // 2. Meet seamlessly at shared borders (서로 맞닿아 있음)
-  // 3. Strictly never overlap (침범 0%)
+  private segmentsIntersect(
+    a1: [number, number],
+    a2: [number, number],
+    b1: [number, number],
+    b2: [number, number],
+  ): boolean {
+    const ccw = (p1: [number, number], p2: [number, number], p3: [number, number]) =>
+      (p3[0] - p1[0]) * (p2[1] - p1[1]) > (p2[0] - p1[0]) * (p3[1] - p1[1]);
+    return ccw(a1, b1, b2) !== ccw(a2, b1, b2) && ccw(a1, a2, b1) !== ccw(a1, a2, b2);
+  }
+
+  private doPolygonsOverlap(polyA: [number, number][], polyB: [number, number][]): boolean {
+    if (!polyA || polyA.length < 3 || !polyB || polyB.length < 3) return false;
+
+    // 1. Fast bounding-box reject
+    let minLatA = Infinity, maxLatA = -Infinity, minLngA = Infinity, maxLngA = -Infinity;
+    for (const p of polyA) {
+      if (p[0] < minLatA) minLatA = p[0];
+      if (p[0] > maxLatA) maxLatA = p[0];
+      if (p[1] < minLngA) minLngA = p[1];
+      if (p[1] > maxLngA) maxLngA = p[1];
+    }
+    let minLatB = Infinity, maxLatB = -Infinity, minLngB = Infinity, maxLngB = -Infinity;
+    for (const p of polyB) {
+      if (p[0] < minLatB) minLatB = p[0];
+      if (p[0] > maxLatB) maxLatB = p[0];
+      if (p[1] < minLngB) minLngB = p[1];
+      if (p[1] > maxLngB) maxLngB = p[1];
+    }
+    if (maxLatA < minLatB || maxLatB < minLatA || maxLngA < minLngB || maxLngB < minLngA) {
+      return false;
+    }
+
+    // 2. Any vertex of A inside B or vertex of B inside A
+    for (const p of polyA) {
+      if (this.isPointInPolygon(p, polyB)) return true;
+    }
+    for (const p of polyB) {
+      if (this.isPointInPolygon(p, polyA)) return true;
+    }
+
+    // 3. Any edge intersection
+    for (let i = 0; i < polyA.length; i++) {
+      const a1 = polyA[i];
+      const a2 = polyA[(i + 1) % polyA.length];
+      for (let j = 0; j < polyB.length; j++) {
+        const b1 = polyB[j];
+        const b2 = polyB[(j + 1) % polyB.length];
+        if (this.segmentsIntersect(a1, a2, b1, b2)) return true;
+      }
+    }
+    return false;
+  }
+
+  // Generates dedicated, realistic, non-overlapping zones for all vehicles:
+  // Only clips when two vehicle polygons ACTUALLY overlap so non-overlapping zones never cut off their own students!
   private partitionVehicleZones(vehiclePointsList: [number, number][][], bufferKm: number = 1.8): [number, number][][] {
     const n = vehiclePointsList.length;
     if (n === 0) return [];
@@ -2330,8 +2568,7 @@ export class RoutingService implements OnModuleInit {
       : 37.8;
     const cosLat = Math.cos((avgLat * Math.PI) / 180);
 
-    // 2. Generate tight polygon around each vehicle's actual student stops (default buffer 0.25km)
-    // Connecting actual student stops tightly without ballooning into empty terrain where no one rides
+    // 2. Generate tight polygon around each vehicle's actual student stops
     const initialPolygons = vehiclePointsList.map((pts, idx) => {
       if (!pts || pts.length === 0) {
         if (centroids[idx]) return this.generateZonePolygon([centroids[idx]!], bufferKm);
@@ -2340,10 +2577,8 @@ export class RoutingService implements OnModuleInit {
       return this.generateZonePolygon(pts, bufferKm);
     });
 
-    // 3. Clip ONLY where adjacent vehicle polygons overlap along their shared bisector line
-    // Mathematically guarantees:
-    // - ZERO overlap between any two vehicle zones (interiors are disjoint)
-    // - Adjacent zones TOUCH seamlessly along shared borderlines
+    // 3. Clip ONLY when two vehicle polygons actually overlap!
+    // Prevents non-overlapping neighboring vehicles (e.g. 7호차 vs 8호차) from cutting off outer stops like 강시은.
     const clippedPolygons: [number, number][][] = [];
     for (let i = 0; i < n; i++) {
       let poly = [...initialPolygons[i]];
@@ -2356,10 +2591,17 @@ export class RoutingService implements OnModuleInit {
       for (let j = 0; j < n; j++) {
         if (i === j) continue;
         const c2 = centroids[j];
-        if (!c2) continue;
+        const otherPoly = initialPolygons[j];
+        if (!c2 || !otherPoly || otherPoly.length < 3) continue;
 
-        poly = this.clipPolygonWithHalfPlane(poly, c1, c2, cosLat);
-        if (poly.length < 3) break;
+        if (!this.doPolygonsOverlap(poly, otherPoly)) {
+          continue;
+        }
+
+        const nextPoly = this.clipPolygonWithHalfPlane(poly, c1, c2, cosLat);
+        if (nextPoly.length >= 3) {
+          poly = nextPoly;
+        }
       }
 
       clippedPolygons.push(this.computeConvexHull(poly));
@@ -2724,9 +2966,26 @@ export class RoutingService implements OnModuleInit {
     }
 
     if (data.address !== undefined) {
+      const prevAddress = String(student.address || '').trim();
+      const prevStop = this.normalizeStopKey(student.boardingLocation);
       const trimmedAddress = String(data.address || '').trim();
+      const nextStopRaw = String(data.boardingLocation || data.inLocation || trimmedAddress).trim();
+      const nextStopNorm = this.normalizeStopKey(nextStopRaw);
+      const hasExistingValidCoords =
+        student.latitude !== null &&
+        student.latitude !== undefined &&
+        student.longitude !== null &&
+        student.longitude !== undefined &&
+        Number.isFinite(Number(student.latitude)) &&
+        Number.isFinite(Number(student.longitude)) &&
+        !(Number(student.latitude) === 0 && Number(student.longitude) === 0);
+      const locationUnchanged =
+        hasExistingValidCoords &&
+        trimmedAddress === prevAddress &&
+        (!nextStopNorm || !prevStop || nextStopNorm === prevStop);
+
       student.address = trimmedAddress;
-      student.boardingLocation = String(data.boardingLocation || data.inLocation || trimmedAddress).trim();
+      student.boardingLocation = nextStopRaw;
       parsedRaw['도로명주소'] = trimmedAddress;
       parsedRaw['주소'] = trimmedAddress;
       parsedRaw['등원지'] = student.boardingLocation;
@@ -2735,13 +2994,19 @@ export class RoutingService implements OnModuleInit {
       const providedLat = data.lat !== undefined && data.lat !== null && !isNaN(parseFloat(data.lat)) ? parseFloat(data.lat) : undefined;
       const providedLng = data.lng !== undefined && data.lng !== null && !isNaN(parseFloat(data.lng)) ? parseFloat(data.lng) : undefined;
 
-      if (providedLat !== undefined && providedLng !== undefined) {
+      if (providedLat !== undefined && providedLng !== undefined && !(providedLat === 0 && providedLng === 0)) {
         student.latitude = providedLat;
         student.longitude = providedLng;
         delete parsedRaw['주소입력필요'];
         delete parsedRaw['실패주소'];
+      } else if (locationUnchanged) {
+        // 주소 및 탑승지가 변경되지 않았다면 기존 좌표를 그대로 유지 (동일 정류장 원아 간 좌표 이탈 방지)
+        delete parsedRaw['주소입력필요'];
+        delete parsedRaw['실패주소'];
       } else if (trimmedAddress) {
-        const coords = await this.geocodeAddress(trimmedAddress);
+        // 동일 정류장/주소를 사용하는 기존 원아의 좌표가 있으면 동일 좌표 재사용
+        const sharedCoords = await this.findSharedStopCoords(academy.id, trimmedAddress, nextStopRaw, student.id);
+        const coords = sharedCoords || (await this.geocodeAddress(trimmedAddress));
         if (coords) {
           student.latitude = coords.lat;
           student.longitude = coords.lng;
@@ -2915,18 +3180,42 @@ export class RoutingService implements OnModuleInit {
     student.raw = parsedRaw;
     await this.studentRepository.save(student);
 
-    // If student now has valid coordinates, auto-expand vehicle zone!
-    if (student.latitude && student.longitude && !student.isNotRiding) {
-      try {
-        await this.expandZonesToStudents(academy.id, userId);
-        // Preserve admin's explicit vehicle assignment if expandZonesToStudents altered it
-        if (explicitVehicle) {
-          student.assignedVehicle = explicitVehicle;
-          if (explicitDepVehicle) student.assignedDepartureVehicle = explicitDepVehicle;
-          await this.studentRepository.save(student);
+    // 수동 구역 편집 저장(skipZoneExpansion: true) 시에는 원장이 직접 그린 폴리곤을 보존하기 위해 자동 재계산을 건너뜀
+    if (!data.skipZoneExpansion && student.latitude && student.longitude && !student.isNotRiding) {
+      const academyVehicles = await this.vehicleRepository.find({ where: { academy: { id: academy.id } } });
+      const radiusCheck = this.isOutsideAcademyRadiusAndZones(
+        Number(student.latitude),
+        Number(student.longitude),
+        academy,
+        academyVehicles,
+      );
+
+      // 학원 반경 밖 + 모든 기존 차량 구역 밖 -> 수동 구역 확장 전까지 자동 확장하지 않고 구역 외 미배정 유지
+      if (radiusCheck.isOutside && !explicitVehicle && !explicitDepVehicle) {
+        student.assignedVehicle = null as any;
+        student.assignedDepartureVehicle = null as any;
+        await this.studentRepository.save(student);
+      } else if (!radiusCheck.isOutside || radiusCheck.isInsideExistingZone || explicitVehicle || explicitDepVehicle) {
+        try {
+          await this.expandZonesToStudents(academy.id, userId);
+          // Preserve admin's explicit vehicle assignment (등원만/하원만 구분 유지)
+          const bTypeAfter = this.getEffectiveBoardingType(student, parsedRaw);
+          if (bTypeAfter === 'MORNING_ONLY' && explicitVehicle) {
+            student.assignedVehicle = explicitVehicle;
+            student.assignedDepartureVehicle = null as any;
+            await this.studentRepository.save(student);
+          } else if (bTypeAfter === 'AFTERNOON_ONLY' && explicitDepVehicle) {
+            student.assignedVehicle = null as any;
+            student.assignedDepartureVehicle = explicitDepVehicle;
+            await this.studentRepository.save(student);
+          } else if (explicitVehicle || explicitDepVehicle) {
+            if (explicitVehicle) student.assignedVehicle = explicitVehicle;
+            if (explicitDepVehicle) student.assignedDepartureVehicle = explicitDepVehicle;
+            await this.studentRepository.save(student);
+          }
+        } catch (e: any) {
+          console.warn('Auto zone expansion on student update:', e?.message || e);
         }
-      } catch (e: any) {
-        console.warn('Auto zone expansion on student update:', e?.message || e);
       }
     }
 
@@ -2944,13 +3233,31 @@ export class RoutingService implements OnModuleInit {
 
     let lat = studentData.lat !== undefined && studentData.lat !== null && !isNaN(parseFloat(studentData.lat)) ? parseFloat(studentData.lat) : undefined;
     let lng = studentData.lng !== undefined && studentData.lng !== null && !isNaN(parseFloat(studentData.lng)) ? parseFloat(studentData.lng) : undefined;
+    if (lat === 0 && lng === 0) {
+      lat = undefined;
+      lng = undefined;
+    }
 
     if ((lat === undefined || lng === undefined) && (studentData.boardingLocation || studentData.inLocation || studentData.address)) {
-      const targetLoc = (studentData.boardingLocation || studentData.inLocation || studentData.address);
-      const coords = await this.geocodeAddress(targetLoc) || (studentData.address && studentData.address !== targetLoc ? await this.geocodeAddress(studentData.address) : null);
-      if (coords) {
-        lat = coords.lat;
-        lng = coords.lng;
+      const sharedCoords = await this.findSharedStopCoords(
+        academy.id,
+        studentData.address,
+        studentData.boardingLocation || studentData.inLocation,
+      );
+      if (sharedCoords) {
+        lat = sharedCoords.lat;
+        lng = sharedCoords.lng;
+      } else {
+        // 도로명 주소 우선 지오코딩 (정류장 별칭 문자열로 인한 좌표 이탈 방지)
+        const primaryAddr = studentData.address || studentData.boardingLocation || studentData.inLocation;
+        const fallbackAddr = studentData.boardingLocation || studentData.inLocation;
+        const coords =
+          (primaryAddr ? await this.geocodeAddress(primaryAddr) : null) ||
+          (fallbackAddr && fallbackAddr !== primaryAddr ? await this.geocodeAddress(fallbackAddr) : null);
+        if (coords) {
+          lat = coords.lat;
+          lng = coords.lng;
+        }
       }
     }
 
@@ -2958,37 +3265,56 @@ export class RoutingService implements OnModuleInit {
       where: { academy: { id: academy.id } } 
     });
 
+    const bTypeInput = String(studentData.boardingType || studentData.raw?.['탑승구분'] || '').trim().toUpperCase();
+    const isNotRidingInput = Boolean(
+      studentData.isNotRiding ||
+      bTypeInput === 'NONE' ||
+      studentData.raw?.['미탑승'] ||
+      studentData.raw?.['차량미탑승']
+    );
+    const isMorningOnlyInput = bTypeInput === 'MORNING_ONLY';
+    const isAfternoonOnlyInput = bTypeInput === 'AFTERNOON_ONLY';
+
+    // 반경(operatingRadiusKm) 및 기존 구역 포함 여부 체크
+    const radiusStatus =
+      lat !== undefined && lng !== undefined
+        ? this.isOutsideAcademyRadiusAndZones(lat, lng, academy, vehicles)
+        : { isOutside: false, isInsideExistingZone: false, matchedVehicle: null, distKm: 0, radiusKm: Number(academy.operatingRadiusKm) || 6.0 };
+
     let vehicle: Vehicle | null = null;
-    if (studentData.assignedBusId) {
+    if (!isNotRidingInput && !isAfternoonOnlyInput && studentData.assignedBusId) {
       vehicle = vehicles.find(v => v.id === Number(studentData.assignedBusId)) || null;
     }
 
-    // Auto-assign to nearest vehicle if not explicitly selected
-    if (!vehicle && lat !== undefined && lng !== undefined && vehicles.length > 0) {
-      // 1. Check if inside any existing vehicle polygon
-      for (const v of vehicles) {
-        let pts: [number, number][] = [];
-        try {
-          pts = typeof v.polygonCoordinates === 'string' ? JSON.parse(v.polygonCoordinates) : (v.polygonCoordinates || []);
-        } catch (e) {}
-        if (Array.isArray(pts) && pts.length >= 3 && this.isPointInPolygon([lat, lng], pts)) {
-          vehicle = v;
-          break;
+    // 반경 내(또는 이미 확장된 구역 내)인 경우에만 자동 차량 매핑 (5km 이내 + 정원 25명 미만)
+    // 반경 밖 + 모든 기존 구역 밖이면 자동 배정/자동 확장하지 않고 구역 외 미배정(null)으로 둠
+    if (!isNotRidingInput && !isAfternoonOnlyInput && !vehicle && lat !== undefined && lng !== undefined && vehicles.length > 0 && !radiusStatus.isOutside) {
+      const existingStudents = await this.studentRepository.find({
+        where: { academy: { id: academy.id } },
+        relations: { assignedVehicle: true },
+      });
+      const countBusRiders = (vid: number) =>
+        existingStudents.filter(s => !s.isNotRiding && s.assignedVehicle?.id === vid).length;
+
+      // 1. 기존 구역 내부에 포함된 경우 해당 차량 확인 (정원 여유 있을 때만)
+      if (radiusStatus.matchedVehicle) {
+        const cap = Number(radiusStatus.matchedVehicle.capacity) || 25;
+        if (countBusRiders(radiusStatus.matchedVehicle.id) < cap) {
+          vehicle = radiusStatus.matchedVehicle;
         }
       }
 
-      // 2. Fallback: find closest vehicle by distance to its polygon/route points
+      // 2. 구역 밖이지만 학원 반경 이내: 5km 이내 여유(정원 미만) 차량 중 가장 가까운 차량 선택 (없으면 증차 필요로 null 유지)
       if (!vehicle) {
         let minDistance = Infinity;
         for (const v of vehicles) {
-          let pts: [number, number][] = [];
-          try {
-            pts = typeof v.polygonCoordinates === 'string' ? JSON.parse(v.polygonCoordinates) : (v.polygonCoordinates || []);
-          } catch (e) {}
-          if (Array.isArray(pts) && pts.length > 0) {
+          const cap = Number(v.capacity) || 25;
+          if (countBusRiders(v.id) >= cap) continue;
+          const pts = this.parseVehiclePolygon(v.polygonCoordinates);
+          if (pts.length > 0) {
             for (const pt of pts) {
               const dist = this.getDistanceKm(lat, lng, pt[0], pt[1]);
-              if (dist < minDistance) {
+              if (dist < minDistance && dist <= 5.0) {
                 minDistance = dist;
                 vehicle = v;
               }
@@ -2996,27 +3322,13 @@ export class RoutingService implements OnModuleInit {
           }
         }
       }
-
-      // 3. Fallback: first vehicle
-      if (!vehicle && vehicles.length > 0) {
-        vehicle = vehicles[0];
-      }
     }
 
     // AUTO-EXPAND VEHICLE ZONE:
-    // Expand assigned vehicle's polygon to encompass the new student's location
-    // IMPORTANT: Never anchor or connect zones to the central kindergarten!
+    // 반경 밖 & 구역 밖 원아는 수동 구역 확장 전까지 자동 확장하지 않음!
     let zoneExpanded = false;
-    if (vehicle && lat !== undefined && lng !== undefined) {
-      let existingPoints: [number, number][] = [];
-      try {
-        const rawPts = typeof vehicle.polygonCoordinates === 'string' 
-          ? JSON.parse(vehicle.polygonCoordinates) 
-          : vehicle.polygonCoordinates;
-        if (Array.isArray(rawPts)) {
-          existingPoints = rawPts.filter(p => Array.isArray(p) && p.length >= 2 && !isNaN(p[0]) && !isNaN(p[1])) as [number, number][];
-        }
-      } catch (e) {}
+    if (!isNotRidingInput && vehicle && lat !== undefined && lng !== undefined && (!radiusStatus.isOutside || radiusStatus.isInsideExistingZone)) {
+      let existingPoints: [number, number][] = this.parseVehiclePolygon(vehicle.polygonCoordinates);
 
       const acadLat = parseFloat(academy.latitude);
       const acadLng = parseFloat(academy.longitude);
@@ -3113,16 +3425,29 @@ export class RoutingService implements OnModuleInit {
       raw['알레르기'] = studentData.allergies;
     }
     let depVehicle: Vehicle | null = null;
-    if (studentData.assignedDepartureBusId) {
-      depVehicle = vehicles.find(v => v.id === Number(studentData.assignedDepartureBusId)) || null;
+    if (!isNotRidingInput && !isMorningOnlyInput) {
+      if (studentData.assignedDepartureBusId) {
+        depVehicle = vehicles.find(v => v.id === Number(studentData.assignedDepartureBusId)) || null;
+      } else if (isAfternoonOnlyInput && !radiusStatus.isOutside && radiusStatus.matchedVehicle) {
+        depVehicle = radiusStatus.matchedVehicle;
+      } else if (!isAfternoonOnlyInput) {
+        depVehicle = vehicle;
+      }
     }
-    const isNotRiding = Boolean(studentData.isNotRiding || raw['미탑승'] || raw['차량미탑승']);
+    const isNotRiding = isNotRidingInput;
     const dropoffLocation = studentData.dropoffLocation || studentData.outLocation || raw['하차지'] || raw['하원지'] || '';
     const cName = String(studentData.className || (raw && (raw['반명'] || raw['반'] || raw['학급'] || raw['className'])) || '').trim();
     if (raw) {
       raw['반명'] = cName;
       raw['반'] = cName;
       raw['className'] = cName;
+      if (bTypeInput) raw['탑승구분'] = bTypeInput;
+      if (isMorningOnlyInput) delete raw['하원차량'];
+      if (isAfternoonOnlyInput) {
+        delete raw['등원차량'];
+        delete raw['호차'];
+        delete raw['차량'];
+      }
     }
 
     const student = this.studentRepository.create({
@@ -3137,14 +3462,14 @@ export class RoutingService implements OnModuleInit {
       isNotRiding,
       allergies: studentData.allergies || studentData.raw?.['알레르기'] || '',
       raw,
-      assignedVehicle: isNotRiding ? undefined : (vehicle || undefined),
-      assignedDepartureVehicle: isNotRiding ? undefined : (depVehicle || undefined),
+      assignedVehicle: (isNotRiding || isAfternoonOnlyInput) ? undefined : (vehicle || undefined),
+      assignedDepartureVehicle: (isNotRiding || isMorningOnlyInput) ? undefined : (depVehicle || undefined),
       academy
     });
 
     const saved = await this.studentRepository.save(student);
 
-    if (lat !== undefined && lng !== undefined) {
+    if (!isNotRiding && (vehicle || depVehicle) && lat !== undefined && lng !== undefined && (!radiusStatus.isOutside || radiusStatus.isInsideExistingZone)) {
       try {
         await this.expandZonesToStudents(academy.id, userId);
         zoneExpanded = true;

@@ -124,6 +124,17 @@ export class RoutingController {
     return this.routingService.setupAcademy(body, academyId, userId);
   }
 
+  @Post('academy/radius')
+  async updateAcademyRadius(
+    @Req() req: any,
+    @Body() body: { operatingRadiusKm: number; academyId?: number },
+    @Headers('x-academy-id') academyIdHeader?: string,
+    @Headers('x-user-id') userIdHeader?: string,
+  ) {
+    const { academyId, userId } = this.resolveAcademyContext(req, body?.academyId || academyIdHeader, userIdHeader);
+    return this.routingService.updateAcademyRadius(Number(body?.operatingRadiusKm), academyId, userId);
+  }
+
   @Post('absence')
   async createAbsence(@Body() body: { studentId: number, startDate: string, endDate: string }) {
     return this.routingService.createAbsence(body);
