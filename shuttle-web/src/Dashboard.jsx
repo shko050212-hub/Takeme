@@ -1312,16 +1312,26 @@ export default function Dashboard({ initialEducationLevel } = {}) {
 
     if (targetAcademyId) {
       if (radiusSaveTimerRef.current) clearTimeout(radiusSaveTimerRef.current);
-      radiusSaveTimerRef.current = setTimeout(() => {
-        fetch(`${API_BASE_URL}/routing/academy/radius`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-academy-id': String(targetAcademyId),
-          },
-          body: JSON.stringify({ operatingRadiusKm: num, academyId: targetAcademyId }),
-        }).catch(err => console.error('Failed to save academy radius to DB:', err));
-      }, 300);
+      radiusSaveTimerRef.current = setTimeout(async () => {
+        try {
+          const res = await fetch(`${API_BASE_URL}/routing/academy/radius`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-academy-id': String(targetAcademyId),
+            },
+            body: JSON.stringify({ operatingRadiusKm: num, academyId: targetAcademyId }),
+          });
+          if (res.ok) {
+            const data = await res.json().catch(() => ({}));
+            if (data?.autoExpanded) {
+              await loadInitialState(targetAcademyId, { silent: true });
+            }
+          }
+        } catch (err) {
+          console.error('Failed to save academy radius to DB:', err);
+        }
+      }, 450);
     }
   };
 
@@ -5028,11 +5038,11 @@ const parseKindergartenExcelSheet = (sheet) => {
         assignedDepartureBus?.name ||
         (resData.student?.assignedBusId ? buses.find(b => b.id === resData.student.assignedBusId)?.name : '');
       const busInfo = isNone
-        ? '[셔틀 미탑승] 도보/자차 등하원으로 저장되었습니다.'
+        ? '[셔틀 미탑승] 도보/자차 등하원으로 저장되었으며, 기존 차량 구역이 남은 탑승 원아 기준으로 자동 조정되었습니다.'
         : busName
         ? `[${busName}]에 배정되었으며, 차량 운행 구역이 원아 위치까지 반영되었습니다!`
         : isOutsideRadiusUnassigned
-        ? `[구역 외 미배정] 학원 반경 ${academyRadiusKm}km 밖이며 기존 구역에 미포함되어 대기 상태로 저장되었습니다.\n수동으로 구역을 원아 위치까지 확장하면 자동으로 배정됩니다.`
+        ? `[구역 외 미배정] 학원 반경 ${academyRadiusKm}km 밖이며 기존 구역에 미포함되어 구역 확장 없이 대기 상태로 저장되었습니다.\n학원 반경을 확장하거나 수동으로 구역을 원아 위치까지 확장하면 배정됩니다.`
         : '[증차 필요 / 미배정] 주변 5km 내 여유 차량이 없어 미배정 상태로 등록되었습니다.';
       alert(
         editingStudentId

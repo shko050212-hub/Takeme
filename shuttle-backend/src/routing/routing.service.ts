@@ -1152,12 +1152,135 @@ export class RoutingService implements OnModuleInit {
     if (!academy) {
       throw new BadRequestException('유치원 정보를 찾을 수 없습니다.');
     }
+    const prevRadius = Number(academy.operatingRadiusKm) > 0 ? Number(academy.operatingRadiusKm) : 6.0;
     const parsed = Number(operatingRadiusKm);
     const num = Number.isFinite(parsed) ? Math.max(0.5, Math.min(50, parsed)) : 6.0;
     academy.operatingRadiusKm = num;
     await this.academyRepository.save(academy);
+
+    // 반경이 확장되었을 때: 기존에 '구역 외 미배정'으로 대기하던 탑승 원아 중 새 반경 안에 들어온 원아가 있으면 자동 구역 확장·배정
+    let autoExpanded = false;
+    if (num > prevRadius) {
+      const acadLat = parseFloat(academy.latitude);
+      const acadLng = parseFloat(academy.longitude);
+      if (!isNaN(acadLat) && !isNaN(acadLng)) {
+        const academyStudents = await this.studentRepository.find({
+          where: { academy: { id: academy.id } },
+          relations: { assignedVehicle: true, assignedDepartureVehicle: true },
+        });
+        const newlyInRadiusUnassigned = academyStudents.some(st => {
+          let rawObj: any = {};
+          try {
+            rawObj = typeof st.raw === 'string' ? JSON.parse(st.raw) : (st.raw || {});
+          } catch {}
+          if (st.isNotRiding || this.getEffectiveBoardingType(st, rawObj) === 'NONE') return false;
+          if (st.assignedVehicle || st.assignedDepartureVehicle) return false;
+          const sLat = Number(st.latitude);
+          const sLng = Number(st.longitude);
+          if (!Number.isFinite(sLat) || !Number.isFinite(sLng) || (sLat === 0 && sLng === 0)) return false;
+          const dist = this.getDistanceKm(acadLat, acadLng, sLat, sLng);
+          return dist <= num;
+        });
+        if (newlyInRadiusUnassigned) {
+          try {
+            await this.expandZonesToStudents(academy.id, userId);
+            autoExpanded = true;
+          } catch (e: any) {
+            console.warn('[updateAcademyRadius] Auto expand zones error:', e?.message || e);
+          }
+        }
+      }
+    }
+
     this.notifyRouteUpdated(academy.id);
-    return { success: true, academyId: academy.id, operatingRadiusKm: num };
+    return { success: true, academyId: academy.id, operatingRadiusKm: num, autoExpanded };
+  }
+
+  /**
+   * 특정 차량(들)의 구역 폴리곤을 현재 남아 있는 실제 탑승 원아 좌표 기준으로 자동 축소합니다.
+   * - 남은 탑승 원아가 0명(전원 미탑승)이면 해당 차량의 구역 폴리곤을 제거(null)합니다.
+   * - 다른 호차의 구역은 건드리지 않으며, 인접 호차와 실제로 겹치는 경우에만 클리핑합니다.
+   */
+  private async shrinkVehicleZonesForVehicles(vehicleIds: number[], academy: Academy) {
+    const targetIds = Array.from(new Set(vehicleIds.map(Number).filter(id => Number.isFinite(id) && id > 0)));
+    if (targetIds.length === 0 || !academy?.id) return;
+
+    const vehicles = await this.vehicleRepository.find({
+      where: { academy: { id: academy.id } },
+      order: { id: 'ASC' },
+    });
+    if (vehicles.length === 0) return;
+
+    const allStudents = await this.studentRepository.find({
+      where: { academy: { id: academy.id } },
+      relations: { assignedVehicle: true, assignedDepartureVehicle: true },
+    });
+
+    const vehiclePolyMap = new Map<number, [number, number][]>();
+    const vehicleCentroidMap = new Map<number, [number, number]>();
+    for (const v of vehicles) {
+      const poly = this.parseVehiclePolygon(v.polygonCoordinates);
+      vehiclePolyMap.set(v.id, poly);
+      if (poly.length > 0) {
+        const avgLat = poly.reduce((s, p) => s + p[0], 0) / poly.length;
+        const avgLng = poly.reduce((s, p) => s + p[1], 0) / poly.length;
+        vehicleCentroidMap.set(v.id, [avgLat, avgLng]);
+      }
+    }
+
+    const avgAcademyLat = parseFloat(academy.latitude) || 37.8;
+    const cosLat = Math.cos((avgAcademyLat * Math.PI) / 180);
+
+    for (const vid of targetIds) {
+      const targetVehicle = vehicles.find(v => v.id === vid);
+      if (!targetVehicle) continue;
+
+      const remainingPoints: [number, number][] = [];
+      for (const st of allStudents) {
+        let rawObj: any = {};
+        try {
+          rawObj = typeof st.raw === 'string' ? JSON.parse(st.raw) : (st.raw || {});
+        } catch {}
+        if (st.isNotRiding || this.getEffectiveBoardingType(st, rawObj) === 'NONE') continue;
+        if (st.assignedVehicle?.id !== vid && st.assignedDepartureVehicle?.id !== vid) continue;
+        const sLat = Number(st.latitude);
+        const sLng = Number(st.longitude);
+        if (!Number.isFinite(sLat) || !Number.isFinite(sLng) || (sLat === 0 && sLng === 0)) continue;
+        remainingPoints.push([sLat, sLng]);
+      }
+
+      if (remainingPoints.length === 0) {
+        // 해당 차량의 모든 원아가 미탑승 전환/삭제되면 구역 제거
+        targetVehicle.polygonCoordinates = null;
+        await this.vehicleRepository.save(targetVehicle);
+        vehiclePolyMap.set(vid, []);
+        continue;
+      }
+
+      let newPoly = this.generateZonePolygon(remainingPoints, 0.25);
+      const c1: [number, number] = [
+        remainingPoints.reduce((s, p) => s + p[0], 0) / remainingPoints.length,
+        remainingPoints.reduce((s, p) => s + p[1], 0) / remainingPoints.length,
+      ];
+
+      for (const other of vehicles) {
+        if (other.id === vid) continue;
+        const otherPoly = vehiclePolyMap.get(other.id) || [];
+        const c2 = vehicleCentroidMap.get(other.id);
+        if (otherPoly.length < 3 || !c2) continue;
+        if (!this.doPolygonsOverlap(newPoly, otherPoly)) continue;
+        const clipped = this.clipPolygonWithHalfPlane(newPoly, c1, c2, cosLat);
+        if (clipped.length >= 3) {
+          newPoly = clipped;
+        }
+      }
+
+      const finalPoly = this.computeConvexHull(newPoly);
+      targetVehicle.polygonCoordinates = finalPoly.length >= 3 ? finalPoly : null;
+      await this.vehicleRepository.save(targetVehicle);
+      vehiclePolyMap.set(vid, finalPoly);
+      vehicleCentroidMap.set(vid, c1);
+    }
   }
 
   private normalizeStopKey(val?: string | null): string {
@@ -3541,6 +3664,11 @@ export class RoutingService implements OnModuleInit {
       }
     }
 
+    // 수정 전 기존 배정 차량 기록 (미탑승 전환/차량 변경 시 기존 구역 자동 축소 대상)
+    const prevVehicleIds = new Set<number>();
+    if (student.assignedVehicle?.id) prevVehicleIds.add(student.assignedVehicle.id);
+    if (student.assignedDepartureVehicle?.id) prevVehicleIds.add(student.assignedDepartureVehicle.id);
+
     if (data.name !== undefined) {
       const cleanName = String(data.name).trim();
       student.name = cleanName;
@@ -3786,40 +3914,97 @@ export class RoutingService implements OnModuleInit {
     await this.studentRepository.save(student);
 
     // 수동 구역 편집 저장(skipZoneExpansion: true) 시에는 원장이 직접 그린 폴리곤을 보존하기 위해 자동 재계산을 건너뜀
-    if (!data.skipZoneExpansion && student.latitude && student.longitude && !student.isNotRiding) {
-      const academyVehicles = await this.vehicleRepository.find({ where: { academy: { id: academy.id } } });
-      const radiusCheck = this.isOutsideAcademyRadiusAndZones(
-        Number(student.latitude),
-        Number(student.longitude),
-        academy,
-        academyVehicles,
-      );
-
-      // 학원 반경 밖 + 모든 기존 차량 구역 밖 -> 수동 구역 확장 전까지 자동 확장하지 않고 구역 외 미배정 유지
-      if (radiusCheck.isOutside && !explicitVehicle && !explicitDepVehicle) {
+    if (!data.skipZoneExpansion) {
+      if (student.isNotRiding) {
+        // 영구 미탑승 전환 시 차량 배정 해제 및 기존 차량 구역 자동 축소 (전원 미탑승 시 구역 제거)
         student.assignedVehicle = null as any;
         student.assignedDepartureVehicle = null as any;
+        delete parsedRaw['등원차량'];
+        delete parsedRaw['하원차량'];
+        delete parsedRaw['호차'];
+        delete parsedRaw['차량'];
+        student.raw = parsedRaw;
         await this.studentRepository.save(student);
-      } else if (!radiusCheck.isOutside || radiusCheck.isInsideExistingZone || explicitVehicle || explicitDepVehicle) {
-        try {
-          await this.expandZonesToStudents(academy.id, userId);
-          // Preserve admin's explicit vehicle assignment (등원만/하원만 구분 유지)
-          const bTypeAfter = this.getEffectiveBoardingType(student, parsedRaw);
-          if (bTypeAfter === 'MORNING_ONLY' && explicitVehicle) {
-            student.assignedVehicle = explicitVehicle;
-            student.assignedDepartureVehicle = null as any;
-            await this.studentRepository.save(student);
-          } else if (bTypeAfter === 'AFTERNOON_ONLY' && explicitDepVehicle) {
-            student.assignedVehicle = null as any;
-            student.assignedDepartureVehicle = explicitDepVehicle;
-            await this.studentRepository.save(student);
-          } else if (explicitVehicle || explicitDepVehicle) {
-            if (explicitVehicle) student.assignedVehicle = explicitVehicle;
-            if (explicitDepVehicle) student.assignedDepartureVehicle = explicitDepVehicle;
-            await this.studentRepository.save(student);
+        if (prevVehicleIds.size > 0) {
+          await this.shrinkVehicleZonesForVehicles(Array.from(prevVehicleIds), academy).catch((e: any) => {
+            console.warn('Auto zone shrink on non-riding toggle:', e?.message || e);
+          });
+        }
+      } else if (student.latitude && student.longitude) {
+        const academyVehicles = await this.vehicleRepository.find({ where: { academy: { id: academy.id } } });
+        const radiusCheck = this.isOutsideAcademyRadiusAndZones(
+          Number(student.latitude),
+          Number(student.longitude),
+          academy,
+          academyVehicles,
+        );
+
+        // 1) 학원 반경 밖 + 모든 기존 차량 구역 밖 -> 절대 구역 자동 확장하지 않고 '구역 외 미배정'으로 분리!
+        if (radiusCheck.isOutside) {
+          student.assignedVehicle = null as any;
+          student.assignedDepartureVehicle = null as any;
+          delete parsedRaw['등원차량'];
+          delete parsedRaw['하원차량'];
+          delete parsedRaw['호차'];
+          delete parsedRaw['차량'];
+          student.raw = parsedRaw;
+          await this.studentRepository.save(student);
+          if (prevVehicleIds.size > 0) {
+            await this.shrinkVehicleZonesForVehicles(Array.from(prevVehicleIds), academy).catch(() => {});
           }
-        } catch (e: any) {
-          console.warn('Auto zone expansion on student update:', e?.message || e);
+        } else if (radiusCheck.isInsideExistingZone) {
+          // 2) 기존 차량 구역 내부 -> 구역 재확장 없이 해당 구역 차량 유지/배정 (타 차량에서 이동했다면 이전 차량만 축소)
+          const bTypeAfter = this.getEffectiveBoardingType(student, parsedRaw);
+          const matchedV = explicitVehicle || radiusCheck.matchedVehicle;
+          const matchedDepV = explicitDepVehicle || radiusCheck.matchedVehicle;
+          if (bTypeAfter === 'MORNING_ONLY') {
+            student.assignedVehicle = matchedV || null as any;
+            student.assignedDepartureVehicle = null as any;
+          } else if (bTypeAfter === 'AFTERNOON_ONLY') {
+            student.assignedVehicle = null as any;
+            student.assignedDepartureVehicle = matchedDepV || null as any;
+          } else {
+            if (!student.assignedVehicle && matchedV) student.assignedVehicle = matchedV;
+            if (!student.assignedDepartureVehicle && matchedDepV) student.assignedDepartureVehicle = matchedDepV;
+          }
+          if (student.assignedVehicle?.busNumber) {
+            parsedRaw['등원차량'] = student.assignedVehicle.busNumber;
+            parsedRaw['호차'] = student.assignedVehicle.busNumber;
+            parsedRaw['차량'] = student.assignedVehicle.busNumber;
+          }
+          if (student.assignedDepartureVehicle?.busNumber) {
+            parsedRaw['하원차량'] = student.assignedDepartureVehicle.busNumber;
+          }
+          student.raw = parsedRaw;
+          await this.studentRepository.save(student);
+
+          const leftVehicleIds = Array.from(prevVehicleIds).filter(
+            vid => vid !== student.assignedVehicle?.id && vid !== student.assignedDepartureVehicle?.id
+          );
+          if (leftVehicleIds.length > 0) {
+            await this.shrinkVehicleZonesForVehicles(leftVehicleIds, academy).catch(() => {});
+          }
+        } else {
+          // 3) 학원 반경 이내 + 기존 구역 밖 -> 자동 구역 확장 및 배정
+          try {
+            await this.expandZonesToStudents(academy.id, userId);
+            const bTypeAfter = this.getEffectiveBoardingType(student, parsedRaw);
+            if (bTypeAfter === 'MORNING_ONLY' && explicitVehicle) {
+              student.assignedVehicle = explicitVehicle;
+              student.assignedDepartureVehicle = null as any;
+              await this.studentRepository.save(student);
+            } else if (bTypeAfter === 'AFTERNOON_ONLY' && explicitDepVehicle) {
+              student.assignedVehicle = null as any;
+              student.assignedDepartureVehicle = explicitDepVehicle;
+              await this.studentRepository.save(student);
+            } else if (explicitVehicle || explicitDepVehicle) {
+              if (explicitVehicle) student.assignedVehicle = explicitVehicle;
+              if (explicitDepVehicle) student.assignedDepartureVehicle = explicitDepVehicle;
+              await this.studentRepository.save(student);
+            }
+          } catch (e: any) {
+            console.warn('Auto zone expansion on student update:', e?.message || e);
+          }
         }
       }
     }
@@ -3922,7 +4107,7 @@ export class RoutingService implements OnModuleInit {
         : { isOutside: false, isInsideExistingZone: false, matchedVehicle: null, distKm: 0, radiusKm: Number(academy.operatingRadiusKm) || 6.0 };
 
     let vehicle: Vehicle | null = null;
-    if (!isNotRidingInput && !isAfternoonOnlyInput && studentData.assignedBusId) {
+    if (!isNotRidingInput && !isAfternoonOnlyInput && studentData.assignedBusId && !radiusStatus.isOutside) {
       vehicle = vehicles.find(v => v.id === Number(studentData.assignedBusId)) || null;
     }
 
@@ -4141,7 +4326,7 @@ export class RoutingService implements OnModuleInit {
 
     const saved = await this.studentRepository.save(student);
 
-    if (!isNotRiding && (vehicle || depVehicle) && lat !== undefined && lng !== undefined && (!radiusStatus.isOutside || radiusStatus.isInsideExistingZone)) {
+    if (!isNotRiding && (vehicle || depVehicle) && lat !== undefined && lng !== undefined && !radiusStatus.isOutside && !radiusStatus.isInsideExistingZone) {
       try {
         await this.expandZonesToStudents(academy.id, userId);
         zoneExpanded = true;
@@ -4200,7 +4385,20 @@ export class RoutingService implements OnModuleInit {
     const academy = await this.getAcademy(academyId, userId);
     if (!academy) throw new BadRequestException('유치원 정보를 찾을 수 없습니다.');
 
+    const existing = await this.studentRepository.findOne({
+      where: { id: studentId, academy: { id: academy.id } },
+      relations: { assignedVehicle: true, assignedDepartureVehicle: true },
+    });
+    const prevVehicleIds: number[] = [];
+    if (existing?.assignedVehicle?.id) prevVehicleIds.push(existing.assignedVehicle.id);
+    if (existing?.assignedDepartureVehicle?.id) prevVehicleIds.push(existing.assignedDepartureVehicle.id);
+
     await this.studentRepository.delete({ id: studentId, academy: { id: academy.id } });
+    if (prevVehicleIds.length > 0) {
+      await this.shrinkVehicleZonesForVehicles(prevVehicleIds, academy).catch((e: any) => {
+        console.warn('Auto zone shrink on deleteStudent:', e?.message || e);
+      });
+    }
     this.notifyRouteUpdated(academy.id);
     return { success: true };
   }
