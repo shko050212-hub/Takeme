@@ -741,19 +741,22 @@ class _ProxyRequestBottomSheet extends StatefulWidget {
 
 class _ProxyRequestBottomSheetState extends State<_ProxyRequestBottomSheet> {
   int? _selectedStudentId;
-  String _selectedType = 'ABSENCE';
+  String _selectedType = 'CHANGE_LOCATION';
   final DateTime _selectedDate = DateTime.now();
+  final _addressController = TextEditingController();
   final _reasonController = TextEditingController();
   bool _isSubmitting = false;
 
+  // 담임교사는 하원 전용 결재만 신청 가능 (정규/영구 등록은 원장님 상담 후 진행)
   final List<Map<String, String>> _types = [
-    {'code': 'ABSENCE', 'title': '결석'},
-    {'code': 'LATENESS', 'title': '지각'},
-    {'code': 'INDIVIDUAL_DISMISSAL', 'title': '오늘 직접 하원'},
-    {'code': 'PICKUP', 'title': '오늘 보호자 픽업'},
-    {'code': 'NO_SHUTTLE', 'title': '셔틀 안 탐'},
-    {'code': 'ONE_TIME_BOARDING', 'title': '하루 탑승'},
+    {'code': 'CHANGE_LOCATION', 'title': '하원 하차지 변경'},
+    {'code': 'ONE_TIME_BOARDING', 'title': '오늘 하루 하원 탑승'},
+    {'code': 'PICKUP', 'title': '오늘 보호자 직접 픽업'},
+    {'code': 'INDIVIDUAL_DISMISSAL', 'title': '오늘 개별 하원'},
   ];
+
+  bool get _needsAddress =>
+      _selectedType == 'CHANGE_LOCATION' || _selectedType == 'ONE_TIME_BOARDING';
 
   @override
   void initState() {
@@ -765,6 +768,7 @@ class _ProxyRequestBottomSheetState extends State<_ProxyRequestBottomSheet> {
 
   @override
   void dispose() {
+    _addressController.dispose();
     _reasonController.dispose();
     super.dispose();
   }
@@ -774,14 +778,22 @@ class _ProxyRequestBottomSheetState extends State<_ProxyRequestBottomSheet> {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('원아를 선택해주세요.')));
       return;
     }
+    if (_needsAddress && _addressController.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('하차할 주소를 입력해주세요.')),
+      );
+      return;
+    }
 
     setState(() => _isSubmitting = true);
     final dateStr = DateFormat('yyyy-MM-dd').format(_selectedDate);
     final res = await ApiService().createChangeRequest(
       studentId: _selectedStudentId!,
       type: _selectedType,
+      direction: 'AFTERNOON',
       targetDate: dateStr,
-      reason: _reasonController.text.trim().isNotEmpty ? _reasonController.text.trim() : '담임 대리 접수',
+      targetAddress: _needsAddress ? _addressController.text.trim() : null,
+      reason: _reasonController.text.trim().isNotEmpty ? _reasonController.text.trim() : '담임 하원 결재 신청',
     );
 
     if (!mounted) return;
@@ -792,7 +804,7 @@ class _ProxyRequestBottomSheetState extends State<_ProxyRequestBottomSheet> {
       final messenger = ScaffoldMessenger.of(context);
       Navigator.of(context).pop();
       messenger.showSnackBar(
-        const SnackBar(content: Text('대리 신청이 정상 등록되었습니다.'), backgroundColor: Color(0xFF10B981)),
+        const SnackBar(content: Text('하원 결재 신청이 정상 등록되었습니다.'), backgroundColor: Color(0xFF10B981)),
       );
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -843,9 +855,18 @@ class _ProxyRequestBottomSheetState extends State<_ProxyRequestBottomSheet> {
                   child: const Icon(Icons.edit_calendar_rounded, color: Color(0xFF2563EB), size: 20),
                 ),
                 const SizedBox(width: 10),
-                const Text(
-                  '담임 대리 변경 신청',
-                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18, color: Color(0xFF0F172A)),
+                const Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '담임 하원 결재 신청 (하원 전용)',
+                      style: TextStyle(fontWeight: FontWeight.w800, fontSize: 17, color: Color(0xFF0F172A)),
+                    ),
+                    Text(
+                      '하차 주소 기준 가장 가까운 차량선생님께 자동 전달됩니다.',
+                      style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -873,7 +894,7 @@ class _ProxyRequestBottomSheetState extends State<_ProxyRequestBottomSheet> {
             ),
             const SizedBox(height: 14),
 
-            const Text('변경 유형', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF334155))),
+            const Text('하원 변경 유형', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF334155))),
             const SizedBox(height: 6),
             DropdownButtonFormField<String>(
               initialValue: _selectedType,
@@ -893,6 +914,22 @@ class _ProxyRequestBottomSheetState extends State<_ProxyRequestBottomSheet> {
                 if (val != null) setState(() => _selectedType = val);
               },
             ),
+            if (_needsAddress) ...[
+              const SizedBox(height: 14),
+              const Text('하차할 주소 *', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF334155))),
+              const SizedBox(height: 6),
+              TextField(
+                controller: _addressController,
+                decoration: InputDecoration(
+                  hintText: '예: 경기 용인시 수지구 풍덕천로 123 (정문 앞)',
+                  hintStyle: const TextStyle(fontSize: 13, color: Color(0xFF94A3B8)),
+                  contentPadding: const EdgeInsets.all(12),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFFCBD5E1))),
+                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFFE2E8F0))),
+                  focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFF2563EB), width: 1.5)),
+                ),
+              ),
+            ],
             const SizedBox(height: 14),
 
             const Text('사유 및 메모 (선택)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF334155))),

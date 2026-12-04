@@ -751,52 +751,26 @@ export default function Landing() {
                 가입 즉시 새로운 통합 관리 대시보드가 생성됩니다.
               </p>
             ) : (
-              <p className="text-xs font-medium text-emerald-700 bg-emerald-50 py-2 px-3 rounded-lg border border-emerald-100">
-                관리자에게 전달받은 <strong>기관 인증코드</strong>를 입력해주세요.
-              </p>
-            )}
-
-            {/* Teacher Specific: Kindergarten Auth Code */}
-            {role === 'TEACHER' && (
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  원 인증코드
-                </label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    placeholder="원 인증코드 6자리 입력"
-                    value={authCode}
-                    onChange={e => {
-                      setAuthCode(e.target.value.toUpperCase());
-                      setIsAuthCodeVerified(false);
-                    }}
-                    disabled={isAuthCodeVerified || isVerifyingAuthCode}
-                    className="form-input uppercase"
-                    maxLength={10}
-                    required
-                  />
-                  <button
-                    type="button"
-                    onClick={handleVerifyAuthCode}
-                    disabled={isAuthCodeVerified || isVerifyingAuthCode}
-                    className={`px-3 py-2 text-xs font-bold rounded-xl shrink-0 transition-colors ${
-                      isAuthCodeVerified 
-                        ? 'bg-emerald-100 text-emerald-800' 
-                        : 'bg-blue-600 text-white hover:bg-blue-700'
-                    }`}
-                  >
-                    {isVerifyingAuthCode ? '확인 중...' : isAuthCodeVerified ? '인증완료' : '코드 확인'}
-                  </button>
-                </div>
-                {isAuthCodeVerified && (
-                  <div className="text-xs font-semibold text-emerald-600 mt-1 pl-1">
-                    소속: <strong>{verifiedAcademyName}</strong> (가입 후 관리자님께서 담당 반을 배정합니다)
-                  </div>
-                )}
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 space-y-2.5">
+                <p className="text-xs font-extrabold text-emerald-900">
+                  담임·차량 교사 회원가입은 TakeMe 교사 앱에서 진행합니다.
+                </p>
+                <p className="text-[11px] text-emerald-800 leading-relaxed">
+                  TakeMe 교사 앱에서 원장님이 사전 등록한 정보(분반/차량·이름·생년월일·연락처)로 가입 및 승인 완료 후, 해당 계정으로 웹 로그인하여 담임 대시보드를 바로 이용하실 수 있습니다.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setMode('login')}
+                  className="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg transition cursor-pointer"
+                >
+                  이미 가입하셨나요? 웹 로그인으로 이동
+                </button>
               </div>
             )}
 
+            {/* Admin Registration Form (교사는 교사 앱에서 가입 후 웹 로그인) */}
+            {role === 'ACADEMY_ADMIN' && (
+              <>
             {/* Email + Verification */}
             <div>
               <label className="block text-xs font-semibold text-slate-600 mb-1">이메일 계정</label>
@@ -974,10 +948,12 @@ export default function Landing() {
             <button 
               type="submit" 
               className="btn-primary w-full py-3 font-bold text-sm shadow-md shadow-blue-500/20 disabled:opacity-50 disabled:cursor-not-allowed" 
-              disabled={!isEmailVerified || !validatePassword(password) || password !== confirmPassword || (role === 'TEACHER' && !isAuthCodeVerified)}
+              disabled={!isEmailVerified || !validatePassword(password) || password !== confirmPassword}
             >
-              {role === 'ACADEMY_ADMIN' ? '관리자 가입 완료' : '교사 가입 완료'}
+              관리자 가입 완료
             </button>
+              </>
+            )}
             <div className="text-center mt-3">
               <button
                 type="button"

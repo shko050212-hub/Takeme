@@ -33,7 +33,14 @@ export class BoardPost {
   authorUserId: number;
 
   @Column({ type: 'varchar', length: 20, default: 'ALL' })
-  visibility: string; // 'ALL' | 'CLASS'
+  visibility: string; // 'ALL' | 'CLASS' | 'INDIVIDUAL'
+
+  @Column({ type: 'int', nullable: true })
+  @Index()
+  targetStudentId: number | null; // 1:1 개별 알림장 대상 원아 ID
+
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  targetStudentName: string | null; // 1:1 개별 알림장 대상 원아명
 
   @Column({ type: 'varchar', length: 100, nullable: true })
   targetClass: string; // e.g. '햇살반'

@@ -330,10 +330,15 @@ export default function LogViewer({
         { headers: getAuthHeaders() }
       ).then(r => r.ok ? r.json() : []).catch(() => []);
 
-      const p2 = fetch(
-        `${API_BASE_URL}/approval/admin?academyId=${activeAcadId}`,
-        { headers: getAuthHeaders() }
-      ).then(r => r.ok ? r.json() : []).catch(() => []);
+      const p2 = isAdmin
+        ? fetch(
+            `${API_BASE_URL}/approval/admin?academyId=${activeAcadId}`,
+            { headers: getAuthHeaders() }
+          ).then(r => r.ok ? r.json() : []).catch(() => [])
+        : fetch(
+            `${API_BASE_URL}/approval/class-today?scope=month`,
+            { headers: getAuthHeaders() }
+          ).then(r => r.ok ? r.json() : { requests: [] }).then(d => Array.isArray(d?.requests) ? d.requests : []).catch(() => []);
 
       const [rawData1, rawData2] = await Promise.all([p1, p2]);
 
@@ -369,6 +374,8 @@ export default function LogViewer({
           vehicleId: vId,
           type: r.type,
           typeKr: typeMap[r.type] || r.type || '통학 변동',
+          direction: r.direction || 'ALL',
+          targetTime: r.targetTime || '',
           reason: r.reason,
           rejectionReason: r.rejectionReason,
           decidedAt: r.processedAt,
@@ -468,6 +475,16 @@ export default function LogViewer({
     return selectedDateEvents.filter(e => e.type !== 'ACADEMY_HOLIDAY' && e.type !== 'CLASS_HOLIDAY' && e.type !== 'HOLIDAY' && e.type !== 'VACATION');
   }, [selectedDateEvents]);
 
+  const normalizeClassKey = (name) => {
+    const s = String(name || '').replace(/\s+/g, '').trim();
+    return s.endsWith('반') ? s.slice(0, -1) : s;
+  };
+  const isSameClassName = (a, b) => {
+    const na = normalizeClassKey(a);
+    const nb = normalizeClassKey(b);
+    return Boolean(na && nb && na === nb);
+  };
+
   const selectedDateOverrides = useMemo(() => {
     return calendarOverrides.filter(o => {
       const s = toDateStr(o.startDate);
@@ -476,7 +493,7 @@ export default function LogViewer({
       if (!matchDate) return false;
       if (selectedClass !== 'ALL') {
         const studentClass = o.student?.className;
-        if (studentClass && studentClass !== selectedClass) return false;
+        if (studentClass && !isSameClassName(studentClass, selectedClass)) return false;
       }
       if (searchKeyword.trim()) {
         const kw = searchKeyword.toLowerCase();
@@ -561,8 +578,8 @@ export default function LogViewer({
       if (!matchDate) return false;
       if (selectedClass !== 'ALL') {
         const studentObj = students.find(s => s.id === (r.studentId || r.student?.id));
-        const c = studentObj?.raw?.['반명'] || studentObj?.raw?.['반'] || studentObj?.assignedClass;
-        if (c && c !== selectedClass) return false;
+        const c = studentObj?.className || studentObj?.raw?.['반명'] || studentObj?.raw?.['반'] || studentObj?.assignedClass;
+        if (c && !isSameClassName(c, selectedClass)) return false;
       }
       return true;
     });
@@ -1800,14 +1817,22 @@ export default function LogViewer({
                               승인
                             </div>
                             <div>
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-2 flex-wrap">
                                 <span className="font-black text-slate-800 text-sm">{formatLogStudentName(ride.student || { id: ride.studentId, name: ride.studentName }, ride.studentName)}</span>
+                                <span className="text-[11px] font-black px-2 py-0.5 rounded-full bg-blue-100 text-blue-800">
+                                  {getRideBusLabel(ride)}
+                                </span>
+                                {ride.targetTime && (
+                                  <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-mono">
+                                    {ride.targetTime}
+                                  </span>
+                                )}
                                 <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-                                  일회성 셔틀 탑승 승인
+                                  {ride.direction === 'AFTERNOON' ? '하원 · ' : ride.direction === 'MORNING' ? '등원 · ' : ''}{ride.typeKr || '일회성 셔틀 탑승'}
                                 </span>
                               </div>
-                              <div className="text-xs text-slate-600 mt-1">
-                                탑승 요청 위치: {ride.boardingLocation || ride.location || '원내 지정 정류장'}
+                              <div className="text-xs text-slate-600 mt-1 font-medium">
+                                {formatLogStudentName(ride.student || { id: ride.studentId, name: ride.studentName }, ride.studentName)} · {ride.targetTime ? `${ride.targetTime} · ` : ''}{getRideBusLabel(ride)} 탑승 ({ride.boardingLocation || ride.location || '원내 지정 정류장'})
                               </div>
                             </div>
                           </div>
@@ -1979,19 +2004,27 @@ export default function LogViewer({
 
               {/* Target Class */}
               <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">대상 반 (선택)</label>
-                <select
-                  value={newEvent.targetClass}
-                  onChange={e => setNewEvent(p => ({ ...p, targetClass: e.target.value }))}
-                  className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none bg-white"
-                >
-                  <option value="">유치원/학원 전체 대상 (전체반)</option>
-                  {classList.map(c => (
-                    <option key={c} value={c}>{c} 대상</option>
-                  ))}
-                </select>
+                <label className="block text-xs font-bold text-slate-600 mb-1">대상 반 {isHomeroom && !isAdmin ? '(담당 반 고정 · 원장 전체 캘린더 자동 공유)' : '(선택)'}</label>
+                {isHomeroom && !isAdmin ? (
+                  <div className="w-full px-3 py-2.5 border border-blue-200 rounded-xl text-xs font-extrabold text-blue-900 bg-blue-50">
+                    {myAssignedClass || '담당 반'} (등록 시 원장님 학원 전체 캘린더에 자동 반영됩니다)
+                  </div>
+                ) : (
+                  <select
+                    value={newEvent.targetClass}
+                    onChange={e => setNewEvent(p => ({ ...p, targetClass: e.target.value }))}
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none bg-white"
+                  >
+                    <option value="">유치원/학원 전체 대상 (전체반)</option>
+                    {classList.map(c => (
+                      <option key={c} value={c}>{c} 대상</option>
+                    ))}
+                  </select>
+                )}
                 <p className="text-[11px] text-slate-400 mt-1">
-                  특정 반을 선택하시면 해당 반 담임교사와 학부모에게 우선 안내 알림이 전송됩니다.
+                  {isHomeroom && !isAdmin
+                    ? '우리 반 일정을 등록하면 원장님 전체 캘린더와 학부모님께 공유됩니다.'
+                    : '특정 반을 선택하시면 해당 반 담임교사와 학부모에게 우선 안내 알림이 전송됩니다.'}
                 </p>
               </div>
 

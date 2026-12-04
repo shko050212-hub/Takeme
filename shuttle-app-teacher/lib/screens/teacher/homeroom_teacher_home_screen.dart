@@ -398,6 +398,11 @@ class _HomeroomTeacherHomeScreenState extends State<HomeroomTeacherHomeScreen> w
         elevation: 0,
         actions: [
           IconButton(
+            icon: const Icon(Icons.schedule_rounded, color: Color(0xFF2563EB)),
+            tooltip: '오늘 수업·일과',
+            onPressed: () => _openClassDailyScheduleSheet(assignedClass),
+          ),
+          IconButton(
             icon: const Icon(Icons.cloud_outlined, color: Color(0xFF475569)),
             tooltip: '사진 보관함',
             onPressed: () {
@@ -469,6 +474,265 @@ class _HomeroomTeacherHomeScreenState extends State<HomeroomTeacherHomeScreen> w
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  void _openClassDailyScheduleSheet(String className) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => _ClassDailyScheduleSheet(className: className),
+    );
+  }
+}
+
+class _ClassDailyScheduleSheet extends StatefulWidget {
+  final String className;
+  const _ClassDailyScheduleSheet({required this.className});
+
+  @override
+  State<_ClassDailyScheduleSheet> createState() => _ClassDailyScheduleSheetState();
+}
+
+class _ClassDailyScheduleSheetState extends State<_ClassDailyScheduleSheet> {
+  List<Map<String, dynamic>> _items = [];
+  bool _isLoading = true;
+  bool _isSaving = false;
+
+  static final List<Map<String, dynamic>> _defaultItems = [
+    {'time': '09:00 ~ 09:30', 'title': '등원 및 자유놀이', 'desc': '원아 맞이 및 체온 점검'},
+    {'time': '09:30 ~ 10:10', 'title': '오전 간식 & 아침 모임', 'desc': '간식 및 하루 일과 소개'},
+    {'time': '10:10 ~ 11:20', 'title': '오전 주제 활동', 'desc': '연령별 누리과정 및 실내외 놀이'},
+    {'time': '11:20 ~ 12:30', 'title': '점심 식사 및 양치 지도', 'desc': '식사 지도 및 양치'},
+    {'time': '12:30 ~ 14:00', 'title': '낮잠 및 휴식 시간', 'desc': '정적인 실내 휴식'},
+    {'time': '14:00 ~ 15:00', 'title': '오후 간식 및 신체 놀이', 'desc': '오후 간식 및 놀이 활동'},
+    {'time': '15:00 ~ 16:00', 'title': '1차 셔틀 하원 인솔', 'desc': '개인 물품 정리 및 1차 하원'},
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final loaded = await ApiService().getClassDailySchedule(widget.className);
+    if (!mounted) return;
+    setState(() {
+      _items = loaded.isNotEmpty
+          ? loaded
+          : _defaultItems.map((e) => Map<String, dynamic>.from(e)).toList();
+      _isLoading = false;
+    });
+  }
+
+  Future<void> _save() async {
+    setState(() => _isSaving = true);
+    final res = await ApiService().saveClassDailySchedule(widget.className, _items);
+    if (!mounted) return;
+    setState(() => _isSaving = false);
+    if (res['success'] == true) {
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('오늘 수업·일과가 저장되었습니다. (담임 웹·원장 반관리·학부모 앱 실시간 공유)'),
+          backgroundColor: Color(0xFF10B981),
+        ),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(res['message']?.toString() ?? '저장에 실패했습니다.'),
+          backgroundColor: const Color(0xFFDC2626),
+        ),
+      );
+    }
+  }
+
+  void _editItemDialog({int? index}) {
+    final existing = index != null ? _items[index] : null;
+    final timeCtrl = TextEditingController(text: existing?['time']?.toString() ?? '14:00 ~ 15:00');
+    final titleCtrl = TextEditingController(text: existing?['title']?.toString() ?? '');
+    final descCtrl = TextEditingController(text: existing?['desc']?.toString() ?? '');
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(index == null ? '일정 추가' : '일정 수정', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: timeCtrl,
+              decoration: const InputDecoration(labelText: '시간 (예: 10:00 ~ 11:00)'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: titleCtrl,
+              decoration: const InputDecoration(labelText: '활동 제목'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: descCtrl,
+              decoration: const InputDecoration(labelText: '세부 내용'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('취소')),
+          ElevatedButton(
+            onPressed: () {
+              final item = {
+                'time': timeCtrl.text.trim(),
+                'title': titleCtrl.text.trim().isEmpty ? '일과 활동' : titleCtrl.text.trim(),
+                'desc': descCtrl.text.trim(),
+              };
+              setState(() {
+                if (index == null) {
+                  _items.add(item);
+                } else {
+                  _items[index] = item;
+                }
+              });
+              Navigator.pop(ctx);
+            },
+            child: const Text('확인'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: MediaQuery.of(context).size.height * 0.82,
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Center(
+            child: Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(color: const Color(0xFFCBD5E1), borderRadius: BorderRadius.circular(2)),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${widget.className} 오늘 수업·일과',
+                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Color(0xFF0F172A)),
+                  ),
+                  const SizedBox(height: 2),
+                  const Text(
+                    '웹·원장 반관리·학부모 앱과 실시간 연동됩니다.',
+                    style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                  ),
+                ],
+              ),
+              TextButton.icon(
+                onPressed: () => _editItemDialog(),
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: const Text('추가'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Expanded(
+            child: _isLoading
+                ? const Center(child: CircularProgressIndicator())
+                : ListView.separated(
+                    itemCount: _items.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    itemBuilder: (ctx, i) {
+                      final it = _items[i];
+                      return Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF8FAFC),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: const Color(0xFFE2E8F0)),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFEFF6FF),
+                                          borderRadius: BorderRadius.circular(6),
+                                        ),
+                                        child: Text(
+                                          it['time']?.toString() ?? '',
+                                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF1D4ED8)),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          it['title']?.toString() ?? '',
+                                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: Color(0xFF0F172A)),
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  if ((it['desc']?.toString() ?? '').isNotEmpty) ...[
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      it['desc']?.toString() ?? '',
+                                      style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.edit_outlined, size: 18, color: Color(0xFF475569)),
+                              onPressed: () => _editItemDialog(index: i),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.delete_outline, size: 18, color: Color(0xFFEF4444)),
+                              onPressed: () => setState(() => _items.removeAt(i)),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton(
+              onPressed: _isSaving ? null : _save,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF2563EB),
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+              child: Text(_isSaving ? '저장 중...' : '오늘 수업·일과 저장하기', style: const TextStyle(fontWeight: FontWeight.w800)),
+            ),
+          ),
+        ],
       ),
     );
   }

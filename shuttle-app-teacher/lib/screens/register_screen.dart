@@ -221,6 +221,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
         _showMessage('차량선생님 성명을 입력해주세요.');
         return;
       }
+      if (_birthDate.trim().isEmpty) {
+        _showMessage('차량선생님 생년월일을 선택해주세요.');
+        return;
+      }
       if (_phoneController.text.replaceAll(RegExp(r'[^0-9]'), '').length < 10) {
         _showMessage('차량선생님 연락처를 올바르게 입력해주세요. (예: 010-1234-5678)');
         return;
@@ -246,7 +250,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       authCode: _authCodeController.text.trim(),
       role: _selectedRole,
       assignedClass: _selectedRole == 'HOMEROOM_TEACHER' ? _selectedClass : null,
-      birthDate: _selectedRole == 'HOMEROOM_TEACHER' ? _birthDate : null,
+      birthDate: _birthDate,
       vehicleId: _selectedRole == 'SHUTTLE_TEACHER' ? _selectedVehicleId : null,
       busNumber: _selectedRole == 'SHUTTLE_TEACHER' ? _selectedBusNumber : null,
       plateNumber: _selectedRole == 'SHUTTLE_TEACHER' ? _plateNumberController.text.trim() : null,
@@ -461,38 +465,39 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   ),
                   const SizedBox(height: 16),
 
-                  // Homeroom teacher birthDate
-                  if (_selectedRole == 'HOMEROOM_TEACHER') ...[
-                    const Text('담임교사 생년월일', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF334155))),
-                    const SizedBox(height: 6),
-                    InkWell(
-                      onTap: _pickBirthDate,
-                      borderRadius: BorderRadius.circular(12),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: const Color(0xFFE2E8F0)),
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(
-                              _birthDate.isEmpty ? '생년월일 선택 (YYYY-MM-DD)' : _birthDate,
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: _birthDate.isEmpty ? const Color(0xFF94A3B8) : const Color(0xFF0F172A),
-                                fontWeight: _birthDate.isEmpty ? FontWeight.normal : FontWeight.w700,
-                              ),
+                  // Teacher birthDate (담임교사 / 차량선생님 공통 필수)
+                  Text(
+                    _selectedRole == 'HOMEROOM_TEACHER' ? '담임교사 생년월일' : '차량선생님 생년월일',
+                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF334155)),
+                  ),
+                  const SizedBox(height: 6),
+                  InkWell(
+                    onTap: _pickBirthDate,
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            _birthDate.isEmpty ? '생년월일 선택 (YYYY-MM-DD)' : _birthDate,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: _birthDate.isEmpty ? const Color(0xFF94A3B8) : const Color(0xFF0F172A),
+                              fontWeight: _birthDate.isEmpty ? FontWeight.normal : FontWeight.w700,
                             ),
-                            const Icon(Icons.calendar_today_rounded, size: 18, color: Color(0xFF64748B)),
-                          ],
-                        ),
+                          ),
+                          const Icon(Icons.calendar_today_rounded, size: 18, color: Color(0xFF64748B)),
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 16),
-                  ],
+                  ),
+                  const SizedBox(height: 16),
 
                   // Phone Field (3-4-4)
                   Text(

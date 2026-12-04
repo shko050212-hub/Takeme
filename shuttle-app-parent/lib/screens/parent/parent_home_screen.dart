@@ -1046,6 +1046,12 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
       backgroundColor: Colors.white,
       elevation: 0,
       actions: [
+        if (_childInfo?.className != null && _childInfo!.className!.trim().isNotEmpty)
+          IconButton(
+            icon: const Icon(Icons.schedule_rounded, color: Color(0xFF2563EB)),
+            tooltip: '우리 반 오늘 일과',
+            onPressed: () => _openClassDailyScheduleSheet(_childInfo!.className!),
+          ),
         IconButton(
           icon: const Icon(Icons.refresh_rounded, color: Color(0xFF64748B)),
           tooltip: '새로고침',
@@ -2183,6 +2189,205 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  void _openClassDailyScheduleSheet(String className) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => _ParentClassScheduleSheet(className: className),
+    );
+  }
+}
+
+class _ParentClassScheduleSheet extends StatefulWidget {
+  final String className;
+  const _ParentClassScheduleSheet({required this.className});
+
+  @override
+  State<_ParentClassScheduleSheet> createState() => _ParentClassScheduleSheetState();
+}
+
+class _ParentClassScheduleSheetState extends State<_ParentClassScheduleSheet> {
+  List<Map<String, dynamic>> _items = [];
+  bool _isLoading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final loaded = await ApiService().getClassDailySchedule(widget.className);
+    if (!mounted) return;
+    setState(() {
+      _items = loaded;
+      _isLoading = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final nowHm = '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+
+    return Container(
+      height: MediaQuery.of(context).size.height * 0.72,
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Center(
+            child: Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(color: const Color(0xFFCBD5E1), borderRadius: BorderRadius.circular(2)),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${widget.className} 오늘 수업·일과',
+                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Color(0xFF0F172A)),
+                  ),
+                  const SizedBox(height: 2),
+                  const Text(
+                    '담임선생님이 등록한 우리 반 일과 시간표입니다.',
+                    style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                  ),
+                ],
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEFF6FF),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFBFDBFE)),
+                ),
+                child: Text(
+                  '현재 $nowHm',
+                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF1D4ED8)),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Expanded(
+            child: _isLoading
+                ? const Center(child: CircularProgressIndicator(color: Color(0xFF2563EB)))
+                : _items.isEmpty
+                    ? const Center(
+                        child: Text(
+                          '아직 등록된 우리 반 오늘 일과가 없습니다.',
+                          style: TextStyle(fontSize: 14, color: Color(0xFF64748B)),
+                        ),
+                      )
+                    : ListView.separated(
+                        itemCount: _items.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 10),
+                        itemBuilder: (ctx, i) {
+                          final it = _items[i];
+                          final timeStr = it['time']?.toString() ?? '';
+                          final parts = timeStr.split('~').map((s) => s.trim()).toList();
+                          final isCurrent = parts.length == 2 &&
+                              nowHm.compareTo(parts[0]) >= 0 &&
+                              nowHm.compareTo(parts[1]) <= 0;
+
+                          return Container(
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: isCurrent ? const Color(0xFFEFF6FF) : const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: isCurrent ? const Color(0xFF2563EB) : const Color(0xFFE2E8F0),
+                                width: isCurrent ? 1.5 : 1,
+                              ),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Container(
+                                  width: 26,
+                                  height: 26,
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: isCurrent ? const Color(0xFF2563EB) : const Color(0xFFE2E8F0),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    '${i + 1}',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                      color: isCurrent ? Colors.white : const Color(0xFF334155),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              it['title']?.toString() ?? '',
+                                              style: TextStyle(
+                                                fontSize: 14,
+                                                fontWeight: FontWeight.w800,
+                                                color: isCurrent ? const Color(0xFF1E3A8A) : const Color(0xFF0F172A),
+                                              ),
+                                            ),
+                                          ),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: isCurrent ? const Color(0xFF2563EB) : const Color(0xFFE2E8F0),
+                                              borderRadius: BorderRadius.circular(6),
+                                            ),
+                                            child: Text(
+                                              timeStr,
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w700,
+                                                color: isCurrent ? Colors.white : const Color(0xFF334155),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      if ((it['desc']?.toString() ?? '').isNotEmpty) ...[
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          it['desc']?.toString() ?? '',
+                                          style: const TextStyle(fontSize: 12, color: Color(0xFF475569), height: 1.4),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+          ),
+        ],
       ),
     );
   }

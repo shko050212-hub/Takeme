@@ -306,22 +306,27 @@ class _DailyNoticeScreenState extends State<DailyNoticeScreen> {
         ? singleImage
         : (images.isNotEmpty ? images.first.toString() : null);
 
+    final isIndividual = notice['visibility']?.toString() == 'INDIVIDUAL';
     final isPreparation = title.contains('준비물') || content.contains('준비물');
     final isNotice = title.contains('가정통신문') || title.contains('안내') || title.contains('공지');
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: isIndividual ? const Color(0xFFF8FBFF) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: isConfirmed ? const Color(0xFFE2E8F0) : const Color(0xFFBFDBFE),
-          width: isConfirmed ? 1 : 1.5,
+          color: isIndividual
+              ? const Color(0xFF2563EB)
+              : (isConfirmed ? const Color(0xFFE2E8F0) : const Color(0xFFBFDBFE)),
+          width: isIndividual ? 2.0 : (isConfirmed ? 1 : 1.5),
         ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.03),
-            blurRadius: 6,
+            color: isIndividual
+                ? const Color(0xFF2563EB).withValues(alpha: 0.08)
+                : Colors.black.withValues(alpha: 0.03),
+            blurRadius: isIndividual ? 8 : 6,
             offset: const Offset(0, 2),
           ),
         ],
@@ -336,10 +341,27 @@ class _DailyNoticeScreenState extends State<DailyNoticeScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // 카드 상단 헤더: 태그 & 날짜 & 확인 여부
+                // 카드 상단 헤더: 태그 & 날짜 & 확인 여부 (+ 1:1 개별 알림장 오른쪽 여백 라벨)
                 Row(
                   children: [
-                    if (isPreparation)
+                    if (isIndividual)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        margin: const EdgeInsets.only(right: 6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF2563EB),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.lock_outline_rounded, size: 12, color: Colors.white),
+                            SizedBox(width: 4),
+                            Text('1:1 전달', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white)),
+                          ],
+                        ),
+                      )
+                    else if (isPreparation)
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                         margin: const EdgeInsets.only(right: 6),
@@ -395,6 +417,25 @@ class _DailyNoticeScreenState extends State<DailyNoticeScreen> {
                       style: const TextStyle(fontSize: 12, color: Color(0xFF64748B), fontWeight: FontWeight.w600),
                     ),
                     const Spacer(),
+                    if (isIndividual) ...[
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        margin: const EdgeInsets.only(right: 6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFDBEAFE),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFF2563EB)),
+                        ),
+                        child: const Text(
+                          '개별 알림장',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFF1D4ED8),
+                          ),
+                        ),
+                      ),
+                    ],
                     // 학부모 확인 배지
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),

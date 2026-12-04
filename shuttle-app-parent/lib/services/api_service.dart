@@ -1248,6 +1248,24 @@ class ApiService {
       return {'success': false, 'message': '채팅방 생성 실패: $e'};
     }
   }
+
+  /// 자녀 반의 오늘 수업 및 일과 일정 조회 (담임 웹·앱과 실시간 동기화)
+  Future<List<Map<String, dynamic>>> getClassDailySchedule(String className) async {
+    try {
+      final uri = Uri.parse('${AppConfig.apiHost}/routing/class-schedule').replace(
+        queryParameters: {'className': className},
+      );
+      final res = await getWithAuth(uri).timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200) {
+        final data = _decodeBody(res);
+        final items = data is Map ? (data['items'] as List? ?? []) : [];
+        return items.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+    } catch (e) {
+      debugPrint('[ApiService] getClassDailySchedule error: $e');
+    }
+    return [];
+  }
 }
 
 /// 서버 응답(JSON) 읽기. 서버가 잠깐 멈췄을 때 오는 HTML 오류 페이지 등 JSON 이 아니면

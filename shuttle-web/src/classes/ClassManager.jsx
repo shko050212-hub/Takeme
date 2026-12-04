@@ -239,6 +239,9 @@ export default function ClassManager({
     });
   };
 
+  const [classDailySchedule, setClassDailySchedule] = useState([]);
+  const [isLoadingClassSchedule, setIsLoadingClassSchedule] = useState(false);
+
   const openEditClassModal = (className) => {
     const teacher = (teachers || []).find(t => t.assignedClass && t.assignedClass.trim() === className.trim());
     setClassModal({
@@ -250,6 +253,19 @@ export default function ClassManager({
       type: classTypeMap[className] || 'MORNING',
       teacherId: teacher?.id ? String(teacher.id) : '',
     });
+    setClassDailySchedule([]);
+    setIsLoadingClassSchedule(true);
+    const resolvedAcadId = academyId || academy?.id || currentUser?.academyId || '';
+    const acadQuery = resolvedAcadId ? `academyId=${resolvedAcadId}&` : '';
+    fetch(`${API_BASE_URL}/routing/class-schedule?${acadQuery}className=${encodeURIComponent(className)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && Array.isArray(data.items)) {
+          setClassDailySchedule(data.items);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setIsLoadingClassSchedule(false));
   };
 
   const closeClassModal = () => {
@@ -2066,6 +2082,39 @@ export default function ClassManager({
                   다른 반의 담임교사를 선택할 경우 해당 교사의 이전 반 배정은 자동으로 해제됩니다.
                 </p>
               </div>
+
+              {/* Field 5: 오늘의 수업 및 일과 일정 (담임교사 웹/앱 연동 조회) */}
+              {classModal.mode === 'EDIT' && (
+                <div className="bg-blue-50/50 border border-blue-200 rounded-2xl p-4 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black text-blue-950">
+                      {classModal.targetClassName} 오늘의 수업 및 일과 일정
+                    </span>
+                    <span className="text-[10px] font-bold text-blue-700 bg-white px-2 py-0.5 rounded-md border border-blue-200">
+                      담임교사 연동
+                    </span>
+                  </div>
+                  {isLoadingClassSchedule ? (
+                    <div className="text-xs text-slate-500 py-3 text-center font-semibold">일과 일정을 불러오는 중...</div>
+                  ) : classDailySchedule.length === 0 ? (
+                    <div className="text-xs text-slate-400 py-2 text-center font-medium">등록된 일과 일정이 없습니다.</div>
+                  ) : (
+                    <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
+                      {classDailySchedule.map((item, idx) => (
+                        <div key={item.id || idx} className="bg-white rounded-xl px-3 py-2 border border-blue-100 flex items-start justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <div className="font-extrabold text-slate-800">{item.title}</div>
+                            {item.desc && <div className="text-[11px] text-slate-500 truncate">{item.desc}</div>}
+                          </div>
+                          <span className="font-mono text-[11px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded shrink-0">
+                            {item.time}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Modal Actions */}
               <div className="flex items-center justify-between pt-4 border-t border-slate-200">

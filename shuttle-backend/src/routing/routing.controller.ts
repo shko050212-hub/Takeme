@@ -592,8 +592,39 @@ export class RoutingController {
   }
 
   @Post('student/:id/note')
-  async updateStudentNote(@Param('id') studentId: number, @Body('memo') memo: string) {
-    return this.routingService.updateStudentNote(Number(studentId), memo);
+  async updateStudentNote(
+    @Param('id') studentId: number,
+    @Body('memo') memo: string,
+    @Body('title') title?: string,
+    @Body('sendNotice') sendNotice?: boolean,
+    @AuthUser() user?: JwtPayload,
+  ) {
+    return this.routingService.updateStudentNote(Number(studentId), memo, user?.sub, { title, sendNotice });
+  }
+
+  @Get('class-schedule')
+  async getClassDailySchedule(
+    @Req() req: any,
+    @AuthUser() user?: JwtPayload,
+    @Query('academyId') academyIdQuery?: string,
+    @Query('className') className?: string,
+  ) {
+    const { academyId, userId } = this.resolveAcademyContext(req, academyIdQuery, user?.sub);
+    return this.routingService.getClassDailySchedule(academyId, className, userId || user?.sub);
+  }
+
+  @Put('class-schedule')
+  async saveClassDailySchedule(
+    @Req() req: any,
+    @AuthUser() user?: JwtPayload,
+    @Body() body?: { academyId?: number; className?: string; items: any[] },
+  ) {
+    const { academyId, userId } = this.resolveAcademyContext(req, body?.academyId, user?.sub);
+    return this.routingService.saveClassDailySchedule(
+      { academyId, className: body?.className, items: body?.items || [] },
+      userId || user?.sub,
+      user?.role,
+    );
   }
 
   @Post('student/:id/board-status')

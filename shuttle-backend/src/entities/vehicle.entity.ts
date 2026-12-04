@@ -29,6 +29,9 @@ export class Vehicle {
   @Column({ default: '000-0000-0000', transformer: encryptionTransformer })
   teacherPhone: string;
 
+  @Column({ type: 'varchar', nullable: true })
+  teacherBirthDate: string | null; // 차량선생님 생년월일 (YYYY-MM-DD, 가입 인증용)
+
   @Column({ type: 'int', default: 25 })
   capacity: number; // Seats available
 

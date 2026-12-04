@@ -1123,11 +1123,13 @@ export class AuthService {
         const inputBusNumber = String(data.busNumber || '').replace(/\s+/g, '');
         const inputPlate = String(data.plateNumber || '').replace(/\s+/g, '').toUpperCase();
         const inputBaseName = cleanTeacherBaseName(searchName || name || '').replace(/\s+/g, '');
+        const inputBirthDate = normalizeBirthDate(data.birthDate);
         const inputPhoneDigits = normalizePhoneDigits(phone || data.phone || savedUser.phone);
 
         if (!inputVehicleId && !inputBusNumber) throw new BadRequestException('담당 호차(차량)를 선택해 주세요.');
         if (!inputPlate) throw new BadRequestException('차량번호를 입력해 주세요.');
         if (!inputBaseName) throw new BadRequestException('차량선생님 성함을 입력해 주세요.');
+        if (!inputBirthDate) throw new BadRequestException('차량선생님 생년월일을 입력해 주세요.');
         if (inputPhoneDigits.length < 10) throw new BadRequestException('차량선생님 연락처를 입력해 주세요.');
 
         const academyVehicles = await this.vehicleRepository.find({
@@ -1143,13 +1145,15 @@ export class AuthService {
           const plateOk = Boolean(dbPlate) && dbPlate === inputPlate;
           const dbBaseName = cleanTeacherBaseName(v.teacherName || '').replace(/\s+/g, '');
           const nameOk = Boolean(dbBaseName) && dbBaseName !== '미정' && dbBaseName === inputBaseName;
+          const dbBirth = normalizeBirthDate(v.teacherBirthDate);
+          const birthOk = !dbBirth || dbBirth === inputBirthDate;
           const dbPhoneDigits = normalizePhoneDigits(v.teacherPhone);
           const phoneOk = Boolean(dbPhoneDigits) && dbPhoneDigits !== '00000000000' && dbPhoneDigits === inputPhoneDigits;
-          return busOk && plateOk && nameOk && phoneOk;
+          return busOk && plateOk && nameOk && birthOk && phoneOk;
         });
 
         if (!matchedVehicle) {
-          throw new BadRequestException('원장님이 등록한 차량선생님 정보(호차·차량번호·성함·연락처)와 일치하지 않습니다.');
+          throw new BadRequestException('원장님이 등록한 차량선생님 정보(호차·차량번호·성함·생년월일·연락처)와 일치하지 않습니다.');
         }
         if (matchedVehicle.teacherUser) {
           throw new BadRequestException('해당 차량은 이미 차량선생님 계정과 연동되어 있습니다.');
@@ -1158,11 +1162,15 @@ export class AuthService {
         const formattedPhone = `${inputPhoneDigits.slice(0, 3)}-${inputPhoneDigits.slice(3, 7)}-${inputPhoneDigits.slice(7, 11)}`;
         savedUser.academy = targetAcademy;
         savedUser.academyId = targetAcademy.id;
+        savedUser.birthDate = inputBirthDate;
         savedUser.phone = formattedPhone;
         savedUser.approvalStatus = 'PENDING';
         await this.usersRepository.save(savedUser);
 
         matchedVehicle.teacherUser = savedUser;
+        if (!matchedVehicle.teacherBirthDate && inputBirthDate) {
+          matchedVehicle.teacherBirthDate = inputBirthDate;
+        }
         matchedVehicle.teacherApprovalStatus = 'PENDING';
         await this.vehicleRepository.save(matchedVehicle);
       } else if (userRole === UserRole.DRIVER) {

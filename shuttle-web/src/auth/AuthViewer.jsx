@@ -75,7 +75,7 @@ export default function AuthViewer({
         plateNumber: staffForm.role === 'HOMEROOM_TEACHER' ? undefined : staffForm.plateNumber.trim(),
         assignedClass: staffForm.role === 'HOMEROOM_TEACHER' ? staffForm.assignedClass.trim() : undefined,
         name: staffForm.name.trim(),
-        birthDate: staffForm.role === 'SHUTTLE_TEACHER' ? undefined : staffForm.birthDate.trim(),
+        birthDate: staffForm.birthDate.trim(),
         phone: formatPhone344(staffForm.phone),
       });
       setShowStaffAddModal(false);
@@ -1416,19 +1416,17 @@ export default function AuthViewer({
                 />
               </div>
 
-              {/* 기사님 / 담임교사: 생년월일 */}
-              {(staffForm.role === 'DRIVER' || staffForm.role === 'HOMEROOM_TEACHER') && (
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">생년월일 *</label>
-                  <input
-                    type="date"
-                    required
-                    value={staffForm.birthDate}
-                    onChange={e => setStaffForm(prev => ({ ...prev, birthDate: e.target.value }))}
-                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-blue-500"
-                  />
-                </div>
-              )}
+              {/* 공통: 생년월일 (기사님 / 차량선생님 / 담임교사) */}
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">생년월일 *</label>
+                <input
+                  type="date"
+                  required
+                  value={staffForm.birthDate}
+                  onChange={e => setStaffForm(prev => ({ ...prev, birthDate: e.target.value }))}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-blue-500"
+                />
+              </div>
 
               {/* 공통: 연락처 (숫자만 3-4-4) */}
               <div>

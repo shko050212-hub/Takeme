@@ -2073,6 +2073,7 @@ export default function Dashboard({ initialEducationLevel } = {}) {
   };
 
   const socketRef = useRef(null);
+  const [socketInstance, setSocketInstance] = useState(null);
 
   useEffect(() => {
     let token = localStorage.getItem('takeme_token');
@@ -2088,6 +2089,7 @@ export default function Dashboard({ initialEducationLevel } = {}) {
       transports: ['websocket', 'polling']
     });
     socketRef.current = socket;
+    setSocketInstance(socket);
 
     socket.on('connect', () => {
       console.log('Manager socket connected:', socket.id);
@@ -2195,6 +2197,16 @@ export default function Dashboard({ initialEducationLevel } = {}) {
 
     socket.on('directorAlert', handleIncomingDirectorAlert);
     socket.on('globalDirectorAlert', handleIncomingDirectorAlert);
+    socket.on('academyArrivalSoon', (data) => {
+      handleIncomingDirectorAlert({
+        id: `arr5m-${data?.vehicleId || Date.now()}`,
+        category: 'GENERAL',
+        title: data?.title || `${data?.busNumber || '셔틀버스'} 유치원 도착 5분 전`,
+        message: data?.message || '원아 전원 탑승 완료 후 유치원 도착 5분 전입니다.',
+        timestamp: data?.timestamp || new Date().toISOString(),
+        data,
+      });
+    });
     socket.on('changeRequestCreated', (data) => {
       setPendingApprovalCount(prev => prev + 1);
       const stId = Number(data?.studentId);
@@ -2293,6 +2305,8 @@ export default function Dashboard({ initialEducationLevel } = {}) {
       socket.off('emergencyAlert');
       socket.off('directorAlert', handleIncomingDirectorAlert);
       socket.off('globalDirectorAlert', handleIncomingDirectorAlert);
+      socket.off('academyArrivalSoon');
+      setSocketInstance(null);
       socket.off('changeRequestCreated');
       socket.off('changeRequestDecided');
       socket.off('changeRequestCancelled');
@@ -5260,11 +5274,12 @@ const parseKindergartenExcelSheet = (sheet) => {
         academy={academy}
         buses={buses}
         busLocations={busLocations}
+        operatingBuses={operatingBuses}
         students={students}
         availableClasses={availableClasses}
         selectedAcademyId={selectedAcademyId}
         activeEducationLevel={activeEducationLevel}
-        socket={socketRef.current}
+        socket={socketInstance || socketRef.current}
         onLogout={handleLogout}
         onRefreshData={() => {
           loadInitialState(selectedAcademyId, { silent: true });

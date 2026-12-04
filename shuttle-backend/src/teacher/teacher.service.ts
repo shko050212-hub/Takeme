@@ -261,7 +261,23 @@ export class TeacherService implements OnModuleInit {
     const candidateStudents = Array.from(candidateMap.values());
 
     const overrides = await this.getActiveOverridesForToday();
-    
+
+    // 하원(AFTERNOON) 방치사고 예방 + 자동 결석 제외를 위한 당일 담임 출석부 조회
+    const todayAttendanceMap = new Map<number, AttendanceStatus>();
+    if (!isMorning && candidateStudents.length > 0) {
+      const todayKst = kstDateString();
+      const candIds = candidateStudents.map(c => c.id);
+      const todayAtts = await this.attendanceRepository.find({
+        where: { student: { id: In(candIds) }, date: todayKst },
+        relations: { student: true },
+      }).catch(() => []);
+      for (const att of todayAtts) {
+        if (att.student?.id) {
+          todayAttendanceMap.set(att.student.id, att.status);
+        }
+      }
+    }
+
     const absentTypes = [
       OverrideType.ABSENCE,
       OverrideType.INDIVIDUAL_DISMISSAL,
@@ -349,6 +365,39 @@ export class TeacherService implements OnModuleInit {
           (s as any).overrideType = override.overrideType;
         }
       } else {
+        // 하원(AFTERNOON) 방치사고 예방형 자동 결석 제외 규칙:
+        // - 조퇴(EARLY_LEAVE) 확정 -> 이미 귀가 완료이므로 하원 명단 제외
+        // - 등·하원 모두 이용 원아(BOTH): 등원 셔틀 결석(boardStatus==='ABSENT' 또는 MORNING 결석 override) AND 담임 출석부 결석(ABSENT) 둘 다 확정일 때만 제외!
+        //   (등원 승차 결석이어도 담임이 출석/지각 체크했거나, 등원 탑승/하차 이력이 있으면 방치 예방을 위해 하원 명단 유지)
+        // - 하원만 셔틀 이용 원아(AFTERNOON_ONLY): 등원 차량 기록이 없으므로 담임 출석부 결석(ABSENT) 확정 시 하원 명단 제외
+        if (!isMorning) {
+          const attStatus = todayAttendanceMap.get(s.id);
+          if (attStatus === AttendanceStatus.EARLY_LEAVE) {
+            return null;
+          }
+          const rawObj = s.raw || {};
+          const bType = String(rawObj['탑승구분'] || '').trim().toUpperCase();
+          const isAfternoonOnly =
+            bType === 'AFTERNOON_ONLY' ||
+            bType === '하원만' ||
+            (!s.assignedVehicle && !!s.assignedDepartureVehicle);
+          const hasMorningAbsentOverride = overrides.some(
+            o =>
+              o.student?.id === s.id &&
+              o.overrideType === OverrideType.ABSENCE &&
+              String(o.direction || 'ALL').toUpperCase() === 'MORNING',
+          );
+          const morningShuttleConfirmedAbsent =
+            (s.boardStatus === 'ABSENT' || hasMorningAbsentOverride) &&
+            s.boardStatus !== 'BOARDED' &&
+            s.boardStatus !== 'DROPPED';
+
+          if (attStatus === AttendanceStatus.ABSENT) {
+            if (isAfternoonOnly || morningShuttleConfirmedAbsent) {
+              return null;
+            }
+          }
+        }
         // 오늘 날짜에 유효한 결석/변동 Override가 없다면 과거 기록된 ABSENT는 오늘 WAITING으로 정상 처리
         if (s.boardStatus === 'ABSENT') {
           s.boardStatus = 'WAITING';
@@ -2183,6 +2232,7 @@ export class TeacherService implements OnModuleInit {
 
     const qb = this.studentRepository.createQueryBuilder('s')
       .leftJoinAndSelect('s.assignedVehicle', 'vehicle')
+      .leftJoinAndSelect('s.assignedDepartureVehicle', 'depVehicle')
       .leftJoinAndSelect('s.parentUser', 'parentUser');
 
     if (academyId) {
@@ -2198,19 +2248,47 @@ export class TeacherService implements OnModuleInit {
 
     const classStudents = allStudents.filter(s => isSameClass(getStudentClassName(s), assignedClass));
 
+    const todayStr = kstDateString();
+    const classStudentIds = classStudents.map(s => s.id);
+    const todayAtts = classStudentIds.length > 0
+      ? await this.attendanceRepository.find({
+          where: { student: { id: In(classStudentIds) }, date: todayStr },
+          relations: { student: true },
+        }).catch(() => [])
+      : [];
+    const attMap = new Map<number, Attendance>(todayAtts.filter(a => a.student?.id).map(a => [a.student!.id, a]));
+
     const students = classStudents.map(s => {
       const override = overrides.find(o => o.student?.id === s.id);
+      const todayAtt = attMap.get(s.id);
+      const hasOneTimeBoarding = Boolean(override && override.overrideType === OverrideType.ONE_TIME_BOARDING);
       let vehicleName = s.assignedVehicle?.busNumber || '미지정';
+      let departureVehicleName = s.assignedDepartureVehicle?.busNumber || s.assignedVehicle?.busNumber || '미지정';
       if (override && override.newVehicleId) {
         const mappedBus = vehicleNameById.get(override.newVehicleId) || `${override.newVehicleId}호차`;
-        vehicleName = `${mappedBus} (임시변경)`;
+        const ovDir = String(override.direction || 'ALL').toUpperCase();
+        if (ovDir === 'AFTERNOON') {
+          departureVehicleName = `${mappedBus} (하원 임시변경)`;
+        } else {
+          vehicleName = `${mappedBus} (임시변경)`;
+          departureVehicleName = `${mappedBus} (임시변경)`;
+        }
       }
 
       let status = 'WAITING';
       let statusText = '탑승 대기';
-      if (override && [OverrideType.ABSENCE, OverrideType.PICKUP, OverrideType.INDIVIDUAL_DISMISSAL, OverrideType.NO_SHUTTLE].includes(override.overrideType)) {
+      if (override && override.overrideType === OverrideType.ABSENCE) {
         status = 'ABSENT';
         statusText = '결석 (미탑승)';
+      } else if (override && [OverrideType.PICKUP, OverrideType.INDIVIDUAL_DISMISSAL, OverrideType.NO_SHUTTLE].includes(override.overrideType)) {
+        status = 'PICKUP';
+        statusText = override.overrideType === OverrideType.INDIVIDUAL_DISMISSAL ? '개별 하원' : '직접 픽업 (미탑승)';
+      } else if (todayAtt?.status === AttendanceStatus.EARLY_LEAVE) {
+        status = 'PICKUP';
+        statusText = '조퇴 (귀가 완료)';
+      } else if (s.isNotRiding && !hasOneTimeBoarding) {
+        status = 'NOT_RIDING';
+        statusText = '도보/자차 (셔틀 미이용)';
       } else if (s.boardStatus === 'BOARDED') {
         status = 'BOARDED';
         statusText = '탑승 완료';
@@ -2220,21 +2298,30 @@ export class TeacherService implements OnModuleInit {
       } else if (s.boardStatus === 'ABSENT') {
         status = 'ABSENT';
         statusText = '결석 (미탑승)';
+      } else if (s.boardStatus === 'SELF_PICKUP') {
+        status = 'PICKUP';
+        statusText = '직접 픽업';
       }
 
-      const rawPhone = s.raw ? (s.raw['학부모연락처'] || s.raw['연락처'] || s.raw['전화번호'] || '') : '';
-      const parentPhone = s.parentUser?.phone || rawPhone || '';
+      const rawPhone = s.raw ? (s.raw['학부모연락처'] || s.raw['연락처'] || s.raw['전화번호'] || s.raw['부모연락처'] || '') : '';
+      const parentPhone = s.phone || s.parentUser?.phone || rawPhone || '';
 
       return {
         id: s.id,
         name: s.adminDisplayName || s.name,
         vehicle: vehicleName,
         vehicleName,
+        departureVehicle: departureVehicleName,
+        departureVehicleName,
         assignedVehicleName: vehicleName,
         className: s.className || getStudentClassName(s) || assignedClass || '',
         status,
         statusText,
+        isNotRiding: Boolean(s.isNotRiding && !hasOneTimeBoarding),
+        attendanceStatus: todayAtt?.status || null,
+        overrideType: override?.overrideType || null,
         boarded: status === 'BOARDED',
+        dropped: status === 'DROPPED',
         absent: status === 'ABSENT',
         boardedAt: s.actualBoardTime ? new Date(s.actualBoardTime).toISOString() : null,
         address: s.address,
@@ -2249,8 +2336,10 @@ export class TeacherService implements OnModuleInit {
       summary: {
         total: students.length,
         boarded: students.filter(s => s.status === 'BOARDED').length,
+        dropped: students.filter(s => s.status === 'DROPPED').length,
         waiting: students.filter(s => s.status === 'WAITING').length,
         absent: students.filter(s => s.status === 'ABSENT').length,
+        pickup: students.filter(s => s.status === 'PICKUP' || s.status === 'NOT_RIDING').length,
       }
     };
   }
@@ -2310,14 +2399,25 @@ export class TeacherService implements OnModuleInit {
       if (a.student?.id) attendanceMap.set(a.student.id, a);
     }
 
+    const todayOverrides = date === kstDateString() ? await this.getActiveOverridesForToday() : [];
+    const overrideMap = new Map<number, ScheduleOverride>();
+    for (const ov of todayOverrides) {
+      if (ov.student?.id && !overrideMap.has(ov.student.id)) {
+        overrideMap.set(ov.student.id, ov);
+      }
+    }
+
     const studentList = classStudents.map(s => {
       const existing = attendanceMap.get(s.id);
+      const ov = overrideMap.get(s.id);
 
       let currentStatus: AttendanceStatus = AttendanceStatus.PRESENT;
       if (existing) {
         currentStatus = existing.status;
-      } else if (s.boardStatus === 'ABSENT') {
+      } else if (ov?.overrideType === OverrideType.ABSENCE || s.boardStatus === 'ABSENT') {
         currentStatus = AttendanceStatus.ABSENT;
+      } else if (ov?.overrideType === OverrideType.LATENESS) {
+        currentStatus = AttendanceStatus.LATE;
       } else {
         currentStatus = AttendanceStatus.PRESENT;
       }
@@ -2326,8 +2426,9 @@ export class TeacherService implements OnModuleInit {
         studentId: s.id,
         name: s.adminDisplayName || s.name,
         status: currentStatus,
-        memo: existing?.memo || '',
+        memo: existing?.memo || ov?.reason || '',
         boardStatus: s.boardStatus || 'WAITING',
+        overrideType: ov?.overrideType || null,
         actualBoardTime: s.actualBoardTime ? new Date(s.actualBoardTime).toISOString() : null,
         vehicleName: s.assignedVehicle?.busNumber || '미지정',
         isRecorded: !!existing,

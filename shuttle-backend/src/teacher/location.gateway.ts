@@ -794,12 +794,23 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       });
     }
 
-    // 도착 2분 전 / 유치원 도착 알림 (학부모 TakeMe 알림은 routingService 가 보낸다. 여기서는 실시간 화면용 소켓만)
+    // 도착 2분 전 / 유치원 도착 5분 전 지오펜싱 / 유치원 도착 알림 (TakeMe 알림+푸시는 routingService 가 발송, 여기서는 실시간 화면용 소켓 브로드캐스트)
     try {
       const notificationsToEmit = await this.routingService.checkArrivalAndNotify(vehicleId, lat, lng, data?.speedKmh ?? null);
-      // 원아 이름이 담긴 접근 알림은 그 원아의 학부모 개인 방에만 보낸다(예전에는 차량 방·기관 방에 학부모 이메일까지 보냈다).
       for (const noti of notificationsToEmit) {
         const { parentUserId, ...rest } = noti as any;
+        if (rest.kind === 'ACADEMY_ARRIVAL_SOON' && rest.academyId) {
+          this.server.to(academyStaffRoom(Number(rest.academyId))).emit('academyArrivalSoon', rest);
+          this.server.to(academyAdminRoom(Number(rest.academyId))).emit('directorAlert', {
+            id: `arr5m-${rest.vehicleId}-${Date.now()}`,
+            category: 'GENERAL',
+            title: rest.title,
+            message: rest.message,
+            timestamp: rest.timestamp,
+            data: rest,
+          });
+          continue;
+        }
         if (!parentUserId) continue;
         // PROGRESS: 학부모 화면의 '몇 정거장 전' 진행 막대 / 그 외: 도착 임박·유치원 도착
         this.server.to(`user_${parentUserId}`).emit(rest.kind === 'PROGRESS' ? 'busProgress' : 'busArriving', rest);

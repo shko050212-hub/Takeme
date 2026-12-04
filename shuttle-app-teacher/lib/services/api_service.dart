@@ -1321,6 +1321,46 @@ class ApiService {
     } catch (_) {}
     return null;
   }
+
+  /// 반별 오늘의 수업 및 일과 일정 조회 (담임 웹·앱·원장 반관리·학부모 앱 동기화)
+  Future<List<Map<String, dynamic>>> getClassDailySchedule(String className) async {
+    try {
+      final uri = Uri.parse('${AppConfig.apiHost}/routing/class-schedule').replace(
+        queryParameters: {'className': className},
+      );
+      final res = await getWithAuth(uri);
+      if (res.statusCode == 200) {
+        final data = _decodeBody(res);
+        final items = data is Map ? (data['items'] as List? ?? []) : [];
+        return items.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+    } catch (e) {
+      debugPrint('[ApiService] getClassDailySchedule error: $e');
+    }
+    return [];
+  }
+
+  /// 반별 오늘의 수업 및 일과 일정 저장
+  Future<Map<String, dynamic>> saveClassDailySchedule(
+    String className,
+    List<Map<String, dynamic>> items,
+  ) async {
+    try {
+      final uri = Uri.parse('${AppConfig.apiHost}/routing/class-schedule');
+      final res = await putWithAuth(uri, {
+        'className': className,
+        'items': items,
+      });
+      final data = _decodeBody(res);
+      return {
+        'success': res.statusCode == 200 || res.statusCode == 201,
+        'items': data is Map ? (data['items'] as List? ?? items) : items,
+        'message': data is Map ? (data['message']?.toString() ?? '저장되었습니다.') : '저장되었습니다.',
+      };
+    } catch (e) {
+      return {'success': false, 'message': '일정 저장 중 오류가 발생했습니다.'};
+    }
+  }
 }
 
 /// 서버 응답(JSON) 읽기. 서버가 잠깐 멈췄을 때 오는 HTML 오류 페이지 등 JSON 이 아니면

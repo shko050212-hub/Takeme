@@ -24,6 +24,7 @@ import { AttendanceSubmission } from '../entities/attendance-submission.entity';
 import { CloudDocument } from '../entities/cloud-document.entity';
 import { LegalExpiry } from '../entities/legal-expiry.entity';
 import { MediaAsset } from '../entities/media-asset.entity';
+import { ClassDailySchedule } from '../entities/class-daily-schedule.entity';
 
 @Module({
   imports: [
@@ -33,7 +34,7 @@ import { MediaAsset } from '../entities/media-asset.entity';
       AcademyHoliday, Notification, PickupPoint,
       BoardPost, BoardComment, BoardPostRead, AuditLog, YearlyZoneMapping,
       Attendance, AttendanceSubmission,
-      CloudDocument, LegalExpiry, MediaAsset,
+      CloudDocument, LegalExpiry, MediaAsset, ClassDailySchedule,
     ]),
     HttpModule
   ],

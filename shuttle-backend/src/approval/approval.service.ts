@@ -349,6 +349,10 @@ export class ApprovalService {
     let direction = data.direction || RequestDirection.ALL;
     if (direction === 'BOARDING' || direction === 'GOTO') direction = RequestDirection.MORNING;
     else if (direction === 'ALIGHTING' || direction === 'GOHOME') direction = RequestDirection.AFTERNOON;
+    // 담임교사는 하원(AFTERNOON) 변경·결재만 신청 가능 (등원은 출석부로 관리)
+    if (callingUser.role === UserRole.HOMEROOM_TEACHER) {
+      direction = RequestDirection.AFTERNOON;
+    }
     const reason = (data.reason || data.message || '').trim();
 
     let newAddress = data.newAddress || data.address || undefined;
@@ -517,12 +521,12 @@ export class ApprovalService {
         this.userRepo.find({ where: whereConditions }),
         isShuttleRequest ? this.getVehicleStaffIds([targetVehicle?.id, student.assignedVehicle?.id, student.assignedDepartureVehicle?.id]) : Promise.resolve([] as number[]),
       ]).then(([users, vehicleStaffIds]) => {
-        const ids = Array.from(new Set([...users.map((u) => u.id), ...vehicleStaffIds]));
+        const ids = Array.from(new Set([...users.map((u) => u.id), ...vehicleStaffIds])).filter(id => id !== callingUser?.id);
         if (ids.length > 0) {
           this.chatService?.sendSystemNotificationToUsers(
             ids,
             '통학 변동 신청 접수',
-            `[신규 신청] ${student.adminDisplayName || student.name} 원아의 ${typeKr} 신청이 접수되었습니다. (적용일: ${targetDate}${targetVehicle ? `, 배정차량: ${targetVehicle.busNumber}` : ''})`,
+            `[신규 신청] ${student.adminDisplayName || student.name} 원아의 ${typeKr} 신청이 접수되었습니다. (적용일: ${targetDate}${targetVehicle ? `, 배정차량: ${targetVehicle.busNumber}` : ''}${newAddress ? `, 위치: ${newAddress}` : ''})`,
             { type: 'change_request', metadata: { requestId: saved.id, vehicleId: targetVehicle?.id } }
           ).catch(() => {});
         }
@@ -585,9 +589,9 @@ export class ApprovalService {
   }
 
   /**
-   * 담임교사용: 자기 반 학생들의 오늘 통학 변경 현황
+   * 담임교사용: 자기 반 학생들의 통학 변경 현황 (scope='month' | 'all' 지원하여 일정·일지 및 결재 히스토리에서도 403 없이 조회)
    */
-  async getClassTodayRequests(callingUser: User) {
+  async getClassTodayRequests(callingUser: User, scope: string = 'today') {
     const today = kstDateString();
     const assignedClass = callingUser.assignedClass;
     const academyId = callingUser.academyId || (callingUser as any).academy?.id;
@@ -602,11 +606,20 @@ export class ApprovalService {
 
     const qb = this.approvalRepo.createQueryBuilder('req')
       .leftJoinAndSelect('req.student', 'student')
+      .leftJoinAndSelect('student.assignedVehicle', 'studentAssignedVehicle')
+      .leftJoinAndSelect('student.assignedDepartureVehicle', 'studentDepVehicle')
       .leftJoinAndSelect('req.requester', 'requester')
+      .leftJoinAndSelect('req.processedBy', 'processedBy')
       .leftJoinAndSelect('req.targetVehicle', 'targetVehicle')
-      .where('req.targetDate = :today', { today })
-      .andWhere('(req.academyId = :academyId OR student.academyId = :academyId)', { academyId })
+      .where('(req.academyId = :academyId OR student.academyId = :academyId)', { academyId })
       .orderBy('req.createdAt', 'DESC');
+
+    if (scope !== 'all' && scope !== 'month') {
+      qb.andWhere('req.targetDate = :today', { today });
+    } else if (scope === 'month') {
+      const fromDt = new Date(Date.now() - 45 * 86400000).toISOString().slice(0, 10);
+      qb.andWhere('req.targetDate >= :fromDt', { fromDt });
+    }
 
     const allRequests = await qb.getMany();
 
@@ -638,6 +651,7 @@ export class ApprovalService {
         ...r,
         typeKr: typeToKorean(r.type),
         studentName: r.student?.adminDisplayName || r.student?.name,
+        busNumber: r.targetVehicle?.busNumber || r.student?.assignedDepartureVehicle?.busNumber || r.student?.assignedVehicle?.busNumber || '',
         targetAddress: r.newAddress || r.address || undefined,
       })),
     };
@@ -1520,6 +1534,16 @@ export class ApprovalService {
       throw new ForbiddenException('일정을 등록할 권한이 없습니다.');
     }
 
+    if (isHomeroom && !isAdmin) {
+      if (!callingUser.assignedClass) {
+        throw new BadRequestException('담당 반이 배정된 후 반 일정을 등록할 수 있습니다.');
+      }
+      if (data.type === CalendarEventType.ACADEMY_HOLIDAY || data.type === CalendarEventType.VACATION) {
+        throw new BadRequestException('담임교사는 원 전체 휴업일/방학을 등록할 수 없습니다. 반 일정을 등록해 주세요.');
+      }
+      data.targetClass = callingUser.assignedClass;
+    }
+
     if (isTeacher && !isAdmin && !isHomeroom) {
       if (data.type !== CalendarEventType.EVENT && data.type !== CalendarEventType.CLASS_HOLIDAY) {
         throw new BadRequestException('교사는 반 행사 일정만 등록할 수 있습니다.');
@@ -1606,8 +1630,11 @@ export class ApprovalService {
       throw new ForbiddenException('타 기관의 일정은 삭제할 수 없습니다.');
     }
 
-    if ((callingUser.role === UserRole.TEACHER || callingUser.role === UserRole.SHUTTLE_TEACHER) && event.targetClass && event.targetClass !== callingUser.assignedClass) {
-      throw new ForbiddenException('담당 반의 일정만 삭제할 수 있습니다.');
+    if (
+      (callingUser.role === UserRole.HOMEROOM_TEACHER || callingUser.role === UserRole.TEACHER || callingUser.role === UserRole.SHUTTLE_TEACHER) &&
+      (!event.targetClass || !isSameClass(event.targetClass, callingUser.assignedClass))
+    ) {
+      throw new ForbiddenException('본인 담당 반의 일정만 삭제할 수 있습니다.');
     }
 
     await this.holidayRepo.remove(event);

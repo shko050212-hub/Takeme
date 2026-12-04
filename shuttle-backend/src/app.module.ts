@@ -37,6 +37,7 @@ import { DirectionsModule } from './directions/directions.module';
 import { MediaAsset } from './entities/media-asset.entity';
 import { MediaModule } from './media/media.module';
 import { UserDevice } from './entities/user-device.entity';
+import { ClassDailySchedule } from './entities/class-daily-schedule.entity';
 
 @Module({
   imports: [
@@ -84,6 +85,7 @@ import { UserDevice } from './entities/user-device.entity';
           LegalExpiry,
           MediaAsset,
           UserDevice,
+          ClassDailySchedule,
         ],
         synchronize: true,
         ssl: config.get<string>('DB_SSL') === 'true' ? { rejectUnauthorized: false } : false,

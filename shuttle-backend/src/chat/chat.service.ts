@@ -83,6 +83,10 @@ export class ChatService implements OnModuleInit {
       (userIds: number[], title: string, body: string, data?: Record<string, any>, settingType?: any) =>
         this.pushToUsers(userIds, title, body, data, settingType),
     );
+    this.routingService.registerUserNotificationHandler(
+      (userIds: number[], title: string, message: string, options?: any) =>
+        this.sendSystemNotificationToUsers(userIds, title, message, options),
+    );
     this.routingService.registerStudentNotificationHandler(
       (studentId: number, title: string, content: string, roles: any[], options?: any) => {
         return this.notifyStudentRelated(studentId, title, content, roles as any, options);
@@ -1867,13 +1871,13 @@ export class ChatService implements OnModuleInit {
       );
     }
 
-    // 2. 자가 승인 금지: 신청자 본인은 자신이 올린 결재 건을 결재할 수 없음
+    // 2. 자가 승인 금지: 신청자 본인은 자신이 올린 결재 건을 결재할 수 없음 (단, 역제안 RE_REQUESTED 수락/반려는 원 신청자 허용)
     const isRequester =
       (message.sender && message.sender.id === decider.id) ||
       (payload.requesterEmail && payload.requesterEmail.toLowerCase() === decider.email.toLowerCase()) ||
       (payload.requesterId && Number(payload.requesterId) === decider.id);
 
-    if (isRequester) {
+    if (isRequester && payload.status !== 'RE_REQUESTED') {
       throw new ForbiddenException(
         '본인이 직접 신청한 결재 건은 본인이 결재할 수 없습니다. 상대방(담당 차량선생님 또는 원장님)만 결재 가능합니다.'
       );
@@ -2127,17 +2131,19 @@ export class ChatService implements OnModuleInit {
       student.boardStatus = 'WAITING';
       const savedStudent = await this.studentRepo.save(student);
 
-      // Sync student_schedules
-      await this.studentRepo.query(
-        `UPDATE student_schedules SET "assignedVehicleId" = $1 WHERE "studentId" = $2`,
-        [vehicle.id, savedStudent.id],
-      ).catch(() => {});
+      // Sync student_schedules (정규 등록일 때만 영구 스케줄 갱신; 당일 1회성은 마스터 스케줄 보존)
+      if (!isTodayOnly) {
+        await this.studentRepo.query(
+          `UPDATE student_schedules SET "assignedVehicleId" = $1 WHERE "studentId" = $2`,
+          [vehicle.id, savedStudent.id],
+        ).catch(() => {});
+      }
 
-      // 2. Expand Vehicle Zone Polygon (정규 셔틀 등록인 경우에만 구역 영구 확장)
+      // 2. Expand Vehicle Zone Polygon (정규 셔틀 등록이면서 반경 이내인 경우에만 실제 탑승 원아 기준 구역 확장)
       if (!isTodayOnly) {
         try {
           const busStudents = await this.studentRepo.find({
-            where: { assignedVehicle: { id: vehicle.id } },
+            where: { assignedVehicle: { id: vehicle.id }, isNotRiding: false },
           });
           const points: [number, number][] = [];
           for (const bs of busStudents) {
@@ -2145,10 +2151,6 @@ export class ChatService implements OnModuleInit {
               points.push([Number(bs.latitude), Number(bs.longitude)]);
             }
           }
-          if (payload.latitude && payload.longitude) {
-            points.push([Number(payload.latitude), Number(payload.longitude)]);
-          }
-
           const expandedPolygon = this.routingService.generateZonePolygon(points);
           if (expandedPolygon && expandedPolygon.length >= 3) {
             vehicle.polygonCoordinates = JSON.stringify(expandedPolygon);

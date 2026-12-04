@@ -41,13 +41,13 @@ export class ApprovalController {
   }
 
   /**
-   * 담임교사용: 자기 반 오늘 통학 변경 현황
+   * 담임교사용: 자기 반 통학 변경 현황 (scope=today|month|all)
    */
   @UseGuards(JwtAuthGuard)
   @Get('class-today')
-  async getClassTodayRequests(@Req() req: any) {
+  async getClassTodayRequests(@Req() req: any, @Query('scope') scope?: string) {
     const user = req.dbUser;
-    return this.approvalService.getClassTodayRequests(user);
+    return this.approvalService.getClassTodayRequests(user, scope || 'today');
   }
 
   /**

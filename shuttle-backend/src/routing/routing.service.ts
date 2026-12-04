@@ -38,7 +38,7 @@ import {
   toStoredMediaRefs,
   uploadToS3,
 } from '../utils/s3.util';
-import { applyBoardVisibility, canViewBoardPost, getLinkedClassNames } from '../utils/board-visibility.util';
+import { applyBoardVisibility, canViewBoardPost, getLinkedClassNames, getLinkedStudentIds } from '../utils/board-visibility.util';
 import { getStudentClassName, hasAssignedClass, isSameClass, HOMEROOM_ROLE, kstDateString, isValidDateString, cleanStopLocationName } from '../utils/school.util';
 import { Attendance, AttendanceStatus } from '../entities/attendance.entity';
 import { AttendanceSubmission } from '../entities/attendance-submission.entity';
@@ -46,6 +46,7 @@ import { MediaAsset } from '../entities/media-asset.entity';
 import { formatTeacherName, cleanTeacherBaseName } from '../utils/teacher.util';
 import { CloudDocument } from '../entities/cloud-document.entity';
 import { LegalExpiry } from '../entities/legal-expiry.entity';
+import { ClassDailySchedule, ClassDailyScheduleItem } from '../entities/class-daily-schedule.entity';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
@@ -96,6 +97,8 @@ export class RoutingService implements OnModuleInit {
     private legalExpiryRepository: Repository<LegalExpiry>,
     @InjectRepository(MediaAsset)
     private mediaAssetRepository: Repository<MediaAsset>,
+    @InjectRepository(ClassDailySchedule)
+    private classDailyScheduleRepository: Repository<ClassDailySchedule>,
     private httpService: HttpService,
     private configService: ConfigService,
   ) {}
@@ -194,12 +197,88 @@ export class RoutingService implements OnModuleInit {
       events.push({ kind: 'SOON', studentId: st.id, studentName: name, parentUserId: st.parentUser?.id, message });
     }
 
-    // 2) 유치원 도착 (등원)
+    // 2) 유치원 도착 5분 전 지오펜싱 알림 (등원 중 대기 원아 0명 = 전원 탑승 완료 후 유치원 도착 5분 전 -> 담임교사·원장 폰+웹 알림)
+    //    & 유치원 도착 완료 알림 (학부모)
     const acLat = vehicle?.academy?.latitude ? Number(vehicle.academy.latitude) : null;
     const acLng = vehicle?.academy?.longitude ? Number(vehicle.academy.longitude) : null;
     if (acLat && acLng) {
       const toAcademy = RoutingService.distanceM(lat, lng, acLat, acLng);
       if (toAcademy > 500) this.vehicleLeftAcademy.set(vehicleId, true);
+
+      const boardedStudents = students.filter(st => !st.isNotRiding && st.boardStatus === 'BOARDED');
+      if (isMorning && pending.length === 0 && boardedStudents.length > 0 && toAcademy > 150) {
+        const etaToAcademySec = (toAcademy * 1.3) / speedMps;
+        // 지오펜싱 조건: 남은 시간 5분(300초) 이내 또는 유치원 반경 1.2km 이내 진입 시 당일 등원 1회 발송
+        if (etaToAcademySec <= 300 || toAcademy <= 1200) {
+          const soonKey = `academy5min:${vehicleId}:${slot}`;
+          if (!this.sentArrivalAlerts.has(soonKey)) {
+            this.sentArrivalAlerts.add(soonKey);
+            const academyId = vehicle?.academy?.id;
+            const academyName = vehicle?.academy?.name || '유치원';
+            const rawBus = String(vehicle?.busNumber || '').trim();
+            const busLabel = !rawBus ? '셔틀버스' : rawBus.endsWith('호차') ? rawBus : rawBus.endsWith('호') ? `${rawBus}차` : `${rawBus}호차`;
+            const etaMin = Math.max(1, Math.min(5, Math.round(etaToAcademySec / 60)));
+            const boardedClasses = Array.from(new Set(boardedStudents.map(st => getStudentClassName(st)).filter(Boolean)));
+            const arrivalMsg = `${busLabel}가 원아 ${boardedStudents.length}명 전원 탑승을 마치고 약 ${etaMin}분 후 ${academyName}에 도착합니다. 맞이 준비를 해주세요.`;
+
+            if (academyId) {
+              try {
+                const staffUsers = await this.userRepository.find({
+                  where: {
+                    academyId,
+                    role: In([UserRole.ACADEMY_ADMIN, UserRole.DESK_STAFF, UserRole.HOMEROOM_TEACHER, UserRole.TEACHER]),
+                  },
+                });
+                const recipientIds = staffUsers
+                  .filter(u => {
+                    if (u.role === UserRole.ACADEMY_ADMIN || u.role === UserRole.DESK_STAFF) return true;
+                    if (!u.assignedClass) return false;
+                    return boardedClasses.some(cls => isSameClass(u.assignedClass, cls));
+                  })
+                  .map(u => u.id);
+
+                if (recipientIds.length > 0) {
+                  if (this.userNotificationHandler) {
+                    void this.userNotificationHandler(recipientIds, `${busLabel} 유치원 도착 ${etaMin}분 전`, arrivalMsg, {
+                      type: 'shuttle',
+                      metadata: {
+                        kind: 'ACADEMY_ARRIVAL_SOON',
+                        vehicleId,
+                        busNumber: busLabel,
+                        etaMinutes: etaMin,
+                        boardedCount: boardedStudents.length,
+                        classNames: boardedClasses,
+                      },
+                    });
+                  } else if (this.pushHandler) {
+                    void this.pushHandler(recipientIds, `${busLabel} 유치원 도착 ${etaMin}분 전`, arrivalMsg, {
+                      type: 'shuttle',
+                      kind: 'ACADEMY_ARRIVAL_SOON',
+                      vehicleId,
+                    }, 'shuttle');
+                  }
+                }
+              } catch (err) {
+                console.warn('[checkArrivalAndNotify] academy 5min alert error:', err);
+              }
+
+              events.push({
+                kind: 'ACADEMY_ARRIVAL_SOON',
+                academyId,
+                vehicleId,
+                busNumber: busLabel,
+                etaMinutes: etaMin,
+                boardedCount: boardedStudents.length,
+                classNames: boardedClasses,
+                title: `${busLabel} 유치원 도착 ${etaMin}분 전`,
+                message: arrivalMsg,
+                timestamp: new Date().toISOString(),
+              });
+            }
+          }
+        }
+      }
+
       if (isMorning && toAcademy <= 150 && this.vehicleLeftAcademy.get(vehicleId)) {
         this.vehicleLeftAcademy.set(vehicleId, false);
         const academyName = vehicle?.academy?.name || '유치원';
@@ -501,47 +580,95 @@ export class RoutingService implements OnModuleInit {
     this.pushHandler = fn;
   }
 
+  private userNotificationHandler?: (userIds: number[], title: string, message: string, options?: any) => Promise<any>;
+
+  /** ChatService 가 개인 TakeMe 알림방 메시지 + 휴대폰 푸시를 함께 보내는 함수를 등록한다 */
+  public registerUserNotificationHandler(fn: (userIds: number[], title: string, message: string, options?: any) => Promise<any>) {
+    this.userNotificationHandler = fn;
+  }
+
   /**
-   * 새 알림장·게시물 휴대폰 푸시.
-   * 전체 공개면 기관의 학부모·교사·기사, 반 공개면 그 반 원아의 학부모와 그 반 담임에게. 글쓴이는 뺀다.
+   * 새 알림장·게시물(1:1 개별 알림장 포함) 푸시 알림 + TakeMe 알림방 메시지 동시 발송.
+   * - INDIVIDUAL(1:1 개별 알림장): 대상 원아의 학부모에게만 발송
+   * - CLASS(나의 반): 해당 반 원아의 학부모와 그 반 담임에게 발송
+   * - ALL(전체 공개): 기관 학부모 및 교직원에게 발송
+   * (작성자 본인은 제외)
    */
   private async pushNewBoardPost(post: BoardPost, academyId: number, authorUserId?: number) {
-    if (!this.pushHandler) return;
+    if (!this.userNotificationHandler && !this.pushHandler) return;
     try {
       const ids = new Set<number>();
+      const isIndividual = post.visibility === 'INDIVIDUAL' && !!post.targetStudentId;
       const isClass = post.visibility === 'CLASS' && !!post.targetClass;
-      const students = await this.studentRepository.find({
-        where: { academy: { id: academyId } },
-        relations: { parentUser: true },
-      });
-      for (const st of students) {
-        if (isClass && !isSameClass(getStudentClassName(st), post.targetClass)) continue;
-        if (st.parentUser?.id) ids.add(st.parentUser.id);
-      }
       const isNotice = post.postType === 'NOTICE';
-      // 알림장(NOTICE)은 학부모 및 담임교사에게만 발송 (차량교사/기사는 제외)
-      // 일반 게시물(POST) 전체 공개 시에만 전 직원(담임, 차량, 기사) 포함
-      const staffRoles = isClass
-        ? [UserRole.HOMEROOM_TEACHER]
-        : (isNotice ? [UserRole.HOMEROOM_TEACHER] : [UserRole.HOMEROOM_TEACHER, UserRole.SHUTTLE_TEACHER, UserRole.DRIVER]);
-      const staff = await this.userRepository.find({
-        where: {
-          academyId,
-          role: In(staffRoles),
-        },
-      });
-      for (const u of staff) {
-        if (isClass && !isSameClass(u.assignedClass, post.targetClass)) continue;
-        ids.add(u.id);
+
+      if (isIndividual) {
+        const targetStudent = await this.studentRepository.findOne({
+          where: { id: Number(post.targetStudentId) },
+          relations: { parentUser: true },
+        });
+        if (targetStudent?.parentUser?.id) {
+          ids.add(targetStudent.parentUser.id);
+        }
+      } else {
+        const students = await this.studentRepository.find({
+          where: { academy: { id: academyId } },
+          relations: { parentUser: true },
+        });
+        for (const st of students) {
+          if (isClass && !isSameClass(getStudentClassName(st), post.targetClass)) continue;
+          if (st.parentUser?.id) ids.add(st.parentUser.id);
+        }
+        // 알림장(NOTICE)은 학부모 및 담임교사에게만 발송 (차량교사/기사는 제외)
+        // 일반 게시물(POST) 전체 공개 시에만 전 직원(담임, 차량, 기사) 포함
+        const staffRoles = isClass
+          ? [UserRole.HOMEROOM_TEACHER]
+          : (isNotice ? [UserRole.HOMEROOM_TEACHER] : [UserRole.HOMEROOM_TEACHER, UserRole.SHUTTLE_TEACHER, UserRole.DRIVER]);
+        const staff = await this.userRepository.find({
+          where: {
+            academyId,
+            role: In(staffRoles),
+          },
+        });
+        for (const u of staff) {
+          if (isClass && !isSameClass(u.assignedClass, post.targetClass)) continue;
+          ids.add(u.id);
+        }
       }
+
       if (authorUserId) ids.delete(authorUserId);
-      await this.pushHandler(
-        Array.from(ids),
-        isNotice ? '새 알림장' : '새 게시물',
-        post.title || (isNotice ? '새 알림장이 등록되었습니다.' : '새 게시물이 등록되었습니다.'),
-        { type: isNotice ? 'notice' : 'board', postId: post.id },
-        isNotice ? 'notice' : 'post',
-      );
+      const targetIds = Array.from(ids);
+      if (targetIds.length === 0) return;
+
+      const title = isIndividual
+        ? `[개별 알림장] ${post.targetStudentName ? `${post.targetStudentName} 원아 ` : ''}1:1 알림장`
+        : (isNotice ? '새 알림장' : '새 게시물');
+      const bodyPreview = post.title || (post.content ? String(post.content).slice(0, 80) : (isNotice ? '새 알림장이 등록되었습니다.' : '새 게시물이 등록되었습니다.'));
+      const fullMessage = isIndividual && post.content
+        ? `${post.title ? `${post.title}\n` : ''}${post.content}`
+        : bodyPreview;
+      const notiType = isNotice ? 'notice' : 'post';
+
+      // TakeMe 알림방 메시지 + 휴대폰 푸시 동시 발송
+      if (this.userNotificationHandler) {
+        await this.userNotificationHandler(targetIds, title, fullMessage, {
+          type: notiType,
+          metadata: {
+            type: isNotice ? 'notice' : 'board',
+            postId: post.id,
+            visibility: post.visibility,
+            targetStudentId: post.targetStudentId || null,
+          },
+        });
+      } else if (this.pushHandler) {
+        await this.pushHandler(
+          targetIds,
+          title,
+          bodyPreview,
+          { type: isNotice ? 'notice' : 'board', postId: post.id, visibility: post.visibility },
+          notiType,
+        );
+      }
     } catch (err) {
       console.warn('[RoutingService] pushNewBoardPost error:', err);
     }
@@ -2235,6 +2362,8 @@ export class RoutingService implements OnModuleInit {
         driverBirthDate: v.driverBirthDate || '',
         teacherName: v.teacherName ? formatTeacherName(v.teacherName) : '미정',
         teacherPhone: v.teacherPhone,
+        teacherBirthDate: v.teacherBirthDate || '',
+        isOperating: Boolean(v.isOperating),
         capacity: v.capacity,
         driverApprovalStatus: v.driverApprovalStatus,
         teacherApprovalStatus: v.teacherApprovalStatus,
@@ -2802,6 +2931,7 @@ export class RoutingService implements OnModuleInit {
 
       vehicle.plateNumber = plate;
       vehicle.teacherName = formatTeacherName(rawName);
+      if (normBirthDate) vehicle.teacherBirthDate = normBirthDate;
       vehicle.teacherPhone = formattedPhone;
       if (!vehicle.teacherUser) {
         vehicle.teacherApprovalStatus = 'UNREGISTERED';
@@ -4605,6 +4735,7 @@ export class RoutingService implements OnModuleInit {
       driverBirthDate: data.driverBirthDate ? (normalizeBirthDate(data.driverBirthDate) || String(data.driverBirthDate).trim()) : null,
       teacherName: data.teacherName ? formatTeacherName(String(data.teacherName).trim()) : '미정',
       teacherPhone: data.teacherPhone ? String(data.teacherPhone).trim() : '000-0000-0000',
+      teacherBirthDate: data.teacherBirthDate ? (normalizeBirthDate(data.teacherBirthDate) || String(data.teacherBirthDate).trim()) : null,
       capacity: Number(data.capacity) || 25,
       colorHex: data.color || data.colorHex || this.getDistinctColor(),
       polygonCoordinates: Array.isArray(data.polygonCoordinates) ? data.polygonCoordinates : [],
@@ -5221,12 +5352,16 @@ export class RoutingService implements OnModuleInit {
         if (!hasAssignedClass(assignedClass)) {
           qb.andWhere('1 = 0');
         } else {
-          // 담임: 전체 공개 + 내 반 글
-          applyBoardVisibility(qb, [assignedClass]);
+          // 담임: 전체 공개 + 내 반 글 + 내 반 1:1 개별 알림장
+          applyBoardVisibility(qb, [assignedClass], 'post', { includeClassIndividual: true });
         }
       } else if (callingUser && (callingUser.role === UserRole.PARENT || callingUser.role === UserRole.STUDENT)) {
-        // 학부모/학생: 전체 공개 + 내 아이(본인) 반 글 (반이 없으면 전체 공개만)
-        applyBoardVisibility(qb, await getLinkedClassNames(this.studentRepository, callingUser.id));
+        // 학부모/학생: 전체 공개 + 내 아이(본인) 반 글 + 내 아이 1:1 개별 알림장 (타 원아 개별 알림장 완전 차단)
+        const [linkedClasses, linkedStudentIds] = await Promise.all([
+          getLinkedClassNames(this.studentRepository, callingUser.id),
+          getLinkedStudentIds(this.studentRepository, callingUser.id),
+        ]);
+        applyBoardVisibility(qb, linkedClasses, 'post', { studentIds: linkedStudentIds });
       }
     }
 
@@ -5275,10 +5410,17 @@ export class RoutingService implements OnModuleInit {
       throw new ForbiddenException('다른 기관의 글은 볼 수 없습니다.');
     }
     if (user.role === UserRole.PARENT || user.role === UserRole.STUDENT) {
-      const classes = await getLinkedClassNames(this.studentRepository, user.id);
-      if (!canViewBoardPost(post, classes)) throw new ForbiddenException('다른 반 글은 볼 수 없습니다.');
+      const [classes, linkedStudentIds] = await Promise.all([
+        getLinkedClassNames(this.studentRepository, user.id),
+        getLinkedStudentIds(this.studentRepository, user.id),
+      ]);
+      if (!canViewBoardPost(post, classes, { studentIds: linkedStudentIds })) {
+        throw new ForbiddenException('열람 권한이 없는 글입니다.');
+      }
     } else if ((user.role as string) === 'HOMEROOM_TEACHER') {
-      if (!canViewBoardPost(post, [user.assignedClass])) throw new ForbiddenException('다른 반 글은 볼 수 없습니다.');
+      if (!canViewBoardPost(post, [user.assignedClass], { includeClassIndividual: true })) {
+        throw new ForbiddenException('다른 반 글은 볼 수 없습니다.');
+      }
     }
   }
 
@@ -5338,7 +5480,7 @@ export class RoutingService implements OnModuleInit {
     for (const s of students) {
       const parent = s.parentUser;
       if (!parent) continue;
-      if (!canViewBoardPost(post, [getStudentClassName(s)])) continue;
+      if (!canViewBoardPost(post, [getStudentClassName(s)], { studentIds: [s.id] })) continue;
       const entry = targets.get(parent.id) ?? { userId: parent.id, name: parent.name || '학부모', childNames: [] };
       const child = s.adminDisplayName || s.name;
       if (child && !entry.childNames.includes(child)) entry.childNames.push(child);
@@ -5366,15 +5508,33 @@ export class RoutingService implements OnModuleInit {
     authorRole?: string;
     visibility?: string;
     targetClass?: string;
+    targetStudentId?: number;
+    targetStudentName?: string;
     postType?: string;
     academyId?: number;
   }, academyId?: number, userId?: number) {
     const academy = await this.getAcademy(body.academyId || academyId, userId);
     let targetClass = body.targetClass || null;
     let authorRole = body.authorRole || 'ADMIN';
-    const postType = body.postType === 'NOTICE' ? 'NOTICE' : 'POST';
-    // 공개 범위는 '전체 공개(ALL)' 또는 '나의 반/특정 반(CLASS)' 두 가지만 허용
-    const visibility = body.visibility === 'CLASS' ? 'CLASS' : 'ALL';
+    let targetStudentId: number | null = body.targetStudentId ? Number(body.targetStudentId) : null;
+    let targetStudentName: string | null = body.targetStudentName ? String(body.targetStudentName).trim() : null;
+    const isIndividual = body.visibility === 'INDIVIDUAL' || Boolean(targetStudentId);
+    const postType = isIndividual ? 'NOTICE' : (body.postType === 'NOTICE' ? 'NOTICE' : 'POST');
+    // 공개 범위: 'ALL' | 'CLASS' | 'INDIVIDUAL'(1:1 개별 알림장)
+    const visibility = isIndividual ? 'INDIVIDUAL' : (body.visibility === 'CLASS' ? 'CLASS' : 'ALL');
+
+    if (isIndividual) {
+      if (!targetStudentId || isNaN(targetStudentId)) {
+        throw new BadRequestException('1:1 개별 알림장의 대상 원아(targetStudentId)가 필요합니다.');
+      }
+      const targetStudent = await this.studentRepository.findOne({
+        where: { id: targetStudentId },
+        relations: { academy: true },
+      });
+      if (!targetStudent) throw new BadRequestException('대상 원아를 찾을 수 없습니다.');
+      targetStudentName = targetStudentName || targetStudent.adminDisplayName || targetStudent.name;
+      targetClass = targetClass || getStudentClassName(targetStudent) || null;
+    }
 
     if (userId) {
       const callingUser = await this.userRepository.findOne({ where: { id: userId } });
@@ -5382,7 +5542,7 @@ export class RoutingService implements OnModuleInit {
         if (!hasAssignedClass(callingUser.assignedClass)) {
           throw new BadRequestException('관리자에게 반 배정을 요청하세요.');
         }
-        // 담임은 '나의 반'이면 항상 자기 반으로 저장 (다른 반을 지정할 수 없다)
+        // 담임은 '나의 반' 또는 '개별 알림장'이면 항상 자기 반으로 저장
         targetClass = callingUser.assignedClass;
         authorRole = 'HOMEROOM_TEACHER';
       }
@@ -5401,6 +5561,8 @@ export class RoutingService implements OnModuleInit {
       authorRole,
       authorUserId: userId || null,
       visibility,
+      targetStudentId: isIndividual ? targetStudentId : null,
+      targetStudentName: isIndividual ? targetStudentName : null,
       targetClass,
       className: targetClass,
       academy: academy || undefined,
@@ -5604,12 +5766,172 @@ export class RoutingService implements OnModuleInit {
     return { success: true };
   }
 
-  async updateStudentNote(studentId: number, memo: string) {
-    const student = await this.studentRepository.findOne({ where: { id: studentId } });
+  async updateStudentNote(studentId: number, memo: string, authorUserId?: number, options?: { title?: string; sendNotice?: boolean }) {
+    const student = await this.studentRepository.findOne({
+      where: { id: studentId },
+      relations: { academy: true, parentUser: true },
+    });
     if (!student) throw new BadRequestException('원아를 찾을 수 없습니다.');
-    student.teacherMemo = memo;
+    const trimmedMemo = String(memo || '').trim();
+    student.teacherMemo = trimmedMemo;
     await this.studentRepository.save(student);
-    return { success: true, studentId: student.id, teacherMemo: student.teacherMemo };
+
+    let createdPost: BoardPost | null = null;
+    if (trimmedMemo && options?.sendNotice !== false && student.academy?.id) {
+      let authorName = '담임선생님';
+      let authorRole = 'HOMEROOM_TEACHER';
+      if (authorUserId) {
+        const author = await this.userRepository.findOne({ where: { id: authorUserId } });
+        if (author) {
+          authorName = formatTeacherName(author.name || author.email);
+          authorRole = author.role || 'HOMEROOM_TEACHER';
+        }
+      }
+      const studentName = student.adminDisplayName || student.name;
+      const noticeTitle = (options?.title || '').trim() || `${studentName} 원아 개별 알림장`;
+      createdPost = await this.createBoardPost(
+        {
+          title: noticeTitle,
+          content: trimmedMemo,
+          postType: 'NOTICE',
+          visibility: 'INDIVIDUAL',
+          targetStudentId: student.id,
+          targetStudentName: studentName,
+          targetClass: getStudentClassName(student) || undefined,
+          authorName,
+          authorRole,
+          academyId: student.academy.id,
+        },
+        student.academy.id,
+        authorUserId,
+      );
+    }
+
+    return {
+      success: true,
+      studentId: student.id,
+      teacherMemo: student.teacherMemo,
+      noticePostId: createdPost?.id || null,
+    };
+  }
+
+  // ===================== 반별 오늘의 수업·일과 일정 API (웹·앱·원장·학부모 공유) =====================
+  private static readonly DEFAULT_DAILY_SCHEDULE: ClassDailyScheduleItem[] = [
+    { id: 1, time: '09:00 ~ 09:30', title: '등원 및 자유놀이', desc: '밝은 인사와 함께 원아 맞이 및 체온 점검' },
+    { id: 2, time: '09:30 ~ 10:10', title: '오전 간식 & 아침 모임', desc: '제철 과일 간식 및 일과 소개' },
+    { id: 3, time: '10:10 ~ 11:20', title: '오전 주제 활동', desc: '연령별 누리과정 및 실내외 놀이 활동' },
+    { id: 4, time: '11:20 ~ 12:30', title: '점심 식사 및 양치 지도', desc: '식사 지도 및 올바른 양치 습관 형성' },
+    { id: 5, time: '12:30 ~ 14:00', title: '낮잠 및 휴식 시간', desc: '정적인 실내 휴식 및 낮잠' },
+    { id: 6, time: '14:00 ~ 15:00', title: '오후 간식 및 신체 놀이', desc: '간식 섭취 및 신체 율동 시간' },
+    { id: 7, time: '15:00 ~ 16:00', title: '1차 셔틀 하원 인솔', desc: '개인 물품 정리 및 1차 통학 차량 탑승' },
+    { id: 8, time: '16:30 ~ 17:30', title: '2차 셔틀 하원 및 통합 보육', desc: '2차 하원 차량 탑승 및 연장 보육반 인계' },
+  ];
+
+  async getClassDailySchedule(academyId?: number, className?: string, userId?: number) {
+    const academy = await this.getAcademy(academyId, userId);
+    if (!academy) {
+      return { academyId: null, className: className || '', items: RoutingService.DEFAULT_DAILY_SCHEDULE, isDefault: true };
+    }
+    let resolvedClass = String(className || '').trim();
+    if (!resolvedClass && userId) {
+      const u = await this.userRepository.findOne({ where: { id: userId } });
+      if (u?.assignedClass) {
+        resolvedClass = u.assignedClass.trim();
+      } else if (u && (u.role === UserRole.PARENT || u.role === UserRole.STUDENT)) {
+        const linked = await getLinkedClassNames(this.studentRepository, u.id);
+        if (linked.length > 0) resolvedClass = linked[0];
+      }
+    }
+    if (!resolvedClass) {
+      return { academyId: academy.id, className: '', items: RoutingService.DEFAULT_DAILY_SCHEDULE, isDefault: true };
+    }
+
+    const allInAcademy = await this.classDailyScheduleRepository.find({
+      where: { academyId: academy.id },
+      order: { updatedAt: 'DESC' },
+    });
+    const matched = allInAcademy.find(r => isSameClass(r.className, resolvedClass));
+    if (matched && Array.isArray(matched.items) && matched.items.length > 0) {
+      return {
+        academyId: academy.id,
+        className: matched.className,
+        items: matched.items,
+        updatedByName: matched.updatedByName,
+        updatedAt: matched.updatedAt,
+        isDefault: false,
+      };
+    }
+
+    return {
+      academyId: academy.id,
+      className: resolvedClass,
+      items: RoutingService.DEFAULT_DAILY_SCHEDULE,
+      updatedByName: null,
+      updatedAt: null,
+      isDefault: true,
+    };
+  }
+
+  async saveClassDailySchedule(
+    body: { academyId?: number; className?: string; items: ClassDailyScheduleItem[] },
+    userId?: number,
+    userRole?: string,
+  ) {
+    const academy = await this.getAcademy(body.academyId, userId);
+    if (!academy) throw new BadRequestException('유치원 정보를 찾을 수 없습니다.');
+
+    const callingUser = userId ? await this.userRepository.findOne({ where: { id: userId } }) : null;
+    const role = userRole || callingUser?.role || '';
+    const isAdmin = role === UserRole.ACADEMY_ADMIN || role === UserRole.SUPER_ADMIN || role === UserRole.DESK_STAFF;
+    const isHomeroom = role === UserRole.HOMEROOM_TEACHER || role === UserRole.TEACHER;
+    if (!isAdmin && !isHomeroom) {
+      throw new ForbiddenException('일과 일정을 수정할 권한이 없습니다.');
+    }
+
+    let targetClass = String(body.className || '').trim();
+    if (isHomeroom && !isAdmin) {
+      if (!hasAssignedClass(callingUser?.assignedClass)) {
+        throw new BadRequestException('관리자에게 반 배정을 요청하세요.');
+      }
+      targetClass = callingUser!.assignedClass!.trim();
+    }
+    if (!targetClass) throw new BadRequestException('대상 반 이름이 필요합니다.');
+
+    const sanitizedItems: ClassDailyScheduleItem[] = (Array.isArray(body.items) ? body.items : [])
+      .map((it, idx) => ({
+        id: Number(it?.id) || idx + 1,
+        time: String(it?.time || '').trim(),
+        title: String(it?.title || '').trim(),
+        desc: String(it?.desc || '').trim(),
+      }))
+      .filter(it => it.time || it.title);
+
+    const allInAcademy = await this.classDailyScheduleRepository.find({
+      where: { academyId: academy.id },
+    });
+    let record = allInAcademy.find(r => isSameClass(r.className, targetClass));
+    if (!record) {
+      record = this.classDailyScheduleRepository.create({
+        academyId: academy.id,
+        className: targetClass,
+        items: sanitizedItems,
+        updatedByName: callingUser?.name ? formatTeacherName(callingUser.name) : '선생님',
+      });
+    } else {
+      record.items = sanitizedItems;
+      record.updatedByName = callingUser?.name ? formatTeacherName(callingUser.name) : record.updatedByName;
+    }
+
+    const saved = await this.classDailyScheduleRepository.save(record);
+    this.notifyRouteUpdated(academy.id);
+    return {
+      success: true,
+      academyId: academy.id,
+      className: saved.className,
+      items: saved.items,
+      updatedByName: saved.updatedByName,
+      updatedAt: saved.updatedAt,
+    };
   }
 
   async updateStudentBoardStatus(studentId: number, boardStatus: string) {

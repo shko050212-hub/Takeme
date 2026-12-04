@@ -1,6 +1,4 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
-import { MapContainer, TileLayer, Marker, Popup } from './map/MapKit';
-import L from 'leaflet';
 import BoardViewer from './board/BoardViewer';
 import MessagePanel from './MessagePanel';
 import LogViewer from './LogViewer';
@@ -8,6 +6,23 @@ import { API_BASE_URL } from './config';
 import { formatTeacherName } from './utils/teacherUtil';
 import { getHomonymInfo } from './utils/homonymUtil';
 import { compressImage } from './utils/imageCompressor';
+
+// KST(UTC+9) 오늘 날짜 문자열 (YYYY-MM-DD)
+function getTodayKST() {
+  return new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+// 반 이름 정규화 ('햇살' === '햇살반', 공백 무시)
+function normalizeClassKey(name) {
+  const s = String(name || '').replace(/\s+/g, '').trim();
+  return s.endsWith('반') ? s.slice(0, -1) : s;
+}
+
+function isSameClassName(a, b) {
+  const na = normalizeClassKey(a);
+  const nb = normalizeClassKey(b);
+  return Boolean(na && nb && na === nb);
+}
 
 // Haversine Distance Helper
 function getDistanceKm(lat1, lon1, lat2, lon2) {
@@ -22,21 +37,6 @@ function getDistanceKm(lat1, lon1, lat2, lon2) {
   return R * c;
 }
 
-// Leaflet Bus & School Icons
-const schoolIcon = L.divIcon({
-  className: 'custom-school-icon',
-  html: '<div style="background-color:#2563eb;color:white;border-radius:50%;width:34px;height:34px;display:flex;align-items:center;justify-content:center;box-shadow:0 3px 6px rgba(0,0,0,0.3);font-size:11px;font-weight:bold;">유치원</div>',
-  iconSize: [34, 34],
-  iconAnchor: [17, 17]
-});
-
-const busIcon = L.divIcon({
-  className: 'custom-bus-icon',
-  html: '<div style="background-color:#f59e0b;color:white;border-radius:50%;width:34px;height:34px;display:flex;align-items:center;justify-content:center;box-shadow:0 3px 6px rgba(0,0,0,0.3);font-size:11px;font-weight:bold;">셔틀</div>',
-  iconSize: [34, 34],
-  iconAnchor: [17, 17]
-});
-
 export default function TeacherDashboard({
   currentUser = {},
   academy = {},
@@ -46,6 +46,7 @@ export default function TeacherDashboard({
   selectedAcademyId,
   activeEducationLevel = '유치원',
   busLocations = {},
+  operatingBuses = {},
   socket,
   onLogout,
   onRefreshData,
@@ -93,26 +94,27 @@ export default function TeacherDashboard({
     }
   }, [activeNavTab, fetchHomeroomStatus]);
 
-  // Attendance Management State
-  const [attendanceDate, setAttendanceDate] = useState(() => {
-    return new Date().toISOString().slice(0, 10);
-  });
+  // Attendance Management State (KST 기준 날짜 + 계정별 캐시 분리)
+  const cacheUserPrefix = currentUser?.id ? `u${currentUser.id}` : 'default';
+  const [attendanceDate, setAttendanceDate] = useState(() => getTodayKST());
   const [attendanceData, setAttendanceData] = useState(() => {
     try {
-      const today = new Date().toISOString().slice(0, 10);
-      const saved = localStorage.getItem(`takeme_attendance_cache_${today}`);
+      const today = getTodayKST();
+      const saved = localStorage.getItem(`takeme_attendance_cache_${cacheUserPrefix}_${today}`);
       if (saved) return JSON.parse(saved);
     } catch (_) {}
     return null;
   });
   const [isAttendanceLoading, setIsAttendanceLoading] = useState(false);
   const [isSubmittingAttendance, setIsSubmittingAttendance] = useState(false);
+  // 유치원 도착 5분 전 지오펜싱 실시간 배너 알림
+  const [arrivalSoonAlerts, setArrivalSoonAlerts] = useState([]);
 
   const attendanceLoadedDateRef = useRef(null);
 
   const fetchAttendance = useCallback(async (date) => {
     const targetDate = date || attendanceDate;
-    const cacheKey = `takeme_attendance_cache_${targetDate}`;
+    const cacheKey = `takeme_attendance_cache_${cacheUserPrefix}_${targetDate}`;
 
     // 캐시가 있으면 스피너로 화면을 가리지 않고 즉시 화면에 노출 (0초 반응)
     try {
@@ -131,7 +133,7 @@ export default function TeacherDashboard({
       if (!token) {
         try {
           const userStr = localStorage.getItem('takeme_user');
-          if (userStr) token = JSON.parse(userStr).token;
+          if (userStr) token = JSON.parse(userStr).accessToken || JSON.parse(userStr).token;
         } catch (_) {}
       }
       const res = await fetch(`${API_BASE_URL}/teacher/homeroom/attendance?date=${targetDate}`, {
@@ -152,10 +154,10 @@ export default function TeacherDashboard({
     } finally {
       setIsAttendanceLoading(false);
     }
-  }, [attendanceDate]);
+  }, [attendanceDate, cacheUserPrefix]);
 
   useEffect(() => {
-    if (activeNavTab === 'attendance') {
+    if (activeNavTab === 'attendance' || activeNavTab === 'home') {
       fetchAttendance();
     }
   }, [activeNavTab, attendanceDate, fetchAttendance]);
@@ -176,9 +178,17 @@ export default function TeacherDashboard({
         }
       };
       try {
-        localStorage.setItem(`takeme_attendance_cache_${attendanceDate}`, JSON.stringify(updated));
+        localStorage.setItem(`takeme_attendance_cache_${cacheUserPrefix}_${attendanceDate}`, JSON.stringify(updated));
       } catch (_) {}
       return updated;
+    });
+  };
+
+  const handleAttendanceMemoChange = (studentId, memo) => {
+    if (!attendanceData?.students) return;
+    setAttendanceData(prev => {
+      const updatedStudents = prev.students.map(s => s.studentId === studentId ? { ...s, memo } : s);
+      return { ...prev, students: updatedStudents };
     });
   };
 
@@ -198,7 +208,7 @@ export default function TeacherDashboard({
         }
       };
       try {
-        localStorage.setItem(`takeme_attendance_cache_${attendanceDate}`, JSON.stringify(updated));
+        localStorage.setItem(`takeme_attendance_cache_${cacheUserPrefix}_${attendanceDate}`, JSON.stringify(updated));
       } catch (_) {}
       return updated;
     });
@@ -248,11 +258,11 @@ export default function TeacherDashboard({
     }
   };
 
-  // Temporary Cloud Storage State (동기화 키 통일)
-  const cloudStorageKey = 'takeme_teacher_cloud_photos';
+  // Temporary Cloud Storage State (계정별 캐시 분리)
+  const cloudStorageKey = `takeme_teacher_cloud_photos_${cacheUserPrefix}`;
   const [cloudPhotos, setCloudPhotos] = useState(() => {
     try {
-      const saved = localStorage.getItem(cloudStorageKey) || localStorage.getItem(`takeme_teacher_cloud_${currentUser?.id || 'default'}`);
+      const saved = localStorage.getItem(cloudStorageKey);
       if (saved) return JSON.parse(saved);
     } catch (e) {
       console.error(e);
@@ -417,11 +427,27 @@ export default function TeacherDashboard({
     }
   };
 
-  const handleClearAllCloudPhotos = () => {
+  const handleClearAllCloudPhotos = async () => {
     if (cloudPhotos.length === 0) return;
-    if (window.confirm('임시 보관함에 보관된 모든 사진을 삭제하시겠습니까?')) {
-      setCloudPhotos([]);
+    if (!window.confirm('임시 보관함에 보관된 모든 사진을 서버에서도 함께 삭제하시겠습니까?')) return;
+    const token = localStorage.getItem('takeme_token');
+    const serverIds = cloudPhotos
+      .map(p => p.id)
+      .filter(id => typeof id === 'number' || (typeof id === 'string' && /^\d+$/.test(id)));
+    if (token && serverIds.length > 0) {
+      await Promise.allSettled(
+        serverIds.map(id =>
+          fetch(`${API_BASE_URL}/routing/media/${id}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${token}` },
+          })
+        )
+      );
     }
+    setCloudPhotos([]);
+    try {
+      localStorage.setItem(cloudStorageKey, JSON.stringify([]));
+    } catch (_) {}
   };
 
   const handleDownloadCloudPhoto = (photo) => {
@@ -437,6 +463,36 @@ export default function TeacherDashboard({
   const [localTeacherUser, setLocalTeacherUser] = useState(currentUser);
   const teacherClass = localTeacherUser?.assignedClass || '';
   const isAssigned = Boolean(teacherClass && teacherClass !== '미배정');
+
+  // 마운트 시 담임 프로필(담당 반 변경 포함) 및 최신 알림장 자동 동기화
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    fetch(`${API_BASE_URL}/routing/teacher/profile/${currentUser.id}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (data && data.assignedClass !== undefined && data.assignedClass !== localTeacherUser?.assignedClass) {
+          const updatedUser = { ...localTeacherUser, assignedClass: data.assignedClass };
+          setLocalTeacherUser(updatedUser);
+          try {
+            localStorage.setItem('takeme_user', JSON.stringify(updatedUser));
+          } catch (_) {}
+        }
+      })
+      .catch(() => {});
+  }, [currentUser?.id]);
+
+  useEffect(() => {
+    const acadId = selectedAcademyId || academy?.id || localTeacherUser?.academyId;
+    if (!acadId || !setBoardPosts) return;
+    fetch(`${API_BASE_URL}/routing/board/posts?academyId=${acadId}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (Array.isArray(data)) {
+          setBoardPosts(data);
+        }
+      })
+      .catch(() => {});
+  }, [selectedAcademyId, academy?.id, localTeacherUser?.academyId]);
 
   // Refresh Teacher Profile (check if Director assigned a class)
   const [isCheckingProfile, setIsCheckingProfile] = useState(false);
@@ -464,12 +520,12 @@ export default function TeacherDashboard({
     }
   };
 
-  // Filter students belonging to this teacher's assigned class
+  // Filter students belonging to this teacher's assigned class (className 우선 + '햇살'/'햇살반' 정규화)
   const myStudents = useMemo(() => {
     if (!isAssigned) return [];
     return students.filter(st => {
-      const cls = st.raw?.['반명'] || st.raw?.['반'] || '';
-      return cls.trim() === teacherClass.trim();
+      const cls = st.className || st.raw?.['반명'] || st.raw?.['반'] || '';
+      return isSameClassName(cls, teacherClass);
     });
   }, [students, teacherClass, isAssigned]);
 
@@ -477,16 +533,13 @@ export default function TeacherDashboard({
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState('ALL'); // 'ALL' | 'SHUTTLE' | 'PICKUP' | 'ABSENT'
 
-  // Memo Modal State
+  // Memo / 1:1 Individual Notice Modal State
   const [selectedStudentForMemo, setSelectedStudentForMemo] = useState(null);
+  const [memoTitleInput, setMemoTitleInput] = useState('');
   const [memoInput, setMemoInput] = useState('');
   const [viewMode, setViewMode] = useState('cell'); // 'cell' (default) | 'card'
-  const [localBoardStatusOverrides, setLocalBoardStatusOverrides] = useState({});
   const [showApprovalHistory, setShowApprovalHistory] = useState(false);
   const [isSavingMemo, setIsSavingMemo] = useState(false);
-
-  // Shuttle Map Modal State
-  const [selectedBusForMap, setSelectedBusForMap] = useState(null);
 
   // Board Specific State
   const [boardSelectedClass, setBoardSelectedClass] = useState(teacherClass || 'ALL');
@@ -494,13 +547,13 @@ export default function TeacherDashboard({
   const [isCreatingBoardPost, setIsCreatingBoardPost] = useState(false);
   const [boardInitialPostType, setBoardInitialPostType] = useState('ALL');
 
-  // Shuttle Ride Request & Payment States
-  const [rideRequests, setRideRequests] = useState({});
-  const [quickRequestModal, setQuickRequestModal] = useState(null); // { student, targetBus, distanceLabel, remainingSeats, capacity, allEvaluatedBuses }
-  const [quickRequestRideType, setQuickRequestRideType] = useState('TODAY_ONLY'); // 'TODAY_ONLY' | 'REGULAR'
-  const [quickRequestMode, setQuickRequestMode] = useState('ONE_ON_ONE'); // 'ONE_ON_ONE' | 'CONTEST'
-  const [isSendingQuickRequest, setIsSendingQuickRequest] = useState(false);
-  const [isDecidingRequest, setIsDecidingRequest] = useState(null);
+  // 통합 하원 결재 신청 현황 (GET /approval/class-today)
+  const [classApprovalRequests, setClassApprovalRequests] = useState([]);
+  const [classApprovalHistory, setClassApprovalHistory] = useState([]);
+  // 원아 셀 [하원 결재] 모달 상태 (하원 전용 + 주소 검색, 영구 등록 제외)
+  const [afternoonModal, setAfternoonModal] = useState(null); // { student, type, address, detailAddress, lat, lng, targetTime, reason, targetBus }
+  const [isSubmittingAfternoonReq, setIsSubmittingAfternoonReq] = useState(false);
+  const [isGeocodingModalAddr, setIsGeocodingModalAddr] = useState(false);
 
   // Helper: Non-shuttle student check
   const checkIsNonShuttle = (st) => {
@@ -513,324 +566,390 @@ export default function TeacherDashboard({
     return false;
   };
 
-  // Helper: Effective Board Status (Non-shuttle defaults to SELF_PICKUP)
+  // 당일 출석부 상태 조회 헬퍼 (출석부 탭 + 서버 initial-state 통합)
+  const getStudentAttendanceStatus = useCallback((st) => {
+    if (!st) return null;
+    const fromTab = attendanceData?.students?.find(s => Number(s.studentId) === Number(st.id));
+    if (fromTab && fromTab.isRecorded) return fromTab.status;
+    if (st.attendanceStatus) return st.attendanceStatus;
+    if (st.raw?.attendanceStatus) return st.raw.attendanceStatus;
+    if (st.isAbsence) return 'ABSENT';
+    if (st.isLateness) return 'LATE';
+    return null;
+  }, [attendanceData]);
+
+  // 원아별 최신 당일 결재 신청 맵 (GET /approval/class-today)
+  const rideRequests = useMemo(() => {
+    const map = {};
+    (classApprovalRequests || []).forEach(r => {
+      const stId = Number(r.student?.id || r.studentId);
+      if (stId && !map[stId]) {
+        map[stId] = {
+          id: r.id,
+          studentId: stId,
+          studentName: r.studentName || r.student?.adminDisplayName || r.student?.name || '',
+          type: r.type,
+          typeKr: r.typeKr || r.type,
+          direction: r.direction || 'AFTERNOON',
+          status: r.status || 'PENDING',
+          vehicleId: r.targetVehicle?.id || r.targetVehicleId || null,
+          busNumber: r.busNumber || r.targetVehicle?.busNumber || '',
+          boardingLocation: r.targetAddress || r.newAddress || r.address || '',
+          targetTime: r.targetTime || '',
+          reason: r.reason || '',
+          rejectionReason: r.rejectionReason || '',
+          createdAt: r.createdAt,
+        };
+      }
+    });
+    return map;
+  }, [classApprovalRequests]);
+
+  // Helper: Effective Board Status (당일 Override·출석부·승인 내역 모두 반영)
   const getStudentEffectiveBoardStatus = (st) => {
-    if (st && localBoardStatusOverrides[st.id]) return localBoardStatusOverrides[st.id];
-    if (st?.boardStatus) return st.boardStatus;
+    if (!st) return 'WAITING';
+    const att = getStudentAttendanceStatus(st);
+    const req = rideRequests[st.id];
+    if (st.isAbsence || att === 'ABSENT' || st.boardStatus === 'ABSENT') return 'ABSENT';
+    if (att === 'EARLY_LEAVE') return 'SELF_PICKUP';
+    if (st.isPickup || (req && req.status === 'APPROVED' && (req.type === 'PICKUP' || req.type === 'INDIVIDUAL_DISMISSAL' || req.type === 'NO_SHUTTLE'))) {
+      return 'SELF_PICKUP';
+    }
+    if (req && req.status === 'APPROVED' && (req.type === 'ONE_TIME_BOARDING' || req.type === 'CHANGE_LOCATION')) {
+      return 'WAITING';
+    }
+    if (st.boardStatus) return st.boardStatus;
     if (checkIsNonShuttle(st)) return 'SELF_PICKUP';
     return 'WAITING';
   };
 
-  // Helper: Bus Proximity Calculation
-  const getBusProximityInfo = (bus, student, allStudents) => {
-    const sLat = student?.latitude || student?.lat;
-    const sLng = student?.longitude || student?.lng;
-    if (!sLat || !sLng) return { distance: 999999, label: '위치 정보 없음' };
+  // Helper: Bus Proximity Calculation (좌표 기준 가장 가까운 차량 탐색 - 반경 무관)
+  const findNearestBusForCoords = useCallback((lat, lng, studentId = null) => {
+    if (!lat || !lng || isNaN(Number(lat)) || isNaN(Number(lng)) || !buses.length) {
+      return { bus: buses[0] || null, distance: 999999, label: buses[0] ? '기본 차량' : '차량 정보 없음' };
+    }
+    const sLat = Number(lat);
+    const sLng = Number(lng);
+    let bestBus = buses[0];
+    let bestDist = Infinity;
 
-    let minDist = 999999;
-    const poly = bus.polygon || bus.polygonCoordinates || [];
-    if (Array.isArray(poly)) {
-      poly.forEach(pt => {
-        const pLat = Array.isArray(pt) ? pt[0] : pt?.lat;
-        const pLng = Array.isArray(pt) ? pt[1] : pt?.lng;
-        if (pLat && pLng) {
-          const d = getDistanceKm(sLat, sLng, pLat, pLng);
-          if (d < minDist) minDist = d;
+    for (const bus of buses) {
+      let minDist = Infinity;
+      const poly = bus.polygon || bus.polygonCoordinates || [];
+      if (Array.isArray(poly)) {
+        poly.forEach(pt => {
+          const pLat = Array.isArray(pt) ? pt[0] : pt?.lat;
+          const pLng = Array.isArray(pt) ? pt[1] : pt?.lng;
+          if (pLat && pLng) {
+            const d = getDistanceKm(sLat, sLng, pLat, pLng);
+            if (d < minDist) minDist = d;
+          }
+        });
+      }
+      (students || []).forEach(other => {
+        if (other.id !== studentId && !other.isNotRiding && (other.assignedBusId === bus.id || other.assignedDepartureBusId === bus.id)) {
+          const oLat = other.latitude || other.lat;
+          const oLng = other.longitude || other.lng;
+          if (oLat && oLng) {
+            const d = getDistanceKm(sLat, sLng, oLat, oLng);
+            if (d < minDist) minDist = d;
+          }
         }
       });
-    }
-
-    (allStudents || []).forEach(other => {
-      if (other.id !== student.id && (other.assignedBusId === bus.id || other.assignedDepartureBusId === bus.id)) {
-        const oLat = other.latitude || other.lat;
-        const oLng = other.longitude || other.lng;
-        if (oLat && oLng) {
-          const d = getDistanceKm(sLat, sLng, oLat, oLng);
-          if (d < minDist) minDist = d;
-        }
+      if (minDist < bestDist) {
+        bestDist = minDist;
+        bestBus = bus;
       }
-    });
-
-    let label = '';
-    if (minDist === 999999) {
-      label = '구역 정보';
-    } else if (minDist < 1) {
-      label = `약 ${Math.round(minDist * 1000)}m 근접`;
-    } else {
-      label = `약 ${minDist.toFixed(1)}km 근접`;
     }
 
-    return { distance: minDist, label };
-  };
+    const label = !Number.isFinite(bestDist)
+      ? '가장 가까운 차량 자동 매칭'
+      : bestDist < 1
+      ? `약 ${Math.round(bestDist * 1000)}m 근접`
+      : `약 ${bestDist.toFixed(1)}km 근접`;
+    return { bus: bestBus, distance: bestDist, label };
+  }, [buses, students]);
 
-  // Fetch Payment Requests for Academy
-  const fetchRideRequests = async () => {
+  // Fetch Class Approval Requests (오늘 현황 + 최근 히스토리)
+  const fetchClassApprovals = useCallback(async () => {
     try {
       const token = localStorage.getItem('takeme_token');
-      const acadId = selectedAcademyId || localTeacherUser?.academyId || currentUser?.academyId || '';
-      const msgRes = await fetch(`${API_BASE_URL}/chat/payment/requests${acadId ? `?academyId=${acadId}` : ''}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {}
-      });
-      if (!msgRes.ok) return;
-      const messages = await msgRes.json();
-
-      const map = {};
-      (Array.isArray(messages) ? messages : []).forEach(msg => {
-        const payload = msg.payload || msg;
-        const stId = Number(payload?.studentId || msg.studentId);
-        if (stId) {
-          map[stId] = {
-            messageId: msg.id || msg.messageId,
-            status: payload.status || msg.status || 'PENDING',
-            vehicleId: payload.vehicleId || msg.vehicleId,
-            busNumber: payload.busNumber || msg.busNumber,
-            teacherName: payload.teacherName || msg.teacherName,
-            driverName: payload.driverName || msg.driverName,
-            boardingLocation: payload.boardingLocation || msg.boardingLocation,
-            note: payload.note || msg.note,
-            counterProposal: payload.counterProposal || msg.counterProposal,
-            counterNote: payload.counterNote || msg.counterNote,
-            counterProposedBy: payload.counterProposedBy || msg.counterProposedBy,
-            createdAt: msg.createdAt,
-            updatedAt: msg.updatedAt
-          };
-        }
-      });
-      setRideRequests(map);
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      const [todayRes, monthRes] = await Promise.all([
+        fetch(`${API_BASE_URL}/approval/class-today?scope=today`, { headers }),
+        fetch(`${API_BASE_URL}/approval/class-today?scope=month`, { headers }),
+      ]);
+      if (todayRes.ok) {
+        const d = await todayRes.json();
+        setClassApprovalRequests(Array.isArray(d?.requests) ? d.requests : []);
+      }
+      if (monthRes.ok) {
+        const d = await monthRes.json();
+        setClassApprovalHistory(Array.isArray(d?.requests) ? d.requests : []);
+      }
     } catch (e) {
-      console.warn('Failed to load ride requests', e);
+      console.warn('Failed to load class approval requests', e);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchClassApprovals();
+  }, [fetchClassApprovals, localTeacherUser?.email, selectedAcademyId]);
+
+  // Daily Schedule Preset & DB Sync (웹 ↔ 담임 앱 ↔ 원장 반관리 ↔ 학부모 앱 실시간 공유)
+  const defaultSchedulePreset = [
+    { id: 1, time: '09:00 ~ 09:30', title: '등원 및 자유놀이', desc: '밝은 인사와 함께 원아 맞이 및 체온 점검' },
+    { id: 2, time: '09:30 ~ 10:10', title: '오전 간식 & 아침 모임', desc: '제철 과일 간식 및 일과 소개' },
+    { id: 3, time: '10:10 ~ 11:20', title: '오전 주제 활동', desc: '연령별 누리과정 및 실내외 놀이 활동' },
+    { id: 4, time: '11:20 ~ 12:30', title: '점심 식사 및 양치 지도', desc: '식사 지도 및 올바른 양치 습관 형성' },
+    { id: 5, time: '12:30 ~ 14:00', title: '낮잠 및 휴식 시간', desc: '정적인 실내 휴식 및 낮잠' },
+    { id: 6, time: '14:00 ~ 15:00', title: '오후 간식 및 신체 놀이', desc: '간식 섭취 및 신체 율동 시간' },
+    { id: 7, time: '15:00 ~ 16:00', title: '1차 셔틀 하원 인솔', desc: '개인 물품 정리 및 1차 통학 차량 탑승' },
+    { id: 8, time: '16:30 ~ 17:30', title: '2차 셔틀 하원 및 통합 보육', desc: '2차 하원 차량 탑승 및 연장 보육반 인계' },
+  ];
+
+  const [scheduleItems, setScheduleItems] = useState(defaultSchedulePreset);
+  const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
+  const [editingScheduleList, setEditingScheduleList] = useState([]);
+  const [isSavingSchedule, setIsSavingSchedule] = useState(false);
+
+  const fetchClassSchedule = useCallback(async () => {
+    if (!teacherClass) return;
+    try {
+      const acadId = selectedAcademyId || academy?.id || localTeacherUser?.academyId || '';
+      const q = `${acadId ? `academyId=${acadId}&` : ''}className=${encodeURIComponent(teacherClass)}`;
+      const res = await fetch(`${API_BASE_URL}/routing/class-schedule?${q}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data?.items) && data.items.length > 0) {
+          setScheduleItems(data.items);
+        }
+      }
+    } catch (_) {}
+  }, [teacherClass, selectedAcademyId, academy?.id, localTeacherUser?.academyId]);
+
+  useEffect(() => {
+    fetchClassSchedule();
+  }, [fetchClassSchedule]);
+
+  const handleSaveSchedule = async () => {
+    setIsSavingSchedule(true);
+    try {
+      const acadId = selectedAcademyId || academy?.id || localTeacherUser?.academyId;
+      const res = await fetch(`${API_BASE_URL}/routing/class-schedule`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          academyId: acadId,
+          className: teacherClass,
+          items: editingScheduleList,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setScheduleItems(Array.isArray(data?.items) ? data.items : editingScheduleList);
+        setIsScheduleModalOpen(false);
+        alert('오늘의 수업·일과 일정이 저장되었습니다. (담임 앱·원장 반관리·학부모 앱에 실시간 반영)');
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert(err.message || '일정 저장에 실패했습니다.');
+      }
+    } catch (_) {
+      alert('서버 연결 중 오류가 발생했습니다.');
+    } finally {
+      setIsSavingSchedule(false);
     }
   };
 
-  useEffect(() => {
-    fetchRideRequests();
-  }, [localTeacherUser?.email, currentUser?.email, selectedAcademyId]);
-
-  // Real-time socket sync for payment approvals
+  // Real-time socket sync (결재·출결·노선·유치원 도착 5분 전 지오펜싱 알림)
   useEffect(() => {
     if (!socket) return;
 
-    const handleChatMessage = (msg) => {
-      if (msg?.type === 'PAYMENT_REQUEST' && msg.payload?.studentId) {
-        const stId = Number(msg.payload.studentId);
-        setRideRequests(prev => ({
-          ...prev,
-          [stId]: {
-            messageId: msg.id,
-            status: msg.payload.status || 'PENDING',
-            vehicleId: msg.payload.vehicleId,
-            busNumber: msg.payload.busNumber,
-            teacherName: msg.payload.teacherName,
-            driverName: msg.payload.driverName,
-            boardingLocation: msg.payload.boardingLocation,
-            note: msg.payload.note,
-            counterProposal: msg.payload.counterProposal,
-            counterNote: msg.payload.counterNote,
-            counterProposedBy: msg.payload.counterProposedBy,
-            createdAt: msg.createdAt,
-            updatedAt: msg.updatedAt
-          }
-        }));
-        if (msg.payload.status === 'APPROVED' && onRefreshData) {
-          onRefreshData();
-        }
-      }
-    };
-
     const handleRouteUpdated = () => {
-      fetchRideRequests();
+      fetchClassApprovals();
+      fetchClassSchedule();
       if (onRefreshData) onRefreshData();
     };
 
-    // 원생 상태 변동(결석, 지각, 하원방식 변경, 전자결재 승인 등) 발생 시 실시간 자동 리로드
     const handleStudentStatusChanged = () => {
       fetchHomeroomStatus();
       fetchAttendance();
+      fetchClassApprovals();
       if (onRefreshData) onRefreshData();
     };
 
-    socket.on('receiveMessage', handleChatMessage);
+    const handleAcademyArrivalSoon = (data) => {
+      if (!data) return;
+      const classes = Array.isArray(data.classNames) ? data.classNames : [];
+      if (teacherClass && classes.length > 0 && !classes.some(c => isSameClassName(c, teacherClass))) {
+        return;
+      }
+      setArrivalSoonAlerts(prev => {
+        const alertItem = {
+          id: `${data.vehicleId || 'bus'}-${Date.now()}`,
+          title: data.title || `${data.busNumber || '셔틀버스'} 유치원 도착 5분 전`,
+          message: data.message || '원아 전원 탑승 완료 후 유치원 도착 5분 전입니다.',
+          busNumber: data.busNumber || '',
+          etaMinutes: data.etaMinutes || 5,
+          boardedCount: data.boardedCount || 0,
+          timestamp: data.timestamp || new Date().toISOString(),
+        };
+        return [alertItem, ...prev.filter(a => a.busNumber !== alertItem.busNumber)].slice(0, 3);
+      });
+    };
+
     socket.on('routeUpdated', handleRouteUpdated);
     socket.on('changeRequestCreated', handleStudentStatusChanged);
     socket.on('changeRequestDecided', handleStudentStatusChanged);
+    socket.on('changeRequestCancelled', handleStudentStatusChanged);
     socket.on('studentStatusChanged', handleStudentStatusChanged);
     socket.on('attendanceSubmitted', handleStudentStatusChanged);
     socket.on('childBoardStatusChanged', handleStudentStatusChanged);
+    socket.on('academyArrivalSoon', handleAcademyArrivalSoon);
 
     return () => {
-      socket.off('receiveMessage', handleChatMessage);
       socket.off('routeUpdated', handleRouteUpdated);
       socket.off('changeRequestCreated', handleStudentStatusChanged);
       socket.off('changeRequestDecided', handleStudentStatusChanged);
+      socket.off('changeRequestCancelled', handleStudentStatusChanged);
       socket.off('studentStatusChanged', handleStudentStatusChanged);
       socket.off('attendanceSubmitted', handleStudentStatusChanged);
       socket.off('childBoardStatusChanged', handleStudentStatusChanged);
+      socket.off('academyArrivalSoon', handleAcademyArrivalSoon);
     };
-  }, [socket, onRefreshData]);
+  }, [socket, onRefreshData, fetchClassApprovals, fetchClassSchedule, fetchHomeroomStatus, fetchAttendance, teacherClass]);
 
-  // Helper: Count active passengers for a bus
-  const getBusPassengerCount = (busId) => {
-    return (students || []).filter(st => {
-      const isAssigned = (st.assignedBusId === busId || st.assignedVehicle?.id === busId || st.assignedDepartureBusId === busId || st.assignedDepartureVehicle?.id === busId);
-      const isNotRiding = checkIsNonShuttle(st);
-      const isAbsent = st.boardStatus === 'ABSENT' || st.boardStatus === '결석';
-      const isPickup = st.boardStatus === 'SELF_PICKUP' || st.boardStatus === '부모님직접픽업';
-      return isAssigned && !isNotRiding && !isAbsent && !isPickup;
-    }).length;
-  };
-
-  // 1-Click: Automatically detect closest vehicle prioritizing available seats first (2번) and prevent duplicates (6번)
-  const handlePromptShuttleRideRequest = (student) => {
-    // 6번: 중복 신청 방지 체크 (원아 상태 락)
-    const existingReq = rideRequests[student.id];
-    if (existingReq && (existingReq.status === 'PENDING' || existingReq.status === 'RE_REQUESTED')) {
-      alert(`이미 [${student.name}] 원아에 대한 결제/탑승 승인 요청이 진행 중입니다.\n현재 상태: ${existingReq.status === 'RE_REQUESTED' ? '새 위치 제안 검토 중' : '승인 대기 중'}`);
-      return;
-    }
-
-    // 2번: 가까이 있는 차량 중 좌석이 있는 차량 순으로 정렬
-    const evaluatedBuses = [...buses].map(b => {
-      const passengers = getBusPassengerCount(b.id);
-      const cap = b.capacity || 15;
-      const remainingSeats = Math.max(0, cap - passengers);
-      const hasSeats = remainingSeats > 0;
-      const proximity = getBusProximityInfo(b, student, students);
-      return {
-        bus: b,
-        passengers,
-        capacity: cap,
-        remainingSeats,
-        hasSeats,
-        distance: proximity.distance,
-        label: proximity.label,
-      };
-    });
-
-    // 1순위: 좌석 있는 차량 우선 (hasSeats === true), 2순위: 최단 거리 순
-    evaluatedBuses.sort((a, b) => {
-      if (a.hasSeats !== b.hasSeats) {
-        return a.hasSeats ? -1 : 1;
-      }
-      return a.distance - b.distance;
-    });
-
-    const autoBus = evaluatedBuses.length > 0 ? evaluatedBuses[0].bus : null;
-    const initialSeatsInfo = evaluatedBuses.length > 0 ? evaluatedBuses[0] : null;
-
-    setQuickRequestRideType('TODAY_ONLY');
-    setQuickRequestModal({
+  // 원아 셀 [하원 결재] 모달 열기 (하원 전용 + 주소 입력, 영구 등록 제외)
+  const openAfternoonApprovalModal = (student) => {
+    const isNonShuttle = checkIsNonShuttle(student);
+    const defaultType = isNonShuttle ? 'ONE_TIME_BOARDING' : 'CHANGE_LOCATION';
+    const defaultAddr = student.dropoffLocation || student.boardingLocation || student.address || '';
+    const lat = student.lat || student.latitude || null;
+    const lng = student.lng || student.longitude || null;
+    const nearest = findNearestBusForCoords(lat, lng, student.id);
+    setAfternoonModal({
       student,
-      targetBus: autoBus,
-      distanceLabel: initialSeatsInfo?.label || '',
-      remainingSeats: initialSeatsInfo?.remainingSeats ?? 0,
-      capacity: initialSeatsInfo?.capacity ?? 15,
-      allEvaluatedBuses: evaluatedBuses,
+      type: defaultType, // 'CHANGE_LOCATION' | 'ONE_TIME_BOARDING' | 'PICKUP' | 'INDIVIDUAL_DISMISSAL'
+      address: defaultAddr,
+      detailAddress: '',
+      lat,
+      lng,
+      targetTime: student.raw?.['하원시간'] || '15:30',
+      reason: '',
+      nearestBus: nearest.bus,
+      distanceLabel: nearest.label,
     });
   };
 
-  // Execute quick ride request
-  const handleExecuteQuickRideRequest = async () => {
-    if (!quickRequestModal || !quickRequestModal.student) return;
-    const { student, targetBus } = quickRequestModal;
+  // Daum 우편번호 도로명 주소 검색 -> 지오코딩 -> 근처 차량 자동 매칭
+  const openAfternoonAddressSearch = () => {
+    const triggerPostcode = () => {
+      new window.daum.Postcode({
+        oncomplete: async (data) => {
+          const road = data.roadAddress || data.jibunAddress || data.address || '';
+          const extra = data.buildingName ? ` (${data.buildingName})` : '';
+          const fullAddr = `${road}${extra}`.trim();
+          setAfternoonModal(prev => (prev ? { ...prev, address: fullAddr } : prev));
+          setIsGeocodingModalAddr(true);
+          try {
+            const res = await fetch(`${API_BASE_URL}/routing/geocode-bulk`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ addresses: [road, fullAddr] }),
+            });
+            if (res.ok) {
+              const list = await res.json();
+              const hit = Array.isArray(list) ? list.find(g => g?.coords?.lat && g?.coords?.lng) : null;
+              if (hit?.coords) {
+                const nearest = findNearestBusForCoords(hit.coords.lat, hit.coords.lng, afternoonModal?.student?.id);
+                setAfternoonModal(prev =>
+                  prev
+                    ? {
+                        ...prev,
+                        address: fullAddr,
+                        lat: hit.coords.lat,
+                        lng: hit.coords.lng,
+                        nearestBus: nearest.bus,
+                        distanceLabel: nearest.label,
+                      }
+                    : prev
+                );
+              }
+            }
+          } catch (_) {
+          } finally {
+            setIsGeocodingModalAddr(false);
+          }
+        },
+      }).open();
+    };
 
-    if (!targetBus) {
-      alert('배차 가능한 셔틀 차량 정보가 없습니다. 관리자님께 문의해주세요.');
+    if (window.daum && window.daum.Postcode) {
+      triggerPostcode();
+    } else {
+      const script = document.createElement('script');
+      script.src = '//t1.daumcdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js';
+      script.onload = triggerPostcode;
+      document.body.appendChild(script);
+    }
+  };
+
+  // 하원 결재 신청 전송 (POST /approval/request - direction: 'AFTERNOON' 고정, 반경 무관, 근처 차량교사 자동 배정)
+  const handleSubmitAfternoonApproval = async () => {
+    if (!afternoonModal?.student) return;
+    const { student, type, address, detailAddress, lat, lng, targetTime, reason } = afternoonModal;
+    const needsLocation = type === 'CHANGE_LOCATION' || type === 'ONE_TIME_BOARDING';
+    const fullAddress = `${String(address || '').trim()} ${String(detailAddress || '').trim()}`.trim();
+
+    if (needsLocation && !fullAddress) {
+      alert('하차할 주소(위치)를 검색하거나 입력해 주세요.');
       return;
     }
 
-    setIsSendingQuickRequest(true);
+    setIsSubmittingAfternoonReq(true);
     try {
-      const token = localStorage.getItem('takeme_token');
-      const email = localTeacherUser?.email || currentUser?.email;
-      const dropoffLocation = student.address || (student.raw && student.raw['도로명주소']) || '원아 등록 거주지';
-      const isTodayOnly = quickRequestRideType === 'TODAY_ONLY';
-
-      const res = await fetch(`${API_BASE_URL}/chat/payment-request`, {
+      const res = await fetch(`${API_BASE_URL}/approval/request`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {})
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           studentId: student.id,
-          studentName: student.name,
-          vehicleId: Number(targetBus.id),
-          boardingLocation: dropoffLocation,
-          address: student.address || dropoffLocation,
-          latitude: student.latitude || student.lat,
-          longitude: student.longitude || student.lng,
-          rideType: quickRequestRideType,
-          requestDate: new Date().toISOString().split('T')[0],
-          note: isTodayOnly ? '오늘 하루 하원 셔틀 탑승 희망 (하차 결재 신청, 익일 자동 픽업 원복)' : '정규 셔틀 탑승 등록 희망 (하차 결재 신청 및 구역 편입)',
-          requesterEmail: email
-        })
+          type,
+          direction: 'AFTERNOON',
+          targetDate: getTodayKST(),
+          targetTime: targetTime || undefined,
+          newAddress: needsLocation ? fullAddress : undefined,
+          newLatitude: needsLocation && lat ? Number(lat) : undefined,
+          newLongitude: needsLocation && lng ? Number(lng) : undefined,
+          reason: reason?.trim() || (
+            type === 'CHANGE_LOCATION'
+              ? '담임 하원 하차지 변경 결재 신청'
+              : type === 'ONE_TIME_BOARDING'
+              ? '담임 오늘 하루 하원 탑승 결재 신청'
+              : type === 'INDIVIDUAL_DISMISSAL'
+              ? '담임 오늘 개별 하원 신청'
+              : '담임 오늘 보호자 직접 픽업 신청'
+          ),
+        }),
       });
-
-      if (res.ok) {
-        const data = await res.json();
-        setRideRequests(prev => ({
-          ...prev,
-          [student.id]: {
-            messageId: data.id,
-            status: 'PENDING',
-            vehicleId: targetBus?.id,
-            busNumber: targetBus?.name || targetBus?.busNumber,
-            teacherName: targetBus?.teacherName || targetBus?.teacherUser?.name || '담당 차량선생님',
-            driverName: targetBus?.driverName || '기사님',
-            boardingLocation: dropoffLocation,
-            rideType: quickRequestRideType,
-            note: isTodayOnly ? '오늘 하루 탑승 희망 (익일 자동 원복)' : '정규 셔틀 등록 희망'
-          }
-        }));
-
-        alert(`[${student.name}] 원아의 ${isTodayOnly ? '당일 1회' : '정규'} 탑승 결제 요청이 ${targetBus.name} ${targetBus.teacherName || ''} 차량선생님께 자동으로 발송되었습니다.\n차량선생님 수락 시 카드가 초록색으로 변경됩니다.`);
-        setQuickRequestModal(null);
-      } else {
-        const err = await res.json().catch(() => ({}));
-        alert(err.message || '결제 요청 전송에 실패했습니다.');
-      }
-    } catch (e) {
-      console.error(e);
-      alert('서버 연결 중 오류가 발생했습니다.');
-    } finally {
-      setIsSendingQuickRequest(false);
-    }
-  };
-
-  // Homeroom Teacher accepts or rejects the Guide Teacher's counter-proposal (재결재 새로운 위치 요청)
-  const handleDecidePaymentRequest = async (messageId, decision) => {
-    if (!messageId || isDecidingRequest) return;
-    const actionText = decision === 'APPROVED' ? '차량선생님이 새로 제안한 위치로 탑승을 수락' : '탑승 요청을 반려하고 원래대로 픽업';
-    if (!window.confirm(`${actionText}하시겠습니까?`)) return;
-
-    setIsDecidingRequest(messageId);
-    try {
-      const token = localStorage.getItem('takeme_token');
-      const email = localTeacherUser?.email || currentUser?.email;
-      const res = await fetch(`${API_BASE_URL}/chat/payment-request/${messageId}/decision`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {})
-        },
-        body: JSON.stringify({
-          decision,
-          decidedByEmail: email
-        })
-      });
-
-      if (res.ok) {
-        alert(decision === 'APPROVED' ? '새로 제안된 위치로 셔틀 탑승이 최종 확정되었습니다!' : '탑승 요청이 반려 처리되었습니다.');
-        fetchRideRequests();
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success !== false) {
+        const assignedBusLabel = data.targetVehicle?.busNumber || afternoonModal.nearestBus?.name || '담당 차량';
+        alert(
+          `[${student.name}] 원아의 하원 결재 신청이 접수되었습니다.\n` +
+          (needsLocation
+            ? `가장 가까운 [${assignedBusLabel}] 차량선생님과 원장님께 자동으로 결재 요청이 전달되었습니다.`
+            : '차량선생님과 원장님께 하원 변경 요청이 전달되었습니다.')
+        );
+        setAfternoonModal(null);
+        fetchClassApprovals();
         if (onRefreshData) onRefreshData();
       } else {
-        const err = await res.json().catch(() => ({}));
-        alert(err.message || '처리 중 오류가 발생했습니다.');
+        alert(data.message || '하원 결재 신청에 실패했습니다.');
       }
     } catch (e) {
       alert('서버 연결 중 오류가 발생했습니다.');
     } finally {
-      setIsDecidingRequest(null);
+      setIsSubmittingAfternoonReq(false);
     }
   };
 
@@ -839,45 +958,6 @@ export default function TeacherDashboard({
       setBoardSelectedClass(teacherClass);
     }
   }, [teacherClass]);
-
-  // Daily Schedule Preset (Kindergarten daily timeline)
-  const defaultSchedulePreset = [
-    { id: 1, time: '09:00 ~ 09:30', title: '등원 및 자유놀이', desc: '밝은 인사와 함께 원아 맞이 및 체온 점검' },
-    { id: 2, time: '09:30 ~ 10:10', title: '오전 간식 & 아침 모임', desc: '제철 과일 간식 및 일과 소개' },
-    { id: 3, time: '10:10 ~ 11:20', title: '가을 숲 생태 탐색 활동', desc: '야외 놀이터 자연물 관찰 활동' },
-    { id: 4, time: '11:20 ~ 12:30', title: '점심 식사 및 양치 지도', desc: '식사 지도 및 올바른 양치 습관 형성' },
-    { id: 5, time: '12:30 ~ 14:00', title: '낮잠 및 휴식 시간', desc: '정적인 실내 휴식 및 낮잠' },
-    { id: 6, time: '14:00 ~ 15:00', title: '오후 간식 및 신체 율동 놀이', desc: '간식 섭취 및 신체 율동 시간' },
-    { id: 7, time: '15:00 ~ 16:00', title: '1차 셔틀 하원 인솔', desc: '개인 물품 정리 및 1차 통학 차량 탑승' },
-    { id: 8, time: '16:30 ~ 17:30', title: '2차 셔틀 하원 및 통합 보육', desc: '2차 하원 차량 탑승 및 연장 보육반 인계' },
-  ];
-
-  const scheduleStorageKey = `takeme_schedule_${teacherClass || 'default'}`;
-  const [scheduleItems, setScheduleItems] = useState(() => {
-    try {
-      const saved = localStorage.getItem(scheduleStorageKey);
-      if (saved) return JSON.parse(saved);
-    } catch (e) {
-      console.error(e);
-    }
-    return defaultSchedulePreset;
-  });
-
-  const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
-  const [editingScheduleList, setEditingScheduleList] = useState([]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(scheduleStorageKey, JSON.stringify(scheduleItems));
-    } catch (e) {
-      console.error(e);
-    }
-  }, [scheduleItems, scheduleStorageKey]);
-
-  const handleSaveSchedule = () => {
-    setScheduleItems(editingScheduleList);
-    setIsScheduleModalOpen(false);
-  };
 
   const handleAddScheduleItem = () => {
     setEditingScheduleList(prev => [
@@ -901,9 +981,16 @@ export default function TeacherDashboard({
     }
   };
 
-  // Latest NOTICE for class banner (connected to official BoardPost system)
+  // Latest NOTICE for class banner (connected to official BoardPost system, '햇살'/'햇살반' 정규화, 개별 알림장 제외)
   const latestClassNotice = useMemo(() => {
-    return boardPosts.find(p => p.postType === 'NOTICE' && (!p.targetClass || p.targetClass === teacherClass)) || null;
+    return (
+      boardPosts.find(
+        p =>
+          p.postType === 'NOTICE' &&
+          p.visibility !== 'INDIVIDUAL' &&
+          (!p.targetClass || isSameClassName(p.targetClass, teacherClass))
+      ) || null
+    );
   }, [boardPosts, teacherClass]);
 
   const currentHourMinute = useMemo(() => {
@@ -994,7 +1081,7 @@ export default function TeacherDashboard({
   const groupedRegularStudents = useMemo(() => {
     const groups = {};
     regularStudents.forEach(st => {
-      const rawAge = st.raw?.['만나이'] || st.raw?.['나이'] || st.age;
+      const rawAge = st.age || st.raw?.['만나이'] || st.raw?.['나이'] || st.raw?.['연령'];
       const ageKey = rawAge ? `${rawAge}세` : '연령 미지정';
       if (!groups[ageKey]) {
         groups[ageKey] = { boys: [], girls: [] };
@@ -1016,32 +1103,44 @@ export default function TeacherDashboard({
     return groups;
   }, [regularStudents]);
 
+  // Helper: 출석 상태 라벨/스타일
+  const getAttendanceBadgeMeta = (attStatus) => {
+    switch (attStatus) {
+      case 'PRESENT':
+        return { label: '출석', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' };
+      case 'ABSENT':
+        return { label: '결석', cls: 'bg-rose-100 text-rose-800 border-rose-200' };
+      case 'LATE':
+        return { label: '지각', cls: 'bg-amber-100 text-amber-800 border-amber-200' };
+      case 'EARLY_LEAVE':
+        return { label: '조퇴', cls: 'bg-purple-100 text-purple-800 border-purple-200' };
+      default:
+        return { label: '미확인', cls: 'bg-slate-100 text-slate-600 border-slate-200' };
+    }
+  };
+
   // Render Table Row for Cell View
   const renderStudentRow = (st, i, isPinned = false) => {
     const rideReq = rideRequests[st.id];
     const isRidePending = rideReq && rideReq.status === 'PENDING';
     const isRideApproved = rideReq && rideReq.status === 'APPROVED';
-    const isRideReRequested = rideReq && rideReq.status === 'RE_REQUESTED';
-    const effectiveStatus = getStudentEffectiveBoardStatus(st);
-    const isAbsent = effectiveStatus === 'ABSENT' || effectiveStatus === '결석';
-    const isPickup = (effectiveStatus === 'SELF_PICKUP' || effectiveStatus === '부모님직접픽업') && !isRideApproved;
-    const isShuttle = (!isPickup && !isAbsent) || isRideApproved;
+    const attStatus = getStudentAttendanceStatus(st);
+    const attBadge = getAttendanceBadgeMeta(attStatus);
 
     const amBus = buses.find(b => b.id === (st.assignedBusId || st.assignedVehicle?.id || st.assignedVehicleId));
     const pmBus = buses.find(b => b.id === (st.assignedDepartureBusId || st.assignedDepartureVehicle?.id || st.assignedDepartureVehicleId));
-    const amBusName = amBus?.name || amBus?.busNumber || st.raw?.['등원차량'] || (st.assignedVehicle?.busNumber ? `${st.assignedVehicle.busNumber}호차` : '미배정');
-    const pmBusName = pmBus?.name || pmBus?.busNumber || st.raw?.['하원차량'] || (st.assignedDepartureVehicle?.busNumber ? `${st.assignedDepartureVehicle.busNumber}호차` : '미배정');
+    const amBusName = amBus?.name || amBus?.busNumber || st.raw?.['등원차량'] || (st.assignedVehicle?.busNumber ? `${st.assignedVehicle.busNumber}` : '미배정');
+    const pmBusName = pmBus?.name || pmBus?.busNumber || st.raw?.['하원차량'] || (st.assignedDepartureVehicle?.busNumber ? `${st.assignedDepartureVehicle.busNumber}` : '미배정');
 
     const genderStr = st.raw?.['성별'] || st.gender || '-';
-    const ageStr = st.raw?.['만나이'] || st.raw?.['나이'] || st.age || '-';
+    const ageStr = st.age || st.raw?.['만나이'] || st.raw?.['나이'] || st.raw?.['연령'] || '-';
     const birthStr = st.birthDate || st.raw?.['생년월일'] || st.raw?.['생일'] || st.raw?.['학생생일'] || '-';
     const phoneStr = st.raw?.['학부모전화번호'] || st.raw?.['보호자연락처'] || st.raw?.['연락처'] || st.raw?.['부모연락처'] || st.parentPhone || st.parentUser?.phone || '-';
     const allergyStr = st.allergies || st.raw?.['알레르기'] || st.raw?.['알러지'] || st.raw?.['특이사항(알레르기)'] || '';
-    const isNonShuttle = checkIsNonShuttle(st);
 
     return (
-      <tr 
-        key={st.id} 
+      <tr
+        key={st.id}
         className={`border-b border-slate-100 transition-colors ${
           isPinned ? 'bg-amber-50/60 hover:bg-amber-100/70' : 'hover:bg-slate-50/80'
         }`}
@@ -1117,12 +1216,12 @@ export default function TeacherDashboard({
             </span>
             {isRidePending && (
               <span className="text-[10px] font-black bg-amber-100 text-amber-800 border border-amber-300 px-1.5 py-0.5 rounded-md animate-pulse">
-                결재 대기
+                하원 결재 대기
               </span>
             )}
             {isRideApproved && (
               <span className="text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300 px-1.5 py-0.5 rounded-md">
-                승인 완료
+                {rideReq.typeKr || '하원 변경 승인'}
               </span>
             )}
           </div>
@@ -1142,71 +1241,37 @@ export default function TeacherDashboard({
           )}
         </td>
 
-        {/* 7. 결석 / 셔틀 탑승 / 픽업 (버튼) */}
+        {/* 7. 당일 출결 상태 + [하원 결재] + [개별 알림장] */}
         <td className="py-2.5 px-3">
           <div className="flex items-center justify-center gap-1.5 flex-wrap">
-            {/* 결석 버튼 */}
+            {/* 당일 출석부 연동 상태 배지 (클릭 시 출석부 탭 이동) */}
             <button
               type="button"
-              onClick={() => handleUpdateBoardStatus(st.id, 'ABSENT')}
-              className={`px-2.5 py-1 text-xs font-extrabold rounded-lg transition-all cursor-pointer active:scale-95 flex items-center gap-1 ${
-                isAbsent
-                  ? 'bg-rose-600 text-white shadow-xs ring-2 ring-rose-200'
-                  : 'bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-700 border border-slate-200'
-              }`}
-              title="오늘 결석 처리"
+              onClick={() => setActiveNavTab('attendance')}
+              className={`px-2 py-1 text-[11px] font-extrabold rounded-lg border cursor-pointer transition hover:opacity-85 ${attBadge.cls}`}
+              title="출석부 탭에서 출결 상태 수정"
             >
-              <span>결석</span>
+              {attBadge.label}
             </button>
 
-            {/* 셔틀 탑승 버튼 */}
+            {/* 하원 전용 결재 신청 버튼 */}
             <button
               type="button"
-              onClick={() => {
-                if (isNonShuttle && !isRideApproved && !isRidePending) {
-                  handlePromptShuttleRideRequest(st);
-                  return;
-                }
-                handleUpdateBoardStatus(st.id, 'WAITING');
-              }}
-              className={`px-2.5 py-1 text-xs font-extrabold rounded-lg transition-all cursor-pointer active:scale-95 flex items-center gap-1 ${
-                isShuttle
-                  ? 'bg-blue-600 text-white shadow-xs ring-2 ring-blue-200'
-                  : 'bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200'
-              }`}
-              title="셔틀 탑승 처리"
+              onClick={() => openAfternoonApprovalModal(st)}
+              className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-extrabold shadow-xs transition-all cursor-pointer active:scale-95"
+              title="오늘 하원 위치/탑승 변경 결재 신청 (하원 전용)"
             >
-              <span>셔틀 탑승</span>
-              {isNonShuttle && !isRideApproved && !isRidePending && (
-                <span className="text-[10px] font-normal opacity-85">(신청)</span>
-              )}
+              하원 결재
             </button>
 
-            {/* 픽업 버튼 */}
+            {/* 1:1 개별 알림장 버튼 */}
             <button
               type="button"
-              onClick={() => handleUpdateBoardStatus(st.id, 'SELF_PICKUP')}
-              className={`px-2.5 py-1 text-xs font-extrabold rounded-lg transition-all cursor-pointer active:scale-95 flex items-center gap-1 ${
-                isPickup
-                  ? 'bg-emerald-600 text-white shadow-xs ring-2 ring-emerald-200'
-                  : 'bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 border border-slate-200'
-              }`}
-              title="보호자 직접 픽업 (개별 하원)"
+              onClick={() => handleOpenMemoModal(st)}
+              className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg text-xs font-bold border border-blue-200 transition-all cursor-pointer active:scale-95"
+              title="학부모 1:1 개별 알림장 발송 (푸시 + TakeMe 알림)"
             >
-              <span>픽업</span>
-            </button>
-
-            {/* 1:1 알림장 메모 버튼 */}
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedStudentForMemo(st);
-                setMemoInput(st.attendanceMemo || st.teacherMemo || '');
-              }}
-              className="ml-0.5 px-2.5 py-1 bg-slate-100 hover:bg-amber-50 hover:text-amber-800 text-slate-600 rounded-lg text-xs font-bold border border-slate-200 transition-all cursor-pointer active:scale-95"
-              title="1:1 알림장 메모 작성"
-            >
-              알림장
+              개별 알림장
             </button>
           </div>
         </td>
@@ -1214,46 +1279,38 @@ export default function TeacherDashboard({
     );
   };
 
-  // Update Student Boarding Mode
-  const handleUpdateBoardStatus = async (studentId, newStatus) => {
-    setLocalBoardStatusOverrides(prev => ({ ...prev, [studentId]: newStatus }));
-    try {
-      const res = await fetch(`${API_BASE_URL}/routing/student/${studentId}/board-status`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ boardStatus: newStatus })
-      });
-      if (res.ok) {
-        if (onRefreshData) onRefreshData();
-      } else {
-        alert('상태 변경에 실패했습니다.');
-      }
-    } catch (e) {
-      alert('서버 연결 실패');
-    }
-  };
-
-  // Open Memo Modal
+  // Open 1:1 Individual Notice Modal
   const handleOpenMemoModal = (student) => {
     setSelectedStudentForMemo(student);
+    setMemoTitleInput(`[${student.name} 개별 알림장] 오늘의 전달사항`);
     setMemoInput(student.teacherMemo || '');
   };
 
-  // Save Memo
+  // Save & Send 1:1 Individual Notice (BoardPost INDIVIDUAL + Push + TakeMe 알림)
   const handleSaveMemo = async () => {
     if (!selectedStudentForMemo) return;
+    if (!memoInput.trim()) {
+      alert('개별 알림장 내용을 입력해 주세요.');
+      return;
+    }
     setIsSavingMemo(true);
     try {
       const res = await fetch(`${API_BASE_URL}/routing/student/${selectedStudentForMemo.id}/note`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ memo: memoInput })
+        body: JSON.stringify({
+          title: memoTitleInput.trim() || `[${selectedStudentForMemo.name} 개별 알림장]`,
+          memo: memoInput.trim(),
+          sendNotice: true,
+        })
       });
-      if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success !== false) {
+        alert(`[${selectedStudentForMemo.name}] 학부모님께 1:1 개별 알림장(푸시 + TakeMe 알림)이 발송되었습니다.`);
         setSelectedStudentForMemo(null);
         if (onRefreshData) onRefreshData();
       } else {
-        alert('알림장 저장에 실패했습니다.');
+        alert(data.message || '개별 알림장 발송에 실패했습니다.');
       }
     } catch (e) {
       alert('서버 연결 실패');
@@ -1457,16 +1514,22 @@ export default function TeacherDashboard({
               </div>
 
               {/* Stats and Refresh */}
-              <div className="flex items-center gap-3">
-                <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs font-bold">
+              <div className="flex items-center gap-3 flex-wrap">
+                <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs font-bold flex-wrap">
                   <span className="px-2.5 py-1 rounded-lg bg-white text-slate-800 shadow-xs">
                     전체 {homeroomStatus?.summary?.total || 0}명
                   </span>
                   <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200">
                     탑승 {homeroomStatus?.summary?.boarded || 0}명
                   </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 border border-blue-200">
+                    하차 {(homeroomStatus?.students || []).filter(s => s.status === 'DROPPED').length}명
+                  </span>
                   <span className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200">
                     대기 {homeroomStatus?.summary?.waiting || 0}명
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-50 text-slate-700 border border-slate-200">
+                    픽업/미이용 {(homeroomStatus?.students || []).filter(s => s.status === 'PICKUP' || s.status === 'NOT_RIDING').length}명
                   </span>
                   <span className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-200">
                     결석 {homeroomStatus?.summary?.absent || 0}명
@@ -1494,7 +1557,34 @@ export default function TeacherDashboard({
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
                   {homeroomStatus.students.map(st => {
                     const isBoarded = st.status === 'BOARDED';
+                    const isDropped = st.status === 'DROPPED';
                     const isAbsent = st.status === 'ABSENT';
+                    const isPickup = st.status === 'PICKUP';
+                    const isNotRiding = st.status === 'NOT_RIDING';
+
+                    const badgeStyle = isBoarded
+                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                      : isDropped
+                      ? 'bg-blue-100 text-blue-800 border border-blue-200'
+                      : isAbsent
+                      ? 'bg-rose-100 text-rose-800 border border-rose-200'
+                      : isPickup
+                      ? 'bg-indigo-100 text-indigo-800 border border-indigo-200'
+                      : isNotRiding
+                      ? 'bg-slate-100 text-slate-600 border border-slate-200'
+                      : 'bg-amber-100 text-amber-800 border border-amber-200';
+
+                    const badgeLabel = isBoarded
+                      ? '탑승 완료'
+                      : isDropped
+                      ? '하차 완료'
+                      : isAbsent
+                      ? '결석 (미탑승)'
+                      : isPickup
+                      ? '직접 픽업'
+                      : isNotRiding
+                      ? '셔틀 미이용'
+                      : '탑승 대기';
 
                     return (
                       <div
@@ -1502,6 +1592,8 @@ export default function TeacherDashboard({
                         className={`bg-white rounded-2xl p-4 border shadow-xs transition-all flex flex-col justify-between ${
                           isBoarded
                             ? 'border-emerald-300 bg-emerald-50/20'
+                            : isDropped
+                            ? 'border-blue-300 bg-blue-50/20'
                             : isAbsent
                             ? 'border-rose-300 bg-rose-50/20'
                             : 'border-slate-200 hover:border-slate-300'
@@ -1521,38 +1613,36 @@ export default function TeacherDashboard({
                                 </span>
                               );
                             })()}
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold ${
-                                isBoarded
-                                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                                  : isAbsent
-                                  ? 'bg-rose-100 text-rose-800 border border-rose-200'
-                                  : 'bg-amber-100 text-amber-800 border border-amber-200'
-                              }`}
-                            >
-                              {isBoarded ? '✓ 탑승 완료' : isAbsent ? '✕ 결석 (미탑승)' : '⏳ 탑승 대기'}
+                            <span className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold ${badgeStyle}`}>
+                              {badgeLabel}
                             </span>
                           </div>
 
-                          <div className="flex items-center gap-1.5 text-xs font-bold text-blue-800 bg-blue-50 px-2.5 py-1.5 rounded-xl border border-blue-100 mb-2.5">
-                            <svg className="w-3.5 h-3.5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7h8m-8 4h8m-9 8h10a2 2 0 002-2V6a2 2 0 00-2-2H7a2 2 0 00-2 2v11a2 2 0 002 2zm1-2a1 1 0 11-2 0 1 1 0 012 0zm8 0a1 1 0 11-2 0 1 1 0 012 0z" />
-                            </svg>
-                            <span>배정: {st.vehicle}</span>
+                          <div className="flex flex-col gap-1 text-xs font-bold text-blue-800 bg-blue-50 px-2.5 py-1.5 rounded-xl border border-blue-100 mb-2.5">
+                            <div className="flex items-center justify-between">
+                              <span className="text-blue-600 font-semibold">등원 차량</span>
+                              <span>{st.vehicle || '미배정'}</span>
+                            </div>
+                            {st.departureVehicle && st.departureVehicle !== st.vehicle && (
+                              <div className="flex items-center justify-between border-t border-blue-100 pt-1">
+                                <span className="text-indigo-600 font-semibold">하원 차량</span>
+                                <span className="text-indigo-800">{st.departureVehicle}</span>
+                              </div>
+                            )}
                           </div>
 
                           <div className="space-y-1 text-xs text-slate-600">
                             <div className="truncate text-slate-600 font-medium" title={st.address}>
-                              📍 {st.address || '주소 미입력'}
+                              주소: {st.address || '주소 미입력'}
                             </div>
                             {st.parentPhone && (
                               <div className="flex items-center gap-1 text-slate-800 font-semibold">
-                                <span>📞 {st.parentPhone}</span>
+                                <span>연락처: {st.parentPhone}</span>
                               </div>
                             )}
                             {st.allergies && (
                               <div className="text-rose-700 font-bold bg-rose-50 px-2 py-0.5 rounded text-[11px] border border-rose-200 inline-block">
-                                ⚠️ 알레르기: {st.allergies}
+                                알레르기: {st.allergies}
                               </div>
                             )}
                           </div>
@@ -1562,8 +1652,8 @@ export default function TeacherDashboard({
                         <div className="mt-3.5 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
                           <span className="font-medium">상태 확인</span>
                           <span className="font-bold text-slate-800">
-                            {isBoarded && st.boardedAt
-                              ? `${new Date(st.boardedAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })} 탑승`
+                            {(isBoarded || isDropped) && st.boardedAt
+                              ? `${new Date(st.boardedAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })} ${isDropped ? '하차' : '탑승'}`
                               : st.statusText}
                           </span>
                         </div>
@@ -1708,9 +1798,19 @@ export default function TeacherDashboard({
                                   셔틀탑승 완료
                                 </span>
                               )}
+                              {st.boardStatus === 'DROPPED' && (
+                                <span className="px-2 py-0.5 bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-bold rounded-md">
+                                  등원 하차 완료
+                                </span>
+                              )}
                               {st.boardStatus === 'ABSENT' && (
                                 <span className="px-2 py-0.5 bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold rounded-md">
-                                  결석 신청
+                                  등원 결석
+                                </span>
+                              )}
+                              {st.overrideType === 'LATENESS' && (
+                                <span className="px-2 py-0.5 bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold rounded-md">
+                                  지각 신고
                                 </span>
                               )}
                             </div>
@@ -1765,6 +1865,15 @@ export default function TeacherDashboard({
                             조퇴
                           </button>
                         </div>
+
+                        {/* 사유 / 특이사항 메모 입력 (모바일 담임 앱과 동일하게 관리자 출석부로 전송) */}
+                        <input
+                          type="text"
+                          value={st.memo || ''}
+                          onChange={(e) => handleAttendanceMemoChange(st.studentId, e.target.value)}
+                          placeholder="사유/특이사항 메모 (선택)"
+                          className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
                       </div>
                     );
                   })}
@@ -2059,6 +2168,35 @@ export default function TeacherDashboard({
                   </div>
                 </section>
 
+                {/* 유치원 도착 5분 전 지오펜싱 실시간 알림 배너 */}
+                {arrivalSoonAlerts.length > 0 && (
+                  <div className="space-y-2">
+                    {arrivalSoonAlerts.map(al => (
+                      <div
+                        key={al.id}
+                        className="bg-emerald-50 border-2 border-emerald-400 rounded-2xl p-4 flex items-center justify-between gap-3 shadow-sm"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 font-black text-xs shadow-xs">
+                            5분전
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-sm font-black text-emerald-950">{al.title}</p>
+                            <p className="text-xs text-emerald-800 font-semibold mt-0.5">{al.message}</p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setArrivalSoonAlerts(prev => prev.filter(x => x.id !== al.id))}
+                          className="px-3 py-1.5 bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-bold shrink-0 cursor-pointer"
+                        >
+                          확인
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 {/* 2-Column Upper Grid: [Schedule] + [Shuttle] */}
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
                   {/* Left Column: 수업 일정 & 하루 일과 타임라인 */}
@@ -2084,8 +2222,8 @@ export default function TeacherDashboard({
 
                     <div className="space-y-2.5 overflow-y-auto max-h-[360px] pr-1">
                       {scheduleItems.map((item, idx) => {
-                        const [start, end] = item.time.split(' ~ ');
-                        const isCurrent = currentHourMinute >= start && currentHourMinute <= end;
+                        const [start, end] = (item.time || '').split(' ~ ');
+                        const isCurrent = start && end && currentHourMinute >= start && currentHourMinute <= end;
 
                         return (
                           <div
@@ -2117,13 +2255,20 @@ export default function TeacherDashboard({
                     </div>
                   </section>
 
-                  {/* Right Column: 오늘 셔틀 현황 & 차량 위치 간이 확인 */}
+                  {/* Right Column: 오늘 우리 반 셔틀 운행 현황 (지도 제거 -> 실시간 운행 여부 + 5분전 도착 알림 연동) */}
                   <section className="lg:col-span-5 bg-white rounded-2xl p-5 border border-slate-200 shadow-xs flex flex-col">
                     <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-100">
-                      <h3 className="font-extrabold text-slate-900 text-sm sm:text-base">오늘 우리 반 셔틀 현황</h3>
-                      <span className="text-xs text-blue-700 font-bold bg-blue-50 px-2.5 py-1 rounded-lg border border-blue-200">
-                        실시간 연동
-                      </span>
+                      <div>
+                        <h3 className="font-extrabold text-slate-900 text-sm sm:text-base">오늘 우리 반 셔틀 운행 현황</h3>
+                        <p className="text-[11px] text-slate-500 mt-0.5">전원 탑승 후 유치원 도착 5분 전 자동 알림</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveNavTab('shuttle')}
+                        className="text-xs text-blue-700 hover:bg-blue-100 font-bold bg-blue-50 px-2.5 py-1 rounded-lg border border-blue-200 cursor-pointer"
+                      >
+                        상세 현황
+                      </button>
                     </div>
 
                     {buses.length === 0 ? (
@@ -2134,49 +2279,64 @@ export default function TeacherDashboard({
                       <div className="space-y-3 flex-1 overflow-y-auto max-h-[360px] pr-1">
                         {buses.map(bus => {
                           const ridingCount = myStudents.filter(
-                            st => st.assignedBusId === bus.id && st.boardStatus !== 'SELF_PICKUP' && st.boardStatus !== 'ABSENT'
+                            st =>
+                              !checkIsNonShuttle(st) &&
+                              !st.isAbsence &&
+                              !st.isPickup &&
+                              (Number(st.assignedBusId) === Number(bus.id) || Number(st.assignedDepartureBusId) === Number(bus.id))
                           ).length;
+
+                          const liveOp = operatingBuses?.[Number(bus.id)] || operatingBuses?.[String(bus.id)];
+                          const isOperating = Boolean(liveOp?.isOperating || bus.isOperating);
+                          const plateNo = bus.plateNumber || bus.licensePlate || '차량번호 미등록';
 
                           return (
                             <div
                               key={bus.id}
-                              className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl hover:border-slate-300 transition-all shadow-2xs"
+                              className={`p-3.5 border rounded-xl transition-all shadow-2xs ${
+                                isOperating
+                                  ? 'bg-emerald-50/40 border-emerald-300'
+                                  : 'bg-slate-50 border-slate-200 hover:border-slate-300'
+                              }`}
                             >
-                              <div className="flex items-center justify-between mb-2">
-                                <div className="flex items-center gap-2">
+                              <div className="flex items-center justify-between mb-2 gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
                                   <span
                                     className="w-3.5 h-3.5 rounded-full shadow-xs shrink-0"
                                     style={{ backgroundColor: bus.colorHex || '#f59e0b' }}
                                   />
-                                  <span className="font-extrabold text-sm text-slate-900">{bus.name}</span>
-                                  <span className="text-xs text-slate-500 font-mono font-medium">({bus.licensePlate || '차량번호 미등록'})</span>
+                                  <span className="font-extrabold text-sm text-slate-900 truncate">{bus.name}</span>
+                                  <span className="text-xs text-slate-500 font-mono font-medium truncate">({plateNo})</span>
                                 </div>
-                                <span className="text-xs font-bold text-amber-800 bg-amber-50 px-2.5 py-0.5 rounded-lg border border-amber-200">
-                                  우리 반 {ridingCount}명 탑승
+                                <span
+                                  className={`text-[11px] font-black px-2.5 py-0.5 rounded-full shrink-0 border ${
+                                    isOperating
+                                      ? 'bg-emerald-600 text-white border-emerald-700 animate-pulse'
+                                      : 'bg-slate-200 text-slate-600 border-slate-300'
+                                  }`}
+                                >
+                                  {isOperating ? '운행 중' : '운행 대기'}
                                 </span>
                               </div>
 
-                              <div className="text-xs text-slate-600 space-y-1 mb-3 font-medium">
+                              <div className="text-xs text-slate-600 space-y-1 font-medium">
                                 <div className="flex justify-between">
-                                  <span className="text-slate-500">기사님:</span>
-                                  <span className="font-bold text-slate-800">{bus.driverName || '미배정'}</span>
+                                  <span className="text-slate-500">우리 반 탑승 원아:</span>
+                                  <span className="font-extrabold text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
+                                    {ridingCount}명
+                                  </span>
+                                </div>
+                                <div className="flex justify-between">
+                                  <span className="text-slate-500">기사님 / 차량선생님:</span>
+                                  <span className="font-bold text-slate-800">
+                                    {bus.driverName || '미배정'} / {bus.teacherName || '미배정'}
+                                  </span>
                                 </div>
                                 <div className="flex justify-between">
                                   <span className="text-slate-500">정원:</span>
-                                  <span className="font-bold text-slate-800">{bus.capacity || 15}인승</span>
+                                  <span className="font-bold text-slate-800">{bus.capacity || 25}인승</span>
                                 </div>
                               </div>
-
-                              <button
-                                onClick={() => setSelectedBusForMap(bus)}
-                                className="w-full py-2 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 text-xs font-extrabold rounded-lg flex items-center justify-center gap-1.5 transition-all shadow-xs active:scale-95 cursor-pointer"
-                              >
-                                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
-                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
-                                </svg>
-                                <span>실시간 버스 위치 확인 (지도)</span>
-                              </button>
                             </div>
                           );
                         })}
@@ -2191,10 +2351,10 @@ export default function TeacherDashboard({
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
                     <div>
                       <h3 className="text-lg font-extrabold text-slate-900 tracking-tight">
-                        {teacherClass} 학원생 정보
+                        {teacherClass} 원아 명단 및 하원 결재
                       </h3>
                       <p className="text-xs text-slate-600 font-medium mt-0.5">
-                        원아별 기본 정보를 확인하고, 하원 방법(결석 / 셔틀 탑승 / 픽업)을 원클릭으로 변경하세요.
+                        당일 출결 상태(출석·결석·지각·조퇴)를 확인하고, 각 원아 셀에서 하원 결재 신청 및 1:1 개별 알림장을 발송하세요.
                       </p>
                     </div>
 
@@ -2340,43 +2500,6 @@ export default function TeacherDashboard({
                     </div>
                   )}
 
-                  {/* Re-request Notice Banner for Teacher */}
-                  {Object.entries(rideRequests).some(([_, r]) => r && r.status === 'RE_REQUESTED') && (
-                    <div className="bg-purple-50 border-2 border-purple-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
-                      <div className="flex items-start gap-3 min-w-0">
-                        <div className="w-9 h-9 rounded-xl bg-purple-600 text-white flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
-                          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                          </svg>
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="text-[11px] font-extrabold text-purple-800 bg-purple-100 px-2 py-0.5 rounded-md border border-purple-200">
-                              차량선생님 새 위치 제안 도착
-                            </span>
-                            <span className="text-xs text-purple-700 font-bold">
-                              {Object.entries(rideRequests).filter(([_, r]) => r && r.status === 'RE_REQUESTED').length}건 확인 필요
-                            </span>
-                          </div>
-                          <p className="text-xs text-purple-900 mt-1 font-semibold leading-relaxed">
-                            차량선생님이 안전한 승하차를 위해 새로운 위치를 제안했습니다. 아래 보라색 원아 카드에서 새 위치를 확인하시고 [새 위치로 수락] 또는 [픽업 유지]를 선택해주세요.
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setActiveNavTab('messages')}
-                        className="self-end sm:self-center px-3.5 py-2 bg-purple-600 hover:bg-purple-700 active:scale-95 text-white text-xs font-black rounded-xl transition shadow-xs shrink-0 flex items-center gap-1.5"
-                      >
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-                        </svg>
-                        <span>메시지함 지도 비교</span>
-                      </button>
-                    </div>
-                  )}
-
-                  
                   {displayedStudents.length === 0 ? (
                     <div className="text-center py-12 text-slate-400 bg-slate-50/50 rounded-2xl border border-dashed border-slate-200">
                       <p className="text-sm font-bold text-slate-600">해당하는 원아가 없습니다.</p>
@@ -2408,7 +2531,7 @@ export default function TeacherDashboard({
                                   <th className="py-2.5 px-3">등원차량</th>
                                   <th className="py-2.5 px-3">하원차량</th>
                                   <th className="py-2.5 px-3">알레르기</th>
-                                  <th className="py-2.5 px-3 text-center">하원 상태 (결석 / 셔틀 탑승 / 픽업)</th>
+                                  <th className="py-2.5 px-3 text-center">출결 / 하원 결재 / 개별 알림장</th>
                                 </tr>
                               </thead>
                               <tbody>
@@ -2444,7 +2567,7 @@ export default function TeacherDashboard({
                                     <th className="py-2.5 px-3">등원차량</th>
                                     <th className="py-2.5 px-3">하원차량</th>
                                     <th className="py-2.5 px-3">알레르기</th>
-                                    <th className="py-2.5 px-3 text-center">하원 상태 (결석 / 셔틀 탑승 / 픽업)</th>
+                                    <th className="py-2.5 px-3 text-center">출결 / 하원 결재 / 개별 알림장</th>
                                   </tr>
                                 </thead>
                                 <tbody>
@@ -2474,24 +2597,20 @@ export default function TeacherDashboard({
                     <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
                       {sortedDisplayedStudents.map(student => {
                         const isNonShuttle = checkIsNonShuttle(student);
-                        const effectiveStatus = getStudentEffectiveBoardStatus(student);
                         const rideReq = rideRequests[student.id];
                         const isRidePending = rideReq && rideReq.status === 'PENDING';
                         const isRideApproved = rideReq && rideReq.status === 'APPROVED';
-                        const isRideReRequested = rideReq && rideReq.status === 'RE_REQUESTED';
-
-                        const isAbsent = effectiveStatus === 'ABSENT' || effectiveStatus === '결석';
-                        const isPickup = (effectiveStatus === 'SELF_PICKUP' || effectiveStatus === '부모님직접픽업') && !isRideApproved;
-                        const isShuttle = (!isPickup && !isAbsent) || isRideApproved;
+                        const attStatus = getStudentAttendanceStatus(student);
+                        const attBadge = getAttendanceBadgeMeta(attStatus);
 
                         // Target Bus info
-                        const targetBusId = rideReq?.vehicleId || student.assignedBusId || student.assignedDepartureBusId;
+                        const targetBusId = rideReq?.vehicleId || student.assignedDepartureBusId || student.assignedBusId;
                         const bus = buses.find(b => b.id === Number(targetBusId));
                         const busNameDisplay = rideReq?.busNumber || bus?.name || (targetBusId ? `${targetBusId}호차` : '배정 대기');
-                        const departureTimeDisplay = bus?.departureTime || (busNameDisplay?.includes('2') ? '16:30 하원' : '15:30 하원');
+                        const plateDisplay = bus?.plateNumber || bus?.licensePlate || '';
 
                         const parentPhone = student.raw?.['학부모전화번호'] || student.raw?.['보호자연락처'] || student.raw?.['연락처'] || student.parentPhone || '';
-                        const age = student.raw?.['만나이'] || student.raw?.['나이'] || student.raw?.['연령'] || student.age || '';
+                        const age = student.age || student.raw?.['만나이'] || student.raw?.['나이'] || student.raw?.['연령'] || '';
                         const gender = student.raw?.['성별'] || student.gender || '';
                         const allergyStr = student.allergies || student.raw?.['알레르기'] || student.raw?.['알러지'] || '';
 
@@ -2501,19 +2620,15 @@ export default function TeacherDashboard({
                             className={`rounded-2xl p-4 border transition-all flex flex-col justify-between gap-3 shadow-xs ${
                               isRideApproved
                                 ? 'bg-emerald-50/30 border-emerald-300 ring-1 ring-emerald-200'
-                                : isRideReRequested
-                                ? 'bg-purple-50/40 border-purple-300 ring-1 ring-purple-200'
                                 : isRidePending
                                 ? 'bg-amber-50/40 border-amber-300 ring-1 ring-amber-200'
-                                : isAbsent
-                                ? 'bg-slate-50/80 border-slate-200 opacity-80'
-                                : isPickup
-                                ? 'bg-amber-50/20 border-slate-200'
+                                : attStatus === 'ABSENT'
+                                ? 'bg-slate-50/80 border-slate-200 opacity-85'
                                 : 'bg-white border-slate-200 hover:border-slate-300'
                             }`}
                           >
                             <div className="space-y-2.5">
-                              {/* 1. Header: Avatar + Name + Tags + Status Badge */}
+                              {/* 1. Header: Avatar + Name + Tags + Attendance Status Badge */}
                               <div className="flex items-start justify-between gap-2">
                                 <div className="flex items-center gap-2.5">
                                   <div className={`w-9 h-9 rounded-xl flex items-center justify-center font-black text-sm shrink-0 shadow-2xs ${
@@ -2521,10 +2636,8 @@ export default function TeacherDashboard({
                                       ? 'bg-emerald-600 text-white'
                                       : isRidePending
                                       ? 'bg-amber-500 text-white animate-pulse'
-                                      : isAbsent
+                                      : attStatus === 'ABSENT'
                                       ? 'bg-slate-300 text-slate-700'
-                                      : isPickup
-                                      ? 'bg-emerald-100 text-emerald-800'
                                       : 'bg-blue-100 text-blue-800'
                                   }`}>
                                     {student.name.substring(0, 1)}
@@ -2559,107 +2672,50 @@ export default function TeacherDashboard({
                                   </div>
                                 </div>
 
-                                {/* Status Badge */}
-                                {isRideApproved ? (
-                                  <span className="text-[11px] font-black px-2.5 py-0.5 rounded-full shrink-0 border bg-emerald-100 text-emerald-800 border-emerald-300 flex items-center gap-1">
-                                    ✓ 승인 완료
-                                  </span>
-                                ) : isRideReRequested ? (
-                                  <span className="text-[11px] font-black px-2.5 py-0.5 rounded-full shrink-0 border bg-purple-100 text-purple-800 border-purple-300 flex items-center gap-1 animate-pulse">
-                                    새 위치 제안
-                                  </span>
-                                ) : isRidePending ? (
-                                  <span className="text-[11px] font-black px-2.5 py-0.5 rounded-full shrink-0 border bg-amber-100 text-amber-800 border-amber-300 flex items-center gap-1 animate-pulse">
-                                    결재 대기
-                                  </span>
-                                ) : (
-                                  <span className={`text-[11px] font-extrabold px-2 py-0.5 rounded-full shrink-0 border ${
-                                    isAbsent
-                                      ? 'bg-rose-100 text-rose-700 border-rose-200'
-                                      : isPickup
-                                      ? 'bg-amber-100 text-amber-800 border-amber-200'
-                                      : 'bg-blue-100 text-blue-800 border-blue-200'
-                                  }`}>
-                                    {isAbsent ? '결석' : isPickup ? '직접 픽업' : '셔틀 하원'}
-                                  </span>
-                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveNavTab('attendance')}
+                                  className={`text-[11px] font-black px-2.5 py-0.5 rounded-full shrink-0 border cursor-pointer ${attBadge.cls}`}
+                                  title="출석부 탭으로 이동"
+                                >
+                                  {attBadge.label}
+                                </button>
                               </div>
 
                               {/* 2. Detail Info Box */}
-                              {isRideApproved ? (
-                                <div className="bg-emerald-50/80 rounded-xl p-2.5 text-xs space-y-1 border border-emerald-200 shadow-2xs font-medium">
+                              {isRideApproved || isRidePending ? (
+                                <div className={`rounded-xl p-2.5 text-xs space-y-1 border shadow-2xs font-medium ${
+                                  isRideApproved
+                                    ? 'bg-emerald-50/80 border-emerald-200'
+                                    : 'bg-amber-50 border-amber-300'
+                                }`}>
                                   <div className="flex items-center justify-between">
-                                    <span className="text-emerald-900 font-bold">탑승 차량:</span>
-                                    <span className="font-extrabold text-emerald-950 bg-white px-2 py-0.5 rounded border border-emerald-200">
-                                      {busNameDisplay} ({departureTimeDisplay})
+                                    <span className="font-bold text-slate-700">하원 결재:</span>
+                                    <span className={`font-extrabold px-2 py-0.5 rounded border ${
+                                      isRideApproved ? 'bg-white text-emerald-800 border-emerald-200' : 'bg-white text-amber-800 border-amber-200'
+                                    }`}>
+                                      {rideReq.typeKr || rideReq.type} ({isRideApproved ? '승인' : '대기'})
                                     </span>
                                   </div>
                                   <div className="flex items-center justify-between">
-                                    <span className="text-emerald-800">차량선생님:</span>
-                                    <span className="font-bold text-emerald-950">
-                                      {rideReq?.teacherName || bus?.teacherName || '배정 차량선생님'}
-                                    </span>
+                                    <span className="text-slate-600">배정 차량:</span>
+                                    <span className="font-bold text-slate-900">{busNameDisplay}</span>
                                   </div>
-                                  <div className="flex items-center justify-between">
-                                    <span className="text-emerald-800">하차 위치:</span>
-                                    <span className="font-semibold text-emerald-950 truncate max-w-[170px]" title={rideReq?.boardingLocation || student.address}>
-                                      {rideReq?.boardingLocation || student.address || '원아 거주지'}
-                                    </span>
-                                  </div>
-                                </div>
-                              ) : isRideReRequested ? (
-                                <div className="bg-purple-50 rounded-xl p-2.5 text-xs space-y-1.5 border border-purple-300 shadow-2xs">
-                                  <div className="flex items-center justify-between font-bold text-purple-900">
-                                    <span>차량선생님 새 위치 제안:</span>
-                                    <span className="font-extrabold text-purple-950 truncate max-w-[160px]" title={rideReq.counterProposal?.suggestedLocation?.boardingLocation || rideReq.boardingLocation}>
-                                      {rideReq.counterProposal?.suggestedLocation?.boardingLocation || rideReq.boardingLocation}
-                                    </span>
-                                  </div>
-                                  <div className="flex gap-1.5 pt-1">
-                                    <button
-                                      type="button"
-                                      disabled={isDecidingRequest === rideReq.messageId}
-                                      onClick={() => handleDecidePaymentRequest(rideReq.messageId, 'APPROVED')}
-                                      className="flex-1 py-1 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white rounded-lg font-extrabold text-[11px] shadow-2xs transition cursor-pointer"
-                                    >
-                                      새 위치 수락
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={isDecidingRequest === rideReq.messageId}
-                                      onClick={() => handleDecidePaymentRequest(rideReq.messageId, 'REJECTED')}
-                                      className="py-1 px-2.5 bg-white hover:bg-rose-50 text-slate-700 hover:text-rose-700 border border-slate-200 rounded-lg font-bold text-[11px] transition cursor-pointer"
-                                    >
-                                      픽업 유지
-                                    </button>
-                                  </div>
-                                </div>
-                              ) : isRidePending ? (
-                                <div className="bg-amber-50 rounded-xl p-2.5 text-xs space-y-1 border border-amber-300 shadow-2xs">
-                                  <div className="flex items-center justify-between">
-                                    <span className="font-bold text-amber-900">신청 차량:</span>
-                                    <span className="font-extrabold text-amber-950">{busNameDisplay}</span>
-                                  </div>
-                                  <div className="flex items-center justify-between">
-                                    <span className="text-amber-800">담당 차량선생님:</span>
-                                    <span className="font-bold text-amber-950">
-                                      {rideReq?.teacherName || '차량선생님 승인 대기'}
-                                    </span>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => setActiveNavTab('messages')}
-                                    className="w-full mt-1 py-1 bg-amber-500 hover:bg-amber-600 active:scale-95 text-white rounded-lg font-bold text-[11px] shadow-2xs transition flex items-center justify-center gap-1 cursor-pointer"
-                                  >
-                                    <span>메시지함에서 결재 상태 확인</span>
-                                  </button>
+                                  {rideReq.boardingLocation && (
+                                    <div className="flex items-center justify-between">
+                                      <span className="text-slate-600">하차 위치:</span>
+                                      <span className="font-semibold text-slate-900 truncate max-w-[170px]" title={rideReq.boardingLocation}>
+                                        {rideReq.boardingLocation}
+                                      </span>
+                                    </div>
+                                  )}
                                 </div>
                               ) : (
                                 <div className="bg-slate-50 rounded-xl p-2.5 text-xs space-y-1 border border-slate-100 font-medium">
                                   <div className="flex items-center justify-between">
                                     <span className="text-slate-500">하원 구분:</span>
                                     <span className="font-bold text-slate-800">
-                                      {isNonShuttle ? '직접 픽업 (미탑승)' : (bus ? `${bus.name} (${bus.licensePlate || '1차'})` : '배정 대기')}
+                                      {isNonShuttle ? '직접 픽업 (미탑승)' : (bus ? `${bus.name}${plateDisplay ? ` (${plateDisplay})` : ''}` : '배정 대기')}
                                     </span>
                                   </div>
                                   <div className="flex items-center justify-between">
@@ -2687,84 +2743,35 @@ export default function TeacherDashboard({
                               {student.teacherMemo ? (
                                 <div
                                   onClick={() => handleOpenMemoModal(student)}
-                                  className="bg-amber-50 border border-amber-200 rounded-xl p-2 cursor-pointer hover:bg-amber-100/70 transition-colors"
-                                  title="클릭하여 개별 알림장 수정"
+                                  className="bg-blue-50/70 border-2 border-blue-400 rounded-xl p-2 cursor-pointer hover:bg-blue-100/60 transition-colors"
+                                  title="클릭하여 1:1 개별 알림장 발송"
                                 >
                                   <div className="flex items-center justify-between mb-0.5">
-                                    <span className="text-[11px] font-bold text-amber-800">개별 알림장 (1:1)</span>
-                                    <span className="text-[10px] text-amber-700 font-bold">수정</span>
+                                    <span className="text-[11px] font-bold text-blue-800">최근 개별 알림장</span>
+                                    <span className="text-[10px] text-blue-700 font-extrabold">개별 알림장</span>
                                   </div>
-                                  <p className="text-xs text-amber-950 font-medium line-clamp-1 leading-relaxed">
+                                  <p className="text-xs text-slate-800 font-medium line-clamp-1 leading-relaxed">
                                     {student.teacherMemo}
                                   </p>
                                 </div>
                               ) : null}
                             </div>
 
-                            {/* 3. Footer Action Buttons */}
-                            <div className="space-y-1.5 pt-2 border-t border-slate-100">
-                              <div className="grid grid-cols-3 gap-1 bg-slate-100 p-1 rounded-xl text-xs font-bold">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (isNonShuttle) {
-                                      if (isRidePending) {
-                                        alert(`[${student.name}] 원아는 이미 ${rideReq?.busNumber || '셔틀 차량'} 차량선생님께 탑승 및 결재 승인 요청 중입니다.`);
-                                        return;
-                                      }
-                                      if (isRideApproved) {
-                                        handleUpdateBoardStatus(student.id, 'WAITING');
-                                        return;
-                                      }
-                                      if (isRideReRequested) {
-                                        setActiveNavTab('messages');
-                                        return;
-                                      }
-                                      handlePromptShuttleRideRequest(student);
-                                      return;
-                                    }
-                                    handleUpdateBoardStatus(student.id, 'WAITING');
-                                  }}
-                                  className={`py-1.5 rounded-lg transition-all cursor-pointer active:scale-95 flex items-center justify-center font-extrabold ${
-                                    isRideApproved
-                                      ? 'bg-emerald-600 text-white shadow-xs'
-                                      : isRidePending
-                                      ? 'bg-amber-500 text-white shadow-xs'
-                                      : isShuttle && !isNonShuttle
-                                      ? 'bg-white text-blue-700 shadow-xs'
-                                      : 'text-slate-600 hover:text-slate-900'
-                                  }`}
-                                >
-                                  셔틀 {isNonShuttle && !isRideApproved && !isRidePending ? '(신청)' : ''}
-                                </button>
-
-                                <button
-                                  type="button"
-                                  onClick={() => handleUpdateBoardStatus(student.id, 'SELF_PICKUP')}
-                                  className={`py-1.5 rounded-lg transition-all cursor-pointer active:scale-95 flex items-center justify-center font-extrabold ${
-                                    isPickup ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                                  }`}
-                                >
-                                  픽업 {isNonShuttle ? '(기본)' : ''}
-                                </button>
-
-                                <button
-                                  type="button"
-                                  onClick={() => handleUpdateBoardStatus(student.id, 'ABSENT')}
-                                  className={`py-1.5 rounded-lg transition-all cursor-pointer active:scale-95 flex items-center justify-center font-extrabold ${
-                                    isAbsent ? 'bg-white text-rose-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                                  }`}
-                                >
-                                  결석
-                                </button>
-                              </div>
-
+                            {/* 3. Footer Action Buttons (하원 결재 + 1:1 개별 알림장) */}
+                            <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100">
+                              <button
+                                type="button"
+                                onClick={() => openAfternoonApprovalModal(student)}
+                                className="py-2 text-xs font-extrabold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-xs transition-all cursor-pointer active:scale-95"
+                              >
+                                하원 결재 신청
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => handleOpenMemoModal(student)}
-                                className="w-full py-1.5 text-xs font-bold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-center transition-all cursor-pointer active:scale-95"
+                                className="py-2 text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-xl transition-all cursor-pointer active:scale-95"
                               >
-                                {student.teacherMemo ? '개별 알림장 수정' : '+ 1:1 개별 알림장 작성'}
+                                1:1 개별 알림장
                               </button>
                             </div>
                           </div>
@@ -2782,27 +2789,39 @@ export default function TeacherDashboard({
       {/* --- MODAL 1: Individual Student Memo Modal (1:1 개별 알림장) --- */}
       {selectedStudentForMemo && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-scale-up">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border-2 border-blue-500 space-y-4 animate-scale-up">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div>
                 <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 bg-amber-100 text-amber-800 text-[11px] font-extrabold rounded-md">
-                    1:1 개별 전달
+                  <span className="px-2 py-0.5 bg-blue-600 text-white text-[11px] font-extrabold rounded-md">
+                    개별 알림장 (1:1)
                   </span>
                   <h3 className="font-black text-slate-900 text-base">
                     {selectedStudentForMemo.name} 원아 개별 알림장
                   </h3>
                 </div>
                 <p className="text-xs text-slate-500 mt-1">
-                  이 알림장은 <strong>{selectedStudentForMemo.name} 원아의 학부모님께만 1:1로 전달</strong>됩니다.
+                  <strong>{selectedStudentForMemo.name} 원아의 학부모님께만</strong> 푸시 알림 + TakeMe 알림으로 전달되며, 학부모 앱 알림장 목록에 파란색 테두리(개별 알림장)로 표시됩니다.
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setSelectedStudentForMemo(null)}
-                className="text-slate-400 hover:text-slate-600 text-xl font-bold"
+                className="text-slate-400 hover:text-slate-600 text-xl font-bold cursor-pointer"
               >
                 ✕
               </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">알림장 제목</label>
+              <input
+                type="text"
+                value={memoTitleInput}
+                onChange={e => setMemoTitleInput(e.target.value)}
+                placeholder={`[${selectedStudentForMemo.name} 개별 알림장] 오늘의 전달사항`}
+                className="w-full text-sm px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50 font-semibold"
+              />
             </div>
 
             <div>
@@ -2821,7 +2840,7 @@ export default function TeacherDashboard({
                     onClick={() => {
                       setMemoInput(prev => (prev ? `${prev}\n${preset}` : preset));
                     }}
-                    className="text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 px-2.5 py-1 rounded-lg font-medium transition-colors"
+                    className="text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 px-2.5 py-1 rounded-lg font-medium transition-colors cursor-pointer"
                   >
                     + {preset}
                   </button>
@@ -2854,86 +2873,14 @@ export default function TeacherDashboard({
                 disabled={isSavingMemo}
                 className="px-5 py-2 text-xs font-extrabold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-xs active:scale-95 transition-all disabled:opacity-50 cursor-pointer"
               >
-                {isSavingMemo ? '저장 중...' : '개별 알림장 저장 완료'}
+                {isSavingMemo ? '발송 중...' : '1:1 개별 알림장 발송'}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* --- MODAL 2: Shuttle Map Modal --- */}
-      {selectedBusForMap && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-scale-up flex flex-col max-h-[90vh]">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div>
-                <h3 className="font-black text-slate-900 text-base">
-                  {selectedBusForMap.name} 실시간 운행 위치
-                </h3>
-                <p className="text-xs text-slate-500">
-                  기사님: {selectedBusForMap.driverName || '미지정'} · 차량번호: {selectedBusForMap.licensePlate || '미등록'}
-                </p>
-              </div>
-              <button
-                onClick={() => setSelectedBusForMap(null)}
-                className="text-slate-400 hover:text-slate-600 text-xl font-bold"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="w-full h-80 rounded-xl overflow-hidden border border-slate-200 relative">
-              {(() => {
-                const academyLat = Number(academy?.lat || academy?.latitude) || 37.5665;
-                const academyLng = Number(academy?.lng || academy?.longitude) || 126.9780;
-                const liveLoc = busLocations?.[Number(selectedBusForMap.id)] || busLocations?.[String(selectedBusForMap.id)];
-                const busLat = Number(liveLoc?.lat || selectedBusForMap.currentLat || academyLat);
-                const busLng = Number(liveLoc?.lng || selectedBusForMap.currentLng || academyLng);
-
-                return (
-                  <MapContainer
-                    center={[busLat, busLng]}
-                    zoom={14}
-                    style={{ height: '100%', width: '100%' }}
-                  >
-                    <TileLayer
-                      attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-                      url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-                    />
-
-                    <Marker position={[academyLat, academyLng]} icon={schoolIcon}>
-                      <Popup>
-                        <div className="font-bold text-xs">{academy?.name || '우리 유치원'}</div>
-                      </Popup>
-                    </Marker>
-
-                    <Marker position={[busLat, busLng]} icon={busIcon}>
-                      <Popup>
-                        <div className="text-xs">
-                          <p className="font-bold">{selectedBusForMap.name}</p>
-                          <p className="text-slate-500">{selectedBusForMap.licensePlate}</p>
-                        </div>
-                      </Popup>
-                    </Marker>
-                  </MapContainer>
-                );
-              })()}
-            </div>
-
-            <div className="flex justify-end pt-2">
-              <button
-                onClick={() => setSelectedBusForMap(null)}
-                className="px-5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl"
-              >
-                닫기
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-
-      {/* --- MODAL 4: Schedule Edit Modal (일과 및 수업 일정 수정) --- */}
+      {/* --- MODAL 4: Schedule Edit Modal (일과 및 수업 일정 수정 - DB 저장) --- */}
       {isScheduleModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-scale-up flex flex-col max-h-[90vh]">
@@ -2943,12 +2890,13 @@ export default function TeacherDashboard({
                   오늘의 수업 및 일과 일정 편집 ({teacherClass})
                 </h3>
                 <p className="text-xs text-slate-500">
-                  시간대별 일과 제목 및 세부 활동 내용을 자유롭게 수정하거나 추가할 수 있습니다.
+                  저장 시 담임 앱, 원장님 반 관리, 학부모 앱에 실시간으로 공유됩니다.
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setIsScheduleModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 text-xl font-bold"
+                className="text-slate-400 hover:text-slate-600 text-xl font-bold cursor-pointer"
               >
                 ✕
               </button>
@@ -2958,14 +2906,14 @@ export default function TeacherDashboard({
               <button
                 type="button"
                 onClick={handleAddScheduleItem}
-                className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold rounded-xl border border-blue-200 transition-colors flex items-center gap-1"
+                className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold rounded-xl border border-blue-200 transition-colors flex items-center gap-1 cursor-pointer"
               >
                 <span>+ 새 일정 추가</span>
               </button>
               <button
                 type="button"
                 onClick={handleResetSchedulePreset}
-                className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-medium rounded-xl transition-colors"
+                className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-medium rounded-xl transition-colors cursor-pointer"
               >
                 표준 일과로 초기화
               </button>
@@ -3008,7 +2956,7 @@ export default function TeacherDashboard({
                     <button
                       type="button"
                       onClick={() => handleDeleteScheduleItem(idx)}
-                      className="text-xs text-rose-500 hover:text-rose-700 p-1 font-bold shrink-0"
+                      className="text-xs text-rose-500 hover:text-rose-700 p-1 font-bold shrink-0 cursor-pointer"
                       title="삭제"
                     >
                       ✕
@@ -3034,16 +2982,17 @@ export default function TeacherDashboard({
               <button
                 type="button"
                 onClick={() => setIsScheduleModalOpen(false)}
-                className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl"
+                className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
               >
                 취소
               </button>
               <button
                 type="button"
+                disabled={isSavingSchedule}
                 onClick={handleSaveSchedule}
-                className="px-5 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-md shadow-blue-500/20"
+                className="px-5 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-md shadow-blue-500/20 disabled:opacity-50 cursor-pointer"
               >
-                일정 저장 완료
+                {isSavingSchedule ? '저장 중...' : '일정 저장 완료'}
               </button>
             </div>
           </div>
@@ -3051,202 +3000,167 @@ export default function TeacherDashboard({
       )}
 
       {/* ======================================================== */}
-      {/* 5. 1-Step Confirmation Modal ("1번 더 물어보고 신청하기") */}
+      {/* 5. 하원 전용 결재 신청 모달 (주소 검색 + 근처 차량교사 자동 매칭, 영구 등록 제외) */}
       {/* ======================================================== */}
-      {quickRequestModal && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full overflow-hidden shadow-2xl flex flex-col border border-slate-200 animate-scale-up">
+      {afternoonModal && (
+        <div className="fixed inset-0 bg-slate-900/55 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl flex flex-col border border-slate-200 animate-scale-up max-h-[92vh]">
             {/* Header */}
-            <div className="px-6 py-4 bg-gradient-to-r from-blue-600 to-indigo-600 text-white flex items-center justify-between shrink-0">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center font-black">
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                  </svg>
+            <div className="px-6 py-4 bg-gradient-to-r from-indigo-600 to-blue-600 text-white flex items-center justify-between shrink-0">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="px-2 py-0.5 bg-white/20 rounded text-[10px] font-black">하원 전용</span>
+                  <h3 className="text-sm font-black">
+                    {afternoonModal.student.name} 원아 하원 결재 신청
+                  </h3>
                 </div>
-                <div>
-                  <h3 className="text-sm font-black">셔틀 탑승 결재 신청 확인</h3>
-                  <p className="text-[11px] text-blue-100">하차 위치 기준 담당 차량으로 자동 매칭됩니다.</p>
-                </div>
+                <p className="text-[11px] text-indigo-100 mt-0.5">
+                  당일 하원 변경만 신청 가능하며, 입력한 하차지 기준 가장 가까운 차량선생님께 자동 전달됩니다.
+                </p>
               </div>
               <button
                 type="button"
-                onClick={() => setQuickRequestModal(null)}
-                className="text-white/80 hover:text-white p-1 rounded-lg hover:bg-white/10"
+                onClick={() => setAfternoonModal(null)}
+                className="text-white/80 hover:text-white p-1 rounded-lg hover:bg-white/10 cursor-pointer"
               >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                </svg>
+                ✕
               </button>
             </div>
 
             {/* Body */}
-            <div className="p-6 space-y-4">
-              <div className="bg-blue-50/70 border border-blue-200 rounded-2xl p-4 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-500">신청 원아:</span>
-                  <span className="text-sm font-black text-blue-950">
-                    {quickRequestModal.student.name} ({quickRequestModal.student.raw?.['반명'] || teacherClass || '원아'})
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-500">하차 희망 위치:</span>
-                  <span className="text-xs font-bold text-slate-800 truncate max-w-[200px]" title={quickRequestModal.student.address}>
-                    {quickRequestModal.student.address || '원아 등록 주소'}
-                  </span>
-                </div>
-              </div>
-
-              {/* Ride Type Selection (1번: 당일 1회 vs 정규 등록) */}
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-2">
-                <label className="text-xs font-black text-slate-700 block">
-                  탑승 구분 선택
-                </label>
+            <div className="p-5 space-y-4 overflow-y-auto">
+              {/* 하원 결재 유형 4종 (영구 등록 제외) */}
+              <div>
+                <label className="block text-xs font-extrabold text-slate-700 mb-2">하원 변경 유형 선택</label>
                 <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setQuickRequestRideType('TODAY_ONLY')}
-                    className={`p-2.5 rounded-xl border text-left transition flex flex-col justify-between ${
-                      quickRequestRideType === 'TODAY_ONLY'
-                        ? 'bg-blue-50/90 border-2 border-blue-500 shadow-2xs'
-                        : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="text-xs font-black text-blue-950">오늘 하루만 탑승</span>
-                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 text-blue-800">권장</span>
-                    </div>
-                    <span className="text-[10px] text-slate-500 leading-tight">오늘 하원 1회 탑승 (내일은 기존 픽업으로 자동 원복)</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setQuickRequestRideType('REGULAR')}
-                    className={`p-2.5 rounded-xl border text-left transition flex flex-col justify-between ${
-                      quickRequestRideType === 'REGULAR'
-                        ? 'bg-indigo-50/90 border-2 border-indigo-500 shadow-2xs'
-                        : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="text-xs font-black text-indigo-950">정규 셔틀 등록</span>
-                    </div>
-                    <span className="text-[10px] text-slate-500 leading-tight">원아 정보 및 통학버스 운행 노선에 영구 편입</span>
-                  </button>
+                  {[
+                    { id: 'CHANGE_LOCATION', title: '하차지 변경', desc: '오늘 다른 주소에서 하차' },
+                    { id: 'ONE_TIME_BOARDING', title: '오늘 하루 하원 탑승', desc: '미탑승 원아 오늘 1회 하원' },
+                    { id: 'PICKUP', title: '보호자 직접 픽업', desc: '오늘 하원 셔틀 미탑승' },
+                    { id: 'INDIVIDUAL_DISMISSAL', title: '개별 하원', desc: '보호자/학원 등 개별 하원' },
+                  ].map(opt => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setAfternoonModal(prev => (prev ? { ...prev, type: opt.id } : prev))}
+                      className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                        afternoonModal.type === opt.id
+                          ? 'bg-indigo-50 border-2 border-indigo-600 shadow-2xs'
+                          : 'bg-white border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <p className="text-xs font-black text-slate-900">{opt.title}</p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">{opt.desc}</p>
+                    </button>
+                  ))}
                 </div>
+                <p className="text-[11px] text-slate-400 mt-1.5">
+                  * 정규 셔틀 영구 등록·변경은 원장님 상담 후 원장님 웹에서 진행해 주세요.
+                </p>
               </div>
 
-              {/* 2번: 배차 추천 차량 (1:1 모드일 때 표시) */}
-              {quickRequestMode !== 'CONTEST' && (
-                quickRequestModal.targetBus ? (
-                  <div className="bg-indigo-50/80 border-2 border-indigo-200 rounded-2xl p-4 space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-black text-indigo-900">추천 배차 차량:</span>
-                      <div className="flex items-center gap-1.5">
-                        {quickRequestModal.remainingSeats > 0 ? (
-                          <span className="text-xs font-black text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-md border border-emerald-300">
-                            잔여 {quickRequestModal.remainingSeats}석 ({quickRequestModal.capacity}인승)
-                          </span>
-                        ) : (
-                          <span className="text-xs font-black text-rose-700 bg-rose-100 px-2 py-0.5 rounded-md border border-rose-300">
-                            만차 (0/{quickRequestModal.capacity}석)
-                          </span>
-                        )}
-                      </div>
-                    </div>
+              {/* 주소 검색 & 입력 (CHANGE_LOCATION / ONE_TIME_BOARDING) */}
+              {(afternoonModal.type === 'CHANGE_LOCATION' || afternoonModal.type === 'ONE_TIME_BOARDING') && (
+                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-extrabold text-slate-800">하차할 주소 (위치)</label>
+                    <button
+                      type="button"
+                      onClick={openAfternoonAddressSearch}
+                      className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold shadow-xs cursor-pointer"
+                    >
+                      주소 검색
+                    </button>
+                  </div>
 
-                    {/* Vehicle selector dropdown */}
-                    {quickRequestModal.allEvaluatedBuses && quickRequestModal.allEvaluatedBuses.length > 1 ? (
-                      <div>
-                        <select
-                          value={quickRequestModal.targetBus.id}
-                          onChange={(e) => {
-                            const chosenId = Number(e.target.value);
-                            const matched = quickRequestModal.allEvaluatedBuses.find(item => item.bus.id === chosenId);
-                            if (matched) {
-                              setQuickRequestModal(prev => ({
-                                ...prev,
-                                targetBus: matched.bus,
-                                distanceLabel: matched.label,
-                                remainingSeats: matched.remainingSeats,
-                                capacity: matched.capacity,
-                              }));
-                            }
-                          }}
-                          className="w-full px-3 py-2 text-xs font-bold bg-white border border-indigo-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                        >
-                          {quickRequestModal.allEvaluatedBuses.map(item => (
-                            <option key={item.bus.id} value={item.bus.id}>
-                              {item.bus.name} {item.hasSeats ? `(잔여 ${item.remainingSeats}/${item.capacity}석)` : `[만차 0/${item.capacity}석]`} - {item.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    ) : (
-                      <div className="font-extrabold text-sm text-indigo-950 bg-white px-3 py-1.5 rounded-xl border border-indigo-200">
-                        {quickRequestModal.targetBus.name} {quickRequestModal.targetBus.licensePlate ? `(${quickRequestModal.targetBus.licensePlate})` : ''}
+                  <input
+                    type="text"
+                    value={afternoonModal.address}
+                    onChange={e => setAfternoonModal(prev => (prev ? { ...prev, address: e.target.value } : prev))}
+                    placeholder="주소 검색 버튼을 누르거나 도로명 주소를 직접 입력하세요"
+                    className="w-full px-3 py-2 text-xs font-semibold bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+
+                  <input
+                    type="text"
+                    value={afternoonModal.detailAddress}
+                    onChange={e => setAfternoonModal(prev => (prev ? { ...prev, detailAddress: e.target.value } : prev))}
+                    placeholder="상세 위치 (예: 정문 앞, 102동 경비실 앞)"
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+
+                  {/* 자동 매칭된 근처 차량 미리보기 (반경 제한 없음) */}
+                  <div className="bg-indigo-50/80 border border-indigo-200 rounded-xl p-3 text-xs space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-indigo-900">자동 배정 예상 차량</span>
+                      <span className="font-black text-indigo-700">
+                        {isGeocodingModalAddr
+                          ? '위치 분석 중...'
+                          : afternoonModal.nearestBus
+                          ? `${afternoonModal.nearestBus.name} (${afternoonModal.distanceLabel || '근처 차량'})`
+                          : '담당 차량 자동 매칭'}
+                      </span>
+                    </div>
+                    {afternoonModal.nearestBus && (
+                      <div className="flex items-center justify-between text-[11px] text-slate-600">
+                        <span>결재 수신자</span>
+                        <span className="font-bold text-slate-800">
+                          {afternoonModal.nearestBus.teacherName || '차량선생님'} + 원장님
+                        </span>
                       </div>
                     )}
-
-                    <div className="flex items-center justify-between text-xs pt-1">
-                      <span className="text-slate-500 font-bold">담당 차량선생님:</span>
-                      <span className="font-extrabold text-slate-800">
-                        {quickRequestModal.targetBus.teacherName || quickRequestModal.targetBus.teacherUser?.name || '담당 차량선생님'}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-slate-500 font-bold">거리 근접도:</span>
-                      <span className="font-extrabold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                        {quickRequestModal.distanceLabel || '가장 가까운 하차 구역'}
-                      </span>
-                    </div>
                   </div>
-                ) : (
-                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800 font-bold">
-                    배차 가능한 차량을 찾을 수 없습니다. 오픈 공모로 신청하시거나 관리자님께 문의해주세요.
-                  </div>
-                )
-              )}
-
-              {/* Full Capacity Warning Alert */}
-              {quickRequestMode !== 'CONTEST' && quickRequestModal.allEvaluatedBuses?.every(b => !b.hasSeats) && (
-                <div className="p-3 bg-rose-50 border border-rose-300 rounded-xl text-xs text-rose-800 font-bold leading-relaxed">
-                  주의: 모든 통학버스가 만차(승차 정원 초과) 상태입니다. 원장님 및 담당 차량선생님과 사전 상의 후 신청해주세요.
                 </div>
               )}
 
-              <p className="text-xs text-slate-600 font-medium leading-relaxed text-center px-2">
-                위 원아의 하차 위치를 담당하는 <strong className="text-indigo-600">{quickRequestModal.targetBus?.name} {quickRequestModal.targetBus?.teacherName || ''} 차량선생님</strong>께 {quickRequestRideType === 'TODAY_ONLY' ? '오늘 하루 하원 탑승' : '정규 셔틀 등록'} 결제를 신청하시겠습니까?
-              </p>
+              {/* 희망 하원 시각 + 사유 */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">희망 시각 (선택)</label>
+                  <input
+                    type="time"
+                    value={afternoonModal.targetTime}
+                    onChange={e => setAfternoonModal(prev => (prev ? { ...prev, targetTime: e.target.value } : prev))}
+                    className="w-full px-3 py-2 text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">사유 / 전달 메모 (선택)</label>
+                  <input
+                    type="text"
+                    value={afternoonModal.reason}
+                    onChange={e => setAfternoonModal(prev => (prev ? { ...prev, reason: e.target.value } : prev))}
+                    placeholder="예: 오늘 외할머니 댁 앞에서 하차 요청"
+                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+              </div>
             </div>
 
             {/* Footer */}
             <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2 shrink-0">
               <button
                 type="button"
-                disabled={isSendingQuickRequest}
-                onClick={() => setQuickRequestModal(null)}
-                className="px-4 py-2.5 border border-slate-200 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 transition"
+                disabled={isSubmittingAfternoonReq}
+                onClick={() => setAfternoonModal(null)}
+                className="px-4 py-2 border border-slate-200 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer"
               >
                 취소
               </button>
               <button
                 type="button"
-                disabled={isSendingQuickRequest || !quickRequestModal.targetBus}
-                onClick={handleExecuteQuickRideRequest}
-                className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white text-xs font-black rounded-xl shadow-md shadow-blue-500/20 transition flex items-center gap-1.5 disabled:opacity-50"
+                disabled={isSubmittingAfternoonReq || isGeocodingModalAddr}
+                onClick={handleSubmitAfternoonApproval}
+                className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white text-xs font-black rounded-xl shadow-md shadow-indigo-500/20 transition disabled:opacity-50 cursor-pointer"
               >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
-                </svg>
-                <span>{isSendingQuickRequest ? '신청 전송 중...' : '신청하기'}</span>
+                {isSubmittingAfternoonReq ? '결재 전송 중...' : '하원 결재 신청하기'}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* --- MODAL 6: Approval History Modal (결재 내역 히스토리) --- */}
+      {/* --- MODAL 6: Approval History Modal (하원 결재 내역 히스토리) --- */}
       {showApprovalHistory && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-4xl w-full p-6 shadow-2xl border border-slate-200 flex flex-col max-h-[85vh] animate-scale-up">
@@ -3256,75 +3170,79 @@ export default function TeacherDashboard({
                   <svg className="w-5 h-5 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                   </svg>
-                  셔틀 탑승 전자 결재 히스토리
+                  우리 반 통학 결재 내역 (최근 30일)
                 </h3>
                 <p className="text-xs text-slate-500 mt-1">
-                  담임교사 및 차량선생님 간 진행된 모든 셔틀 결재 신청 및 승인/반려 이력을 조회합니다.
+                  누가 · 몇 시에 · 몇 호차 버스를 이용하는지 결재 신청 및 승인/반려 이력을 조회합니다.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowApprovalHistory(false)}
-                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center font-bold text-sm transition"
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center font-bold text-sm transition cursor-pointer"
               >
                 ✕
               </button>
             </div>
 
             <div className="flex-1 overflow-y-auto py-4">
-              {Object.keys(rideRequests).length === 0 ? (
+              {classApprovalHistory.length === 0 ? (
                 <div className="text-center py-12 text-slate-400">
-                  <p className="text-sm font-semibold">진행되거나 기록된 결재 내역이 없습니다.</p>
+                  <p className="text-sm font-semibold">최근 30일간 기록된 결재 내역이 없습니다.</p>
                 </div>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
-                      <tr className="bg-slate-50 text-slate-500 font-extrabold border-b border-slate-200 uppercase">
+                      <tr className="bg-slate-50 text-slate-500 font-extrabold border-b border-slate-200">
+                        <th className="py-2.5 px-3">날짜</th>
                         <th className="py-2.5 px-3">원아명</th>
-                        <th className="py-2.5 px-3">탑승 희망 차량</th>
-                        <th className="py-2.5 px-3">하차 / 탑승 위치</th>
-                        <th className="py-2.5 px-3">담당 차량선생님</th>
+                        <th className="py-2.5 px-3">유형 / 구분</th>
+                        <th className="py-2.5 px-3">희망 시각</th>
+                        <th className="py-2.5 px-3">배정 호차</th>
+                        <th className="py-2.5 px-3">하차 / 변경 위치</th>
                         <th className="py-2.5 px-3">결재 상태</th>
-                        <th className="py-2.5 px-3">신청 / 처리 일시</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {Object.values(rideRequests).map((req, i) => (
-                        <tr key={req.messageId || i} className="hover:bg-slate-50">
-                          <td className="py-3 px-3 font-black text-slate-900">
-                            {req.studentName}
+                      {classApprovalHistory.map((req, i) => (
+                        <tr key={req.id || i} className="hover:bg-slate-50">
+                          <td className="py-3 px-3 font-mono text-slate-600 whitespace-nowrap">
+                            {req.targetDate || (req.createdAt ? new Date(req.createdAt).toLocaleDateString('ko-KR') : '-')}
                           </td>
-                          <td className="py-3 px-3 font-bold text-blue-700">
-                            {req.busNumber || '차량 미지정'}
+                          <td className="py-3 px-3 font-black text-slate-900 whitespace-nowrap">
+                            {req.studentName || req.student?.adminDisplayName || req.student?.name || '-'}
                           </td>
-                          <td className="py-3 px-3 text-slate-600 max-w-[200px] truncate" title={req.boardingLocation}>
-                            {req.boardingLocation || '위치 정보 없음'}
+                          <td className="py-3 px-3 font-bold text-slate-700 whitespace-nowrap">
+                            {req.typeKr || req.type} ({req.direction === 'MORNING' ? '등원' : req.direction === 'AFTERNOON' ? '하원' : '종일'})
                           </td>
-                          <td className="py-3 px-3 text-slate-700 font-semibold">
-                            {req.teacherName || '배정 차량선생님'}
+                          <td className="py-3 px-3 font-mono font-bold text-indigo-700 whitespace-nowrap">
+                            {req.targetTime || '-'}
                           </td>
-                          <td className="py-3 px-3">
+                          <td className="py-3 px-3 font-bold text-blue-700 whitespace-nowrap">
+                            {req.busNumber || req.targetVehicle?.busNumber || '미배정'}
+                          </td>
+                          <td className="py-3 px-3 text-slate-600 max-w-[200px] truncate" title={req.targetAddress || req.newAddress || ''}>
+                            {req.targetAddress || req.newAddress || '-'}
+                          </td>
+                          <td className="py-3 px-3 whitespace-nowrap">
                             {req.status === 'APPROVED' ? (
                               <span className="px-2 py-0.5 rounded-full text-[11px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
                                 승인 완료
-                              </span>
-                            ) : req.status === 'RE_REQUESTED' ? (
-                              <span className="px-2 py-0.5 rounded-full text-[11px] font-black bg-purple-100 text-purple-800 border border-purple-300">
-                                새 위치 제안
                               </span>
                             ) : req.status === 'REJECTED' ? (
                               <span className="px-2 py-0.5 rounded-full text-[11px] font-black bg-rose-100 text-rose-800 border border-rose-300">
                                 반려
                               </span>
+                            ) : req.status === 'CANCELLED' ? (
+                              <span className="px-2 py-0.5 rounded-full text-[11px] font-black bg-slate-100 text-slate-600 border border-slate-300">
+                                취소
+                              </span>
                             ) : (
                               <span className="px-2 py-0.5 rounded-full text-[11px] font-black bg-amber-100 text-amber-800 border border-amber-300">
-                                승인 대기 중
+                                승인 대기
                               </span>
                             )}
-                          </td>
-                          <td className="py-3 px-3 text-slate-400 font-medium whitespace-nowrap">
-                            {req.createdAt ? new Date(req.createdAt).toLocaleDateString() : '최근'}
                           </td>
                         </tr>
                       ))}
