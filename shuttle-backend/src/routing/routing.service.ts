@@ -1760,6 +1760,7 @@ export class RoutingService implements OnModuleInit {
     interface VehicleZoneState {
       vehicle: Vehicle;
       polygon: [number, number][];
+      hasActivePolygon: boolean;
       centroid: [number, number];
       allPoints: [number, number][];
       assignedStudents: any[];
@@ -1777,7 +1778,9 @@ export class RoutingService implements OnModuleInit {
         }
       } catch (e) {}
 
-      // Fallback to snapshot points if poly is empty
+      const hasActivePolygon = poly.length >= 3;
+
+      // Fallback to snapshot points if poly is empty (거리 시드용으로만 사용, 활성 구역 판정에는 제외)
       if (poly.length === 0 && pastMap.length > 0) {
         const snap = pastMap.find(m => m.busNumber === v.busNumber || m.vehicleId === v.id);
         if (snap && Array.isArray(snap.polygonCoordinates) && snap.polygonCoordinates.length > 0) {
@@ -1794,6 +1797,7 @@ export class RoutingService implements OnModuleInit {
       return {
         vehicle: v,
         polygon: poly,
+        hasActivePolygon,
         centroid: [cLat, cLng],
         allPoints: [...poly],
         assignedStudents: []
@@ -1936,10 +1940,10 @@ export class RoutingService implements OnModuleInit {
       const bType = this.getEffectiveBoardingType(st, parsedRaw);
       const isAfternoonOnly = bType === 'AFTERNOON_ONLY';
 
-      // 기존 차량 구역 내부 여부 확인
+      // 기존 차량 구역(실제 활성 폴리곤) 내부 여부 확인
       let insideZoneVs: VehicleZoneState | null = null;
       for (const vs of vehicleStates) {
-        if (vs.polygon.length >= 3 && this.isPointInPolygon([sLat, sLng], vs.polygon)) {
+        if (vs.hasActivePolygon && vs.polygon.length >= 3 && this.isPointInPolygon([sLat, sLng], vs.polygon)) {
           insideZoneVs = vs;
           break;
         }
@@ -1975,8 +1979,9 @@ export class RoutingService implements OnModuleInit {
         chosenVs = insideZoneVs;
       }
 
-      // 3. 반경 이내 & 기존 구역 밖 -> 5km 이내 여유(25명 미만) 차량 탐색 후 확장/배정 (없으면 증차 필요로 미배정 유지)
+      // 3. 반경 이내 & 기존 구역 밖 -> 여유(25명 미만) 차량 탐색 후 확장/배정 (반경 확장 시 해당 반경까지 허용)
       if (!chosenVs) {
+        const maxExpandDistKm = Math.max(5.0, operatingRadiusKm);
         let minDist = Infinity;
         for (const vs of vehicleStates) {
           if (vs.assignedStudents.length >= CAPACITY) continue;
@@ -1988,8 +1993,11 @@ export class RoutingService implements OnModuleInit {
             }
           } else if (vs.centroid[0] !== 0) {
             dist = this.getDistanceKm(sLat, sLng, vs.centroid[0], vs.centroid[1]);
+          } else if (!isNaN(acadLat) && !isNaN(acadLng)) {
+            // 전원 미탑승 등으로 구역이 제거된 빈 차량도 반경 내 원아 유입 시 자동 재활성화 가능하도록 학원 거리 폴백
+            dist = distFromAcademy + 0.5;
           }
-          if (dist < minDist && dist <= 5.0) {
+          if (dist < minDist && dist <= maxExpandDistKm) {
             minDist = dist;
             chosenVs = vs;
           }

@@ -5218,6 +5218,16 @@ const parseKindergartenExcelSheet = (sheet) => {
       });
       if (!res.ok) throw new Error('삭제 실패');
       setStudents(prev => prev.filter(s => s.id !== student.id));
+      try {
+        const eduQuery = activeEducationLevel ? `&educationLevel=${encodeURIComponent(activeEducationLevel)}` : '';
+        const stateRes = await fetch(`${API_BASE_URL}/routing/initial-state?academyId=${targetAcademyId}${eduQuery}`);
+        if (stateRes.ok) {
+          const stateData = await stateRes.json();
+          if (Array.isArray(stateData.buses)) {
+            setBuses(computePolygons(stateData.buses));
+          }
+        }
+      } catch (_) {}
       alert(`'${student.name}' 원생이 삭제되었습니다.`);
     } catch (e) {
       console.error(e);
@@ -6057,6 +6067,17 @@ const parseKindergartenExcelSheet = (sheet) => {
                       })
                     )
                   );
+
+                  try {
+                    const eduQuery = activeEducationLevel ? `&educationLevel=${encodeURIComponent(activeEducationLevel)}` : '';
+                    const stateRes = await fetch(`${API_BASE_URL}/routing/initial-state?academyId=${targetAcademyId}${eduQuery}`);
+                    if (stateRes.ok) {
+                      const stateData = await stateRes.json();
+                      if (Array.isArray(stateData.buses)) {
+                        setBuses(computePolygons(stateData.buses));
+                      }
+                    }
+                  } catch (_) {}
 
                   setSelectedExtraBusStudentIds(new Set());
                   alert(`중차(증차) 필요 원아 ${targetIds.size}명이 '미탑승'으로 정상 전환되었습니다.\n지도에 회색(미탑승)으로 표시됩니다.`);
