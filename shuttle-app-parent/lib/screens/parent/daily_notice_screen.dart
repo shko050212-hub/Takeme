@@ -637,6 +637,7 @@ class _DailyNoticeDetailScreenState extends State<DailyNoticeDetailScreen> {
     final content = widget.notice['content']?.toString() ?? '';
     final author = widget.notice['authorName']?.toString() ?? '담임선생님';
     final dateStr = widget.notice['createdAt']?.toString() ?? '';
+    final isIndividual = widget.notice['visibility']?.toString() == 'INDIVIDUAL';
 
     final List<String> allImages = [];
     if (widget.notice['imageUrl'] != null && widget.notice['imageUrl'].toString().isNotEmpty) {
@@ -677,12 +678,13 @@ class _DailyNoticeDetailScreenState extends State<DailyNoticeDetailScreen> {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFEFF6FF),
+                    color: isIndividual ? const Color(0xFFDBEAFE) : const Color(0xFFEFF6FF),
                     borderRadius: BorderRadius.circular(6),
+                    border: isIndividual ? Border.all(color: const Color(0xFF2563EB)) : null,
                   ),
-                  child: const Text(
-                    '우리 반 알림장',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1D4ED8)),
+                  child: Text(
+                    isIndividual ? '개별 알림장' : '우리 반 알림장',
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1D4ED8)),
                   ),
                 ),
                 const SizedBox(width: 8),

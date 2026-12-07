@@ -1846,7 +1846,8 @@ export class ChatService implements OnModuleInit {
       message.text?.includes('[신규 결재 신청]') ||
       message.text?.includes('[원아 결석계') ||
       message.text?.includes('[등원 지각 알림서]') ||
-      message.text?.includes('[연장 보육 / 개별 하원 신청서]')
+      message.text?.includes('[연장 보육 / 개별 하원 신청서]') ||
+      message.text?.includes('[학부모 직접 픽업 신청서]')
     );
     if (!message || (message.type !== 'PAYMENT_REQUEST' && !isTextApproval)) {
       throw new BadRequestException('결재 신청 메시지를 찾을 수 없습니다.');
@@ -1906,9 +1907,11 @@ export class ChatService implements OnModuleInit {
           ? 'ABSENCE'
           : message.text?.includes('[등원 지각 알림서]')
             ? 'LATENESS'
-            : message.text?.includes('[연장 보육 / 개별 하원 신청서]')
-              ? 'INDIVIDUAL_DISMISSAL'
-              : null;
+            : message.text?.includes('[학부모 직접 픽업 신청서]')
+              ? 'PICKUP'
+              : message.text?.includes('[연장 보육 / 개별 하원 신청서]')
+                ? 'INDIVIDUAL_DISMISSAL'
+                : null;
 
     if (inferredNonRideType) {
       const deciderName = decider.name || decider.email;
@@ -1916,6 +1919,17 @@ export class ChatService implements OnModuleInit {
       let student: Student | null = payload.studentId
         ? await this.studentRepo.findOne({ where: { id: Number(payload.studentId) }, relations: { academy: true, parentUser: true } })
         : null;
+      // 채팅 빠른 신청서에 studentId가 누락된 경우 발신자(학부모) 연동 원아로 자동 매칭
+      if (!student && message.sender?.id) {
+        const senderStudents = await this.studentRepo.find({
+          where: { parentUser: { id: message.sender.id } },
+          relations: { academy: true, parentUser: true },
+        });
+        const targetName = String(payload.studentName || '').trim();
+        student = (targetName
+          ? senderStudents.find(s => s.name === targetName || s.adminDisplayName === targetName)
+          : null) || senderStudents[0] || null;
+      }
 
       if (linkedReqId) {
         const linkedReq = await this.approvalRepo.findOne({
@@ -2736,7 +2750,7 @@ export class ChatService implements OnModuleInit {
 
     const fullMessage = await this.messageRepo.findOne({
       where: { id: message.id },
-      relations: { sender: true },
+      relations: { sender: true, room: true },
     });
 
     if (fullMessage) {

@@ -40,10 +40,14 @@ export function getStudentClassName(student: Pick<Student, 'raw'> & { className?
   return String(raw['반명'] ?? raw['반'] ?? raw['학급'] ?? '').trim();
 }
 
-/** 두 반 이름이 같은지 (공백 제거 후 비교, 둘 다 비어 있으면 다른 것으로 본다) */
+/** 두 반 이름이 같은지 (공백 및 끝 '반' 접미사 정규화 비교, 둘 다 비어 있으면 다른 것으로 본다) */
 export function isSameClass(a?: string | null, b?: string | null): boolean {
-  const x = String(a ?? '').trim();
-  const y = String(b ?? '').trim();
+  const norm = (v?: string | null) => {
+    const s = String(v ?? '').replace(/\s+/g, '').trim();
+    return s.endsWith('반') && s.length > 1 ? s.slice(0, -1) : s;
+  };
+  const x = norm(a);
+  const y = norm(b);
   return x.length > 0 && x === y;
 }
 

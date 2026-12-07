@@ -715,10 +715,12 @@ export class RoutingController {
   // ==================== CLOUD DOCUMENTS & LEGAL EXPIRIES ====================
   @Get('documents')
   async getDocuments(
+    @Req() req: any,
     @Query('academyId') academyId?: string,
     @Query('educationLevel') educationLevel?: string,
   ) {
-    return this.routingService.getDocuments(academyId ? Number(academyId) : undefined, educationLevel);
+    const ctx = this.resolveAcademyContext(req, academyId);
+    return this.routingService.getDocuments(ctx.academyId, educationLevel);
   }
 
   @Post('documents/upload')
@@ -727,29 +729,35 @@ export class RoutingController {
     @Req() req: any,
   ) {
     const host = req.headers['host'];
-    return this.routingService.uploadDocument(body, host);
+    const ctx = this.resolveAcademyContext(req, body?.academyId);
+    return this.routingService.uploadDocument({ ...body, academyId: ctx.academyId }, host);
   }
 
   @Delete('documents/:id')
-  async deleteDocument(@Param('id') id: string) {
+  async deleteDocument(@Param('id') id: string, @Req() req: any) {
+    this.resolveAcademyContext(req);
     return this.routingService.deleteDocument(id);
   }
 
   @Get('legal-expiry')
   async getLegalExpiries(
+    @Req() req: any,
     @Query('academyId') academyId?: string,
     @Query('educationLevel') educationLevel?: string,
   ) {
-    return this.routingService.getLegalExpiries(academyId ? Number(academyId) : undefined, educationLevel);
+    const ctx = this.resolveAcademyContext(req, academyId);
+    return this.routingService.getLegalExpiries(ctx.academyId, educationLevel);
   }
 
   @Post('legal-expiry')
   async saveLegalExpiry(
+    @Req() req: any,
     @Body() body: any,
   ) {
+    const ctx = this.resolveAcademyContext(req, body?.academyId);
     const vehicleId = Number(body.vehicleId || body.busId);
     if (!vehicleId) throw new BadRequestException('차량 ID(vehicleId)가 필요합니다.');
-    return this.routingService.saveLegalExpiry(vehicleId, body);
+    return this.routingService.saveLegalExpiry(vehicleId, { ...body, academyId: ctx.academyId });
   }
 
   @Post('legal-expiry/notify')

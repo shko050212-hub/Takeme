@@ -149,6 +149,8 @@ export class ApprovalController {
     @Req() req: any,
     @Query('year') year?: string,
     @Query('month') month?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
     @Query('date') date?: string,
     @Query('className') className?: string,
     @Query('vehicleId') vehicleId?: string,
@@ -162,6 +164,8 @@ export class ApprovalController {
     return this.approvalService.getCalendar(user, {
       year,
       month,
+      startDate,
+      endDate,
       date,
       className,
       vehicleId,

@@ -50,7 +50,7 @@ export class AuthController {
     if (!isAdmin && requesterEmail !== targetEmail) {
       throw new ForbiddenException('본인 계정만 탈퇴할 수 있습니다.');
     }
-    return this.authService.deleteAccount(targetEmail);
+    return this.authService.deleteAccount(targetEmail, req.user);
   }
 
   @Post('login')

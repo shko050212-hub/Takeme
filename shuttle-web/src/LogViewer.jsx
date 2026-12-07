@@ -29,6 +29,7 @@ export default function LogViewer({
   availableClasses = [],
   academyId = null,
   activeEducationLevel = '유치원',
+  socket = null,
 }) {
   const formatLogStudentName = useCallback(
     (stObj, fallbackName = '') => {
@@ -275,7 +276,7 @@ export default function LogViewer({
     }
   }, []);
 
-  // Fetch Calendar Data (Holidays + Overrides) with class & search filters
+  // Fetch Calendar Data (13개월 전체 범위: 과거 6개월 ~ 미래 6개월 일정/변동 모두 로드)
   const fetchCalendarData = useCallback(async () => {
     if (!activeAcadId) {
       setCalendarHolidays([]);
@@ -287,6 +288,14 @@ export default function LogViewer({
       setIsLoadingCalendar(true);
       const queryParams = new URLSearchParams();
       queryParams.append('academyId', String(activeAcadId));
+      if (monthsData.length > 0) {
+        const firstM = monthsData[0];
+        const lastM = monthsData[monthsData.length - 1];
+        const rangeStart = firstM.daysArray?.[0]?.dateStr;
+        const rangeEnd = lastM.daysArray?.[lastM.daysArray.length - 1]?.dateStr;
+        if (rangeStart) queryParams.append('startDate', rangeStart);
+        if (rangeEnd) queryParams.append('endDate', rangeEnd);
+      }
       if (selectedClass && selectedClass !== 'ALL') {
         queryParams.append('className', selectedClass);
       }
@@ -316,7 +325,7 @@ export default function LogViewer({
     } finally {
       setIsLoadingCalendar(false);
     }
-  }, [selectedClass, searchKeyword, getAuthHeaders, activeAcadId]);
+  }, [selectedClass, searchKeyword, getAuthHeaders, activeAcadId, monthsData]);
 
   // Fetch Approved Rides (1:1 상담 결재 건 + 학부모 통학 변동 신청 승인 내역 통합)
   const fetchApprovedRides = useCallback(async () => {
@@ -387,7 +396,12 @@ export default function LogViewer({
         };
       });
 
-      const combined = [...data1, ...data2];
+      const apprIds = new Set(data2.map(r => Number(r.originalId)).filter(Boolean));
+      const dedupedData1 = data1.filter(d => {
+        const linkedId = Number(d.approvalRequestId || d.requestId || 0);
+        return !linkedId || !apprIds.has(linkedId);
+      });
+      const combined = [...data2, ...dedupedData1];
       // 타 부문/기관 결재 승인 데이터 유출 차단 클라이언트 가드
       const safeApproved = combined.filter(d => {
         if (d.status !== 'APPROVED') return false;
@@ -397,7 +411,7 @@ export default function LogViewer({
         } else {
           return false;
         }
-        const itemLevel = d.educationLevel || d.student?.educationLevel || d.room?.educationLevel || '유치원';
+        const itemLevel = d.educationLevel || d.student?.educationLevel || d.room?.educationLevel || activeEducationLevel;
         if (itemLevel !== activeEducationLevel) return false;
         return true;
       });
@@ -405,7 +419,7 @@ export default function LogViewer({
     } catch (e) {
       // ignore
     }
-  }, [activeAcadId, activeEducationLevel, getAuthHeaders]);
+  }, [activeAcadId, activeEducationLevel, getAuthHeaders, isAdmin]);
 
   useEffect(() => {
     if (!activeAcadId) {
@@ -417,6 +431,25 @@ export default function LogViewer({
     fetchCalendarData();
     fetchApprovedRides();
   }, [activeAcadId, fetchCalendarData, fetchApprovedRides]);
+
+  // 원장·담임 캘린더 실시간 동기화 (담임이 일정 추가·하원 결재 신청 시 원장 웹 캘린더 즉시 갱신)
+  useEffect(() => {
+    if (!socket || !activeAcadId) return;
+    const handleRefresh = () => {
+      fetchCalendarData();
+      fetchApprovedRides();
+    };
+    socket.on('routeUpdated', handleRefresh);
+    socket.on('changeRequestCreated', handleRefresh);
+    socket.on('changeRequestDecided', handleRefresh);
+    socket.on('changeRequestCancelled', handleRefresh);
+    return () => {
+      socket.off('routeUpdated', handleRefresh);
+      socket.off('changeRequestCreated', handleRefresh);
+      socket.off('changeRequestDecided', handleRefresh);
+      socket.off('changeRequestCancelled', handleRefresh);
+    };
+  }, [socket, activeAcadId, fetchCalendarData, fetchApprovedRides]);
 
   // Fetch Operation Logs when in LOG mode
   useEffect(() => {

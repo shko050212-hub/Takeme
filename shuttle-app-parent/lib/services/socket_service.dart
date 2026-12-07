@@ -10,6 +10,7 @@ class SocketService {
   SocketService._internal();
 
   io_client.Socket? _socket;
+  final List<Function(Map<String, dynamic>)> _notificationCallbacks = [];
   bool get isConnected => _socket?.connected ?? false;
 
   void connect(String? token) {
@@ -33,19 +34,24 @@ class SocketService {
     _socket!.off('notificationReceived');
     _socket!.on('notificationReceived', (data) {
       debugPrint('[Socket] notificationReceived: $data');
-      if (data is Map) {
-        final map = Map<String, dynamic>.from(data);
+      final map = data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+      if (map.isNotEmpty) {
         final title = map['title']?.toString() ?? 'TakeMe 알림';
         final message = (map['message'] ?? map['body'])?.toString().trim() ?? '';
-        if (message.isEmpty) {
-          // 본문 없는 내부 이벤트 객체는 빈 알림을 띄우지 않음
-          return;
+        if (message.isNotEmpty) {
+          PushNotificationService().showNotification(
+            title: title,
+            body: message,
+            payload: jsonEncode(map),
+          );
         }
-        PushNotificationService().showNotification(
-          title: title,
-          body: message,
-          payload: jsonEncode(map),
-        );
+      }
+      for (final cb in List<Function(Map<String, dynamic>)>.from(_notificationCallbacks)) {
+        try {
+          cb(map);
+        } catch (e) {
+          debugPrint('[Socket] notification callback error: $e');
+        }
       }
     });
 
@@ -146,14 +152,13 @@ class SocketService {
   }
 
   void onNotificationReceived(Function(Map<String, dynamic> data) callback) {
-    _socket?.off('notificationReceived');
-    _socket?.on('notificationReceived', (data) {
-      if (data is Map) {
-        callback(Map<String, dynamic>.from(data));
-      } else {
-        callback({});
-      }
-    });
+    if (!_notificationCallbacks.contains(callback)) {
+      _notificationCallbacks.add(callback);
+    }
+  }
+
+  void offNotificationReceived(Function(Map<String, dynamic> data) callback) {
+    _notificationCallbacks.remove(callback);
   }
 
   /// 기사 앱이 정한 정류장 방문 순서(원아 번호 목록). 운행 중 지도 번호표에 쓴다.

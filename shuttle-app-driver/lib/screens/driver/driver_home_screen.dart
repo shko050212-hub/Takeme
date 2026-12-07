@@ -207,7 +207,8 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> with WidgetsBinding
           final unboarded = students.where((s) {
             final isAbsent = s['absent'] == true || s['boardStatus'] == 'ABSENT';
             final isBoarded = s['boarded'] == true || s['boardStatus'] == 'BOARDED';
-            return !isAbsent && !isBoarded;
+            final isDropped = s['dropped'] == true || s['boardStatus'] == 'DROPPED';
+            return !isAbsent && !isBoarded && !isDropped;
           }).toList();
 
           final boarded = students.where((s) => s['boarded'] == true || s['boardStatus'] == 'BOARDED').toList();
@@ -239,7 +240,8 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> with WidgetsBinding
         final unboarded = students.where((s) {
           final isAbsent = s['absent'] == true || s['boardStatus'] == 'ABSENT';
           final isBoarded = s['boarded'] == true || s['boardStatus'] == 'BOARDED';
-          return !isAbsent && !isBoarded;
+          final isDropped = s['dropped'] == true || s['boardStatus'] == 'DROPPED';
+          return !isAbsent && !isBoarded && !isDropped;
         }).toList();
 
         final boarded = students.where((s) => s['boarded'] == true || s['boardStatus'] == 'BOARDED').toList();

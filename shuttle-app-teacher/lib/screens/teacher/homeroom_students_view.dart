@@ -176,9 +176,9 @@ class _HomeroomStudentsViewState extends State<HomeroomStudentsView> with Automa
     }
 
     final totalCount = _students.length;
-    final boardedCount = _students.where((s) => s.boarded).length;
+    final boardedCount = _students.where((s) => s.boarded || s.dropped).length;
     final absentCount = _students.where((s) => s.absent).length;
-    final waitingCount = totalCount - boardedCount - absentCount;
+    final waitingCount = _students.where((s) => !s.boarded && !s.dropped && !s.absent).length;
 
     final filteredList = _students.filterByQueryAndStatus(_searchQuery, _filterStatus);
 
@@ -552,9 +552,9 @@ extension StudentListFilter on List<StudentModel> {
   List<StudentModel> filterByQueryAndStatus(String query, String status) {
     return where((s) {
       if (query.isNotEmpty && !s.name.contains(query)) return false;
-      if (status == 'BOARDED' && !s.boarded) return false;
+      if (status == 'BOARDED' && !s.boarded && !s.dropped) return false;
       if (status == 'ABSENT' && !s.absent) return false;
-      if (status == 'WAITING' && (s.boarded || s.absent)) return false;
+      if (status == 'WAITING' && (s.boarded || s.dropped || s.absent)) return false;
       return true;
     }).toList();
   }

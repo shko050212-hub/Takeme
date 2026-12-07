@@ -912,7 +912,10 @@ class _TeacherBoardViewState extends State<TeacherBoardView> with AutomaticKeepA
     final contentCtrl = TextEditingController(text: post['content']?.toString() ?? '');
     String selectedCategory = post['postType'] == 'NOTICE' ? 'NOTICE' : 'POST';
     final canUseMyClass = _canUseMyClass;
-    String visibility = post['visibility']?.toString() == 'CLASS' ? 'CLASS' : 'ALL';
+    final bool isIndividual = post['visibility']?.toString() == 'INDIVIDUAL';
+    String visibility = isIndividual
+        ? 'INDIVIDUAL'
+        : (post['visibility']?.toString() == 'CLASS' ? 'CLASS' : 'ALL');
     // '나의 반'은 서버가 담임의 반으로 고정한다. 화면에서는 반을 고르지 않는다.
     final String selectedClass = post['targetClass']?.toString() ?? ApiService().currentUser?.assignedClass ?? '';
     final existingImages = List<String>.from((post['images'] as List?)?.map((e) => e.toString()) ??
@@ -1048,28 +1051,50 @@ class _TeacherBoardViewState extends State<TeacherBoardView> with AutomaticKeepA
                   ),
                   const SizedBox(height: 14),
 
-                  // 공개 범위: 나의 반 / 전체 공개 (반 이름을 고르지 않는다)
-                  DropdownButtonFormField<String>(
-                    initialValue: _visibilityOptions(canUseMyClass).any((o) => o.$1 == visibility)
-                        ? visibility
-                        : 'ALL',
-                    decoration: InputDecoration(
-                      labelText: '공개 범위',
-                      helperText: visibility == 'CLASS'
-                          ? '내가 맡은 반 학부모에게만 보입니다.'
-                          : '우리 기관의 모든 학부모에게 보입니다.',
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                  // 공개 범위: 1:1 개별 알림장은 변경 불가 고정, 그 외 나의 반 / 전체 공개
+                  if (isIndividual)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEFF6FF),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFF93C5FD)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.lock_outline_rounded, size: 16, color: Color(0xFF1D4ED8)),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '1:1 개별 알림장 (${post['targetStudentName']?.toString() ?? '대상 원아'} 학부모 전용)',
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1D4ED8)),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    DropdownButtonFormField<String>(
+                      initialValue: _visibilityOptions(canUseMyClass).any((o) => o.$1 == visibility)
+                          ? visibility
+                          : 'ALL',
+                      decoration: InputDecoration(
+                        labelText: '공개 범위',
+                        helperText: visibility == 'CLASS'
+                            ? '내가 맡은 반 학부모에게만 보입니다.'
+                            : '우리 기관의 모든 학부모에게 보입니다.',
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      items: _visibilityOptions(canUseMyClass)
+                          .map((o) => DropdownMenuItem(value: o.$1, child: Text(o.$2)))
+                          .toList(),
+                      onChanged: (val) {
+                        if (val != null) {
+                          setModalState(() => visibility = val);
+                        }
+                      },
                     ),
-                    items: _visibilityOptions(canUseMyClass)
-                        .map((o) => DropdownMenuItem(value: o.$1, child: Text(o.$2)))
-                        .toList(),
-                    onChanged: (val) {
-                      if (val != null) {
-                        setModalState(() => visibility = val);
-                      }
-                    },
-                  ),
                   const SizedBox(height: 12),
 
                   // Title Input
@@ -1912,12 +1937,25 @@ class _TeacherBoardViewState extends State<TeacherBoardView> with AutomaticKeepA
                                           Container(
                                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                                             decoration: BoxDecoration(
-                                              color: const Color(0xFFF1F5F9),
+                                              color: post['visibility'] == 'INDIVIDUAL'
+                                                  ? const Color(0xFFDBEAFE)
+                                                  : const Color(0xFFF1F5F9),
                                               borderRadius: BorderRadius.circular(8),
+                                              border: post['visibility'] == 'INDIVIDUAL'
+                                                  ? Border.all(color: const Color(0xFF2563EB))
+                                                  : null,
                                             ),
                                             child: Text(
-                                              post['visibility'] == 'CLASS' ? '나의 반' : '전체 공개',
-                                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF475569)),
+                                              post['visibility'] == 'INDIVIDUAL'
+                                                  ? '개별 알림장'
+                                                  : (post['visibility'] == 'CLASS' ? '나의 반' : '전체 공개'),
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.bold,
+                                                color: post['visibility'] == 'INDIVIDUAL'
+                                                    ? const Color(0xFF1D4ED8)
+                                                    : const Color(0xFF475569),
+                                              ),
                                             ),
                                           ),
                                           if (_canEditPost(post)) ...[

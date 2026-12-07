@@ -1256,11 +1256,27 @@ export class AuthService {
     }
   }
 
-  async deleteAccount(email: string) {
+  async deleteAccount(email: string, requester?: { sub?: number; email?: string; role?: string; academyId?: number }) {
     const cleanEmail = String(email || '').trim().toLowerCase();
     const user = await this.usersRepository.findOne({ where: { email: cleanEmail } });
     if (!user) {
       throw new BadRequestException('회원을 찾을 수 없습니다.');
+    }
+    if (requester) {
+      const reqEmail = String(requester.email || '').trim().toLowerCase();
+      const reqRole = String(requester.role || '');
+      if (reqEmail !== cleanEmail && reqRole !== 'SUPER_ADMIN') {
+        if (reqRole !== 'ACADEMY_ADMIN') {
+          throw new BadRequestException('본인 계정만 탈퇴할 수 있습니다.');
+        }
+        // 원장은 타 학원 계정 또는 다른 원장/슈퍼관리자 계정을 삭제할 수 없다
+        if (user.role === UserRole.SUPER_ADMIN || user.role === UserRole.ACADEMY_ADMIN) {
+          throw new BadRequestException('다른 관리자 계정은 삭제할 수 없습니다.');
+        }
+        if (!requester.academyId || Number(user.academyId) !== Number(requester.academyId)) {
+          throw new BadRequestException('소속 기관의 회원만 삭제할 수 있습니다.');
+        }
+      }
     }
 
     // If Academy Admin, delete their Academy first (this will cascade delete students, vehicles, etc.)

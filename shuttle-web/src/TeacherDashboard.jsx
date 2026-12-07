@@ -1,4 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import L from 'leaflet';
+import { MapContainer, TileLayer, Marker, Popup, Polyline } from './map/MapKit';
 import BoardViewer from './board/BoardViewer';
 import MessagePanel from './MessagePanel';
 import LogViewer from './LogViewer';
@@ -6,6 +8,35 @@ import { API_BASE_URL } from './config';
 import { formatTeacherName } from './utils/teacherUtil';
 import { getHomonymInfo } from './utils/homonymUtil';
 import { compressImage } from './utils/imageCompressor';
+
+function createBusMapIcon(label, bgColor) {
+  return L.divIcon({
+    className: 'custom-bus-marker',
+    html: `<div style="display:flex;align-items:center;gap:4px;padding:4px 8px;border-radius:9999px;background:${bgColor};color:#fff;font-weight:900;font-size:11px;white-space:nowrap;border:2px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,0.3);">${label}</div>`,
+    iconSize: [72, 26],
+    iconAnchor: [36, 13],
+  });
+}
+
+function createAcademyMapIcon(name) {
+  return L.divIcon({
+    className: 'custom-academy-marker',
+    html: `<div style="padding:4px 8px;border-radius:10px;background:#1e40af;color:#fff;font-weight:900;font-size:11px;white-space:nowrap;border:2px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,0.28);">${name || '유치원'}</div>`,
+    iconSize: [80, 26],
+    iconAnchor: [40, 13],
+  });
+}
+
+function createStopMapIcon(num, isDone, isMyClass) {
+  const bg = isDone ? '#94a3b8' : isMyClass ? '#059669' : '#2563eb';
+  const ring = isMyClass && !isDone ? 'box-shadow:0 0 0 3px rgba(16,185,129,0.35),0 2px 6px rgba(0,0,0,0.25);' : 'box-shadow:0 2px 6px rgba(0,0,0,0.25);';
+  return L.divIcon({
+    className: 'custom-stop-marker',
+    html: `<div style="width:24px;height:24px;border-radius:9999px;background:${bg};color:#fff;font-weight:900;font-size:11px;display:flex;align-items:center;justify-content:center;border:2px solid #fff;${ring}">${num}</div>`,
+    iconSize: [24, 24],
+    iconAnchor: [12, 12],
+  });
+}
 
 // KST(UTC+9) 오늘 날짜 문자열 (YYYY-MM-DD)
 function getTodayKST() {
@@ -163,11 +194,22 @@ export default function TeacherDashboard({
   }, [activeNavTab, attendanceDate, fetchAttendance]);
 
   const handleAttendanceStatusChange = (studentId, status) => {
-    if (!attendanceData?.students) return;
     setAttendanceData(prev => {
-      const updatedStudents = prev.students.map(s => s.studentId === studentId ? { ...s, status } : s);
+      const baseList = Array.isArray(prev?.students) && prev.students.length > 0
+        ? prev.students
+        : myStudents.map(s => ({
+            studentId: s.id,
+            name: s.name,
+            status: s.attendanceStatus || 'PRESENT',
+            memo: s.attendanceMemo || '',
+            isRecorded: Boolean(s.attendanceStatus),
+          }));
+      const exists = baseList.some(s => Number(s.studentId) === Number(studentId));
+      const updatedStudents = exists
+        ? baseList.map(s => Number(s.studentId) === Number(studentId) ? { ...s, status, isRecorded: true } : s)
+        : [...baseList, { studentId: Number(studentId), status, memo: '', isRecorded: true }];
       const updated = {
-        ...prev,
+        ...(prev || {}),
         students: updatedStudents,
         summary: {
           total: updatedStudents.length,
@@ -185,19 +227,35 @@ export default function TeacherDashboard({
   };
 
   const handleAttendanceMemoChange = (studentId, memo) => {
-    if (!attendanceData?.students) return;
     setAttendanceData(prev => {
-      const updatedStudents = prev.students.map(s => s.studentId === studentId ? { ...s, memo } : s);
-      return { ...prev, students: updatedStudents };
+      const baseList = Array.isArray(prev?.students) && prev.students.length > 0
+        ? prev.students
+        : myStudents.map(s => ({
+            studentId: s.id,
+            name: s.name,
+            status: s.attendanceStatus || 'PRESENT',
+            memo: s.attendanceMemo || '',
+            isRecorded: Boolean(s.attendanceStatus),
+          }));
+      const updatedStudents = baseList.map(s => Number(s.studentId) === Number(studentId) ? { ...s, memo } : s);
+      return { ...(prev || {}), students: updatedStudents };
     });
   };
 
   const handleAllPresent = () => {
-    if (!attendanceData?.students) return;
     setAttendanceData(prev => {
-      const updatedStudents = prev.students.map(s => ({ ...s, status: 'PRESENT' }));
+      const baseList = Array.isArray(prev?.students) && prev.students.length > 0
+        ? prev.students
+        : myStudents.map(s => ({
+            studentId: s.id,
+            name: s.name,
+            status: 'PRESENT',
+            memo: s.attendanceMemo || '',
+            isRecorded: true,
+          }));
+      const updatedStudents = baseList.map(s => ({ ...s, status: 'PRESENT', isRecorded: true }));
       const updated = {
-        ...prev,
+        ...(prev || {}),
         students: updatedStudents,
         summary: {
           total: updatedStudents.length,
@@ -451,8 +509,13 @@ export default function TeacherDashboard({
   };
 
   const handleDownloadCloudPhoto = (photo) => {
+    const token = localStorage.getItem('takeme_token') || '';
+    const isServerId = photo?.id && Number(photo.id) < 1e12;
+    const downloadUrl = isServerId && token
+      ? `${API_BASE_URL}/routing/media/${photo.id}/download?token=${encodeURIComponent(token)}`
+      : photo.url;
     const a = document.createElement('a');
-    a.href = photo.url;
+    a.href = downloadUrl;
     a.download = photo.name || 'activity_photo.jpg';
     document.body.appendChild(a);
     a.click();
@@ -761,13 +824,44 @@ export default function TeacherDashboard({
     }
   };
 
-  // Real-time socket sync (결재·출결·노선·유치원 도착 5분 전 지오펜싱 알림)
+  // 기사 앱 스타일 실시간 셔틀 지도 모달 상태 (목적지·도로노선·예상시간)
+  const [selectedBusForMap, setSelectedBusForMap] = useState(null);
+  const [liveRouteData, setLiveRouteData] = useState(null);
+  const [isLoadingLiveRoute, setIsLoadingLiveRoute] = useState(false);
+
+  const fetchVehicleLiveRoute = useCallback(async (busId) => {
+    if (!busId) return;
+    setIsLoadingLiveRoute(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/teacher/vehicle/${busId}/live-route`);
+      if (res.ok) {
+        const data = await res.json();
+        setLiveRouteData(data);
+      }
+    } catch (_) {
+    } finally {
+      setIsLoadingLiveRoute(false);
+    }
+  }, []);
+
+  const openBusMapModal = useCallback((bus) => {
+    setSelectedBusForMap(bus);
+    setLiveRouteData(null);
+    fetchVehicleLiveRoute(bus.id);
+  }, [fetchVehicleLiveRoute]);
+
+  // Real-time socket sync (원아 탑승 · 전원 탑승 · 도착 5분 전 · 노선 · 출결 실시간 반영)
   useEffect(() => {
     if (!socket) return;
+
+    const pushBannerAlert = (alertItem) => {
+      setArrivalSoonAlerts(prev => [alertItem, ...prev.filter(a => a.dedupKey !== alertItem.dedupKey)].slice(0, 5));
+    };
 
     const handleRouteUpdated = () => {
       fetchClassApprovals();
       fetchClassSchedule();
+      if (selectedBusForMap?.id) fetchVehicleLiveRoute(selectedBusForMap.id);
       if (onRefreshData) onRefreshData();
     };
 
@@ -775,7 +869,50 @@ export default function TeacherDashboard({
       fetchHomeroomStatus();
       fetchAttendance();
       fetchClassApprovals();
+      if (selectedBusForMap?.id) fetchVehicleLiveRoute(selectedBusForMap.id);
       if (onRefreshData) onRefreshData();
+    };
+
+    const handleChildBoardStatusChanged = (data) => {
+      handleStudentStatusChanged();
+      if (!data || data.boardStatus !== 'BOARDED') return;
+      const isMyClassChild =
+        (data.className && teacherClass && isSameClassName(data.className, teacherClass)) ||
+        myStudents.some(s => Number(s.id) === Number(data.studentId));
+      if (!isMyClassChild) return;
+      const matchedBus = buses.find(b => Number(b.id) === Number(data.vehicleId));
+      const busLabel = data.busNumber || matchedBus?.name || '셔틀버스';
+      pushBannerAlert({
+        id: `boarded-${data.studentId}-${Date.now()}`,
+        dedupKey: `boarded-${data.studentId}`,
+        kind: 'BOARDED',
+        badge: '탑승 완료',
+        title: `[${busLabel} 탑승] ${data.studentName || '원아'} 원아가 학원차에 탑승했습니다`,
+        message: `${teacherClass || '우리 반'} ${data.studentName || '원아'} 원아가 ${busLabel}에 안전하게 탑승했습니다.`,
+        timestamp: data.timestamp || new Date().toISOString(),
+      });
+    };
+
+    const handleAllStudentsBoarded = (data) => {
+      if (!data) return;
+      const classes = Array.isArray(data.classNames) ? data.classNames : [];
+      const involvesMyClass =
+        (teacherClass && classes.length > 0 && classes.some(c => isSameClassName(c, teacherClass))) ||
+        myStudents.some(s => Number(s.assignedBusId) === Number(data.vehicleId) || Number(s.assignedDepartureBusId) === Number(data.vehicleId));
+      if (!involvesMyClass) return;
+      const label = data.direction === 'AFTERNOON' ? '하원' : '등원';
+      pushBannerAlert({
+        id: `allboarded-${data.vehicleId}-${Date.now()}`,
+        dedupKey: `allboarded-${data.vehicleId}-${data.direction || 'AM'}`,
+        kind: 'ALL_BOARDED',
+        badge: '전원 탑승',
+        title: data.title || `[${label} 전원 탑승 완료] ${data.vehicleName || '셔틀버스'}`,
+        message: data.message || `${data.vehicleName || '셔틀버스'} (${data.totalCount || 0}명) 원아 전원 탑승이 완료되어 출발합니다.`,
+        timestamp: data.timestamp || new Date().toISOString(),
+      });
+      if (selectedBusForMap?.id && Number(selectedBusForMap.id) === Number(data.vehicleId)) {
+        fetchVehicleLiveRoute(selectedBusForMap.id);
+      }
     };
 
     const handleAcademyArrivalSoon = (data) => {
@@ -784,18 +921,33 @@ export default function TeacherDashboard({
       if (teacherClass && classes.length > 0 && !classes.some(c => isSameClassName(c, teacherClass))) {
         return;
       }
-      setArrivalSoonAlerts(prev => {
-        const alertItem = {
-          id: `${data.vehicleId || 'bus'}-${Date.now()}`,
-          title: data.title || `${data.busNumber || '셔틀버스'} 유치원 도착 5분 전`,
-          message: data.message || '원아 전원 탑승 완료 후 유치원 도착 5분 전입니다.',
-          busNumber: data.busNumber || '',
-          etaMinutes: data.etaMinutes || 5,
-          boardedCount: data.boardedCount || 0,
-          timestamp: data.timestamp || new Date().toISOString(),
-        };
-        return [alertItem, ...prev.filter(a => a.busNumber !== alertItem.busNumber)].slice(0, 3);
+      pushBannerAlert({
+        id: `arr5m-${data.vehicleId || 'bus'}-${Date.now()}`,
+        dedupKey: `arr5m-${data.vehicleId || data.busNumber || 'bus'}`,
+        kind: 'ARRIVAL_SOON',
+        badge: '5분 전 도착',
+        title: data.title || `${data.busNumber || '셔틀버스'} 유치원 도착 5분 전`,
+        message: data.message || '원아 전원 탑승 완료 후 유치원 도착 5분 전입니다. 마중 준비를 해주세요.',
+        busNumber: data.busNumber || '',
+        etaMinutes: data.etaMinutes || 5,
+        boardedCount: data.boardedCount || 0,
+        timestamp: data.timestamp || new Date().toISOString(),
       });
+    };
+
+    const handleRoutePathUpdated = (data) => {
+      if (!data?.vehicleId) return;
+      if (selectedBusForMap?.id && Number(selectedBusForMap.id) === Number(data.vehicleId)) {
+        setLiveRouteData(prev =>
+          prev
+            ? {
+                ...prev,
+                roadPath: Array.isArray(data.path) ? data.path : prev.roadPath,
+                progressIndex: typeof data.progressIndex === 'number' ? data.progressIndex : prev.progressIndex,
+              }
+            : prev
+        );
+      }
     };
 
     socket.on('routeUpdated', handleRouteUpdated);
@@ -804,8 +956,10 @@ export default function TeacherDashboard({
     socket.on('changeRequestCancelled', handleStudentStatusChanged);
     socket.on('studentStatusChanged', handleStudentStatusChanged);
     socket.on('attendanceSubmitted', handleStudentStatusChanged);
-    socket.on('childBoardStatusChanged', handleStudentStatusChanged);
+    socket.on('childBoardStatusChanged', handleChildBoardStatusChanged);
+    socket.on('allStudentsBoarded', handleAllStudentsBoarded);
     socket.on('academyArrivalSoon', handleAcademyArrivalSoon);
+    socket.on('routePathUpdated', handleRoutePathUpdated);
 
     return () => {
       socket.off('routeUpdated', handleRouteUpdated);
@@ -814,10 +968,12 @@ export default function TeacherDashboard({
       socket.off('changeRequestCancelled', handleStudentStatusChanged);
       socket.off('studentStatusChanged', handleStudentStatusChanged);
       socket.off('attendanceSubmitted', handleStudentStatusChanged);
-      socket.off('childBoardStatusChanged', handleStudentStatusChanged);
+      socket.off('childBoardStatusChanged', handleChildBoardStatusChanged);
+      socket.off('allStudentsBoarded', handleAllStudentsBoarded);
       socket.off('academyArrivalSoon', handleAcademyArrivalSoon);
+      socket.off('routePathUpdated', handleRoutePathUpdated);
     };
-  }, [socket, onRefreshData, fetchClassApprovals, fetchClassSchedule, fetchHomeroomStatus, fetchAttendance, teacherClass]);
+  }, [socket, onRefreshData, fetchClassApprovals, fetchClassSchedule, fetchHomeroomStatus, fetchAttendance, fetchVehicleLiveRoute, selectedBusForMap?.id, teacherClass, myStudents, buses]);
 
   // 원아 셀 [하원 결재] 모달 열기 (하원 전용 + 주소 입력, 영구 등록 제외)
   const openAfternoonApprovalModal = (student) => {
@@ -933,7 +1089,11 @@ export default function TeacherDashboard({
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.success !== false) {
-        const assignedBusLabel = data.targetVehicle?.busNumber || afternoonModal.nearestBus?.name || '담당 차량';
+        const assignedBusLabel =
+          data.request?.targetVehicle?.busNumber ||
+          data.targetVehicle?.busNumber ||
+          afternoonModal.nearestBus?.name ||
+          '담당 차량';
         alert(
           `[${student.name}] 원아의 하원 결재 신청이 접수되었습니다.\n` +
           (needsLocation
@@ -998,7 +1158,7 @@ export default function TeacherDashboard({
     return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
   }, []);
 
-  // Summary counts
+  // Summary counts (출석부 상태 + 승인 유형 정확 반영)
   const summary = useMemo(() => {
     let shuttleCount = 0;
     let pickupCount = 0;
@@ -1007,11 +1167,14 @@ export default function TeacherDashboard({
     myStudents.forEach(st => {
       const status = getStudentEffectiveBoardStatus(st);
       const rideReq = rideRequests[st.id];
-      const isRideApproved = rideReq && rideReq.status === 'APPROVED';
+      const isRideShuttleApproved =
+        rideReq &&
+        rideReq.status === 'APPROVED' &&
+        (rideReq.type === 'ONE_TIME_BOARDING' || rideReq.type === 'CHANGE_LOCATION');
 
       if (status === 'ABSENT' || status === '결석') {
         absentCount++;
-      } else if (isRideApproved) {
+      } else if (isRideShuttleApproved) {
         shuttleCount++;
       } else if (status === 'SELF_PICKUP' || status === '부모님직접픽업') {
         pickupCount++;
@@ -1026,33 +1189,36 @@ export default function TeacherDashboard({
       pickup: pickupCount,
       absent: absentCount,
     };
-  }, [myStudents, rideRequests]);
+  }, [myStudents, rideRequests, attendanceData]);
 
   // Filtered Students
   const displayedStudents = useMemo(() => {
     return myStudents.filter(st => {
       const name = st.name || '';
-      const phone = st.raw?.['학부모전화번호'] || st.raw?.['연락처'] || '';
+      const phone = st.parentPhone || st.raw?.['학부모전화번호'] || st.raw?.['연락처'] || '';
       const matchesSearch = name.toLowerCase().includes(searchQuery.toLowerCase()) || phone.includes(searchQuery);
 
       if (!matchesSearch) return false;
 
       const status = getStudentEffectiveBoardStatus(st);
       const rideReq = rideRequests[st.id];
-      const isRideApproved = rideReq && rideReq.status === 'APPROVED';
+      const isRideShuttleApproved =
+        rideReq &&
+        rideReq.status === 'APPROVED' &&
+        (rideReq.type === 'ONE_TIME_BOARDING' || rideReq.type === 'CHANGE_LOCATION');
 
       if (filterMode === 'SHUTTLE') {
-        return (status !== 'SELF_PICKUP' && status !== '부모님직접픽업' && status !== 'ABSENT' && status !== '결석') || isRideApproved;
+        return (status !== 'SELF_PICKUP' && status !== '부모님직접픽업' && status !== 'ABSENT' && status !== '결석') || isRideShuttleApproved;
       }
       if (filterMode === 'PICKUP') {
-        return (status === 'SELF_PICKUP' || status === '부모님직접픽업') && !isRideApproved;
+        return (status === 'SELF_PICKUP' || status === '부모님직접픽업') && !isRideShuttleApproved;
       }
       if (filterMode === 'ABSENT') {
         return status === 'ABSENT' || status === '결석';
       }
       return true;
     });
-  }, [myStudents, searchQuery, filterMode, rideRequests]);
+  }, [myStudents, searchQuery, filterMode, rideRequests, attendanceData]);
 
   // Pinned Changes & Pending Approvals (오늘 변동사항 및 결재 진행 학생)
   const changedStudents = useMemo(() => {
@@ -1065,7 +1231,7 @@ export default function TeacherDashboard({
       const isTemp = Boolean(st.isTemporaryRide || st.raw?.['isTemporaryRide']);
       return hasReq || isAbsent || isPickup || isTemp;
     });
-  }, [displayedStudents, rideRequests]);
+  }, [displayedStudents, rideRequests, attendanceData]);
 
   // Regular Students (일반 원아)
   const regularStudents = useMemo(() => {
@@ -1135,8 +1301,21 @@ export default function TeacherDashboard({
     const genderStr = st.raw?.['성별'] || st.gender || '-';
     const ageStr = st.age || st.raw?.['만나이'] || st.raw?.['나이'] || st.raw?.['연령'] || '-';
     const birthStr = st.birthDate || st.raw?.['생년월일'] || st.raw?.['생일'] || st.raw?.['학생생일'] || '-';
-    const phoneStr = st.raw?.['학부모전화번호'] || st.raw?.['보호자연락처'] || st.raw?.['연락처'] || st.raw?.['부모연락처'] || st.parentPhone || st.parentUser?.phone || '-';
+    const phoneStr =
+      st.parentPhone ||
+      st.raw?.['학부모전화번호'] ||
+      st.raw?.['학부모연락처'] ||
+      st.raw?.['보호자연락처'] ||
+      st.raw?.['보호자 연락처'] ||
+      st.raw?.['연락처'] ||
+      st.raw?.['부모연락처'] ||
+      st.parentUser?.phone ||
+      st.guardians?.[0]?.phone ||
+      '-';
     const allergyStr = st.allergies || st.raw?.['알레르기'] || st.raw?.['알러지'] || st.raw?.['특이사항(알레르기)'] || '';
+    const attRow = attendanceData?.students?.find(s => Number(s.studentId) === Number(st.id));
+    const currentAtt = attRow?.status || attStatus || 'PRESENT';
+    const currentMemo = attRow?.memo ?? st.attendanceMemo ?? '';
 
     return (
       <tr
@@ -1168,7 +1347,7 @@ export default function TeacherDashboard({
             )}
             {ageStr && ageStr !== '-' && (
               <span className="text-[10px] font-bold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200">
-                {ageStr}세
+                {String(ageStr).includes('세') ? ageStr : `${ageStr}세`}
               </span>
             )}
           </div>
@@ -1177,7 +1356,7 @@ export default function TeacherDashboard({
         {/* 2. 학부모 전화번호 */}
         <td className="py-2.5 px-3 text-xs font-mono">
           {phoneStr && phoneStr !== '-' ? (
-            <a href={`tel:${phoneStr}`} className="text-blue-700 hover:text-blue-900 hover:underline font-bold flex items-center gap-1">
+            <a href={`tel:${phoneStr}`} className="text-blue-700 hover:text-blue-900 hover:underline font-bold flex items-center gap-1 whitespace-nowrap">
               <svg className="w-3.5 h-3.5 text-blue-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
               </svg>
@@ -1189,25 +1368,33 @@ export default function TeacherDashboard({
         </td>
 
         {/* 3. 생일 */}
-        <td className="py-2.5 px-3 text-xs text-slate-700 font-mono font-medium">
+        <td className="py-2.5 px-3 text-xs text-slate-700 font-mono font-medium whitespace-nowrap">
           {birthStr}
         </td>
 
         {/* 4. 등원차량 */}
         <td className="py-2.5 px-3">
-          <span className={`text-xs font-bold px-2 py-0.5 rounded-lg ${
-            amBusName !== '미배정'
-              ? 'bg-blue-50 text-blue-800 border border-blue-200'
-              : 'text-slate-400 bg-slate-50'
-          }`}>
-            {amBusName}
-          </span>
+          <div className="flex items-center gap-1 flex-wrap">
+            <span className={`text-xs font-bold px-2 py-0.5 rounded-lg whitespace-nowrap ${
+              amBusName !== '미배정'
+                ? 'bg-blue-50 text-blue-800 border border-blue-200'
+                : 'text-slate-400 bg-slate-50'
+            }`}>
+              {amBusName}
+            </span>
+            {st.boardStatus === 'BOARDED' && (
+              <span className="text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-200 px-1.5 py-0.5 rounded">탑승</span>
+            )}
+            {st.boardStatus === 'DROPPED' && (
+              <span className="text-[10px] font-black bg-cyan-100 text-cyan-800 border border-cyan-200 px-1.5 py-0.5 rounded">하차</span>
+            )}
+          </div>
         </td>
 
         {/* 5. 하원차량 */}
         <td className="py-2.5 px-3">
           <div className="flex items-center gap-1.5 flex-wrap">
-            <span className={`text-xs font-bold px-2 py-0.5 rounded-lg ${
+            <span className={`text-xs font-bold px-2 py-0.5 rounded-lg whitespace-nowrap ${
               pmBusName !== '미배정'
                 ? 'bg-indigo-50 text-indigo-800 border border-indigo-200'
                 : 'text-slate-400 bg-slate-50'
@@ -1231,9 +1418,6 @@ export default function TeacherDashboard({
         <td className="py-2.5 px-3">
           {allergyStr && allergyStr !== '없음' && allergyStr !== '-' ? (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs font-extrabold bg-rose-50 text-rose-700 border border-rose-200 shadow-2xs">
-              <svg className="w-3 h-3 text-rose-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-              </svg>
               <span>{allergyStr}</span>
             </span>
           ) : (
@@ -1241,38 +1425,54 @@ export default function TeacherDashboard({
           )}
         </td>
 
-        {/* 7. 당일 출결 상태 + [하원 결재] + [개별 알림장] */}
+        {/* 7. 메인 홈 인라인 출석부(출석/결석/지각/조퇴 + 메모) + [하원 결재] + [개별 알림장] */}
         <td className="py-2.5 px-3">
-          <div className="flex items-center justify-center gap-1.5 flex-wrap">
-            {/* 당일 출석부 연동 상태 배지 (클릭 시 출석부 탭 이동) */}
-            <button
-              type="button"
-              onClick={() => setActiveNavTab('attendance')}
-              className={`px-2 py-1 text-[11px] font-extrabold rounded-lg border cursor-pointer transition hover:opacity-85 ${attBadge.cls}`}
-              title="출석부 탭에서 출결 상태 수정"
-            >
-              {attBadge.label}
-            </button>
-
-            {/* 하원 전용 결재 신청 버튼 */}
-            <button
-              type="button"
-              onClick={() => openAfternoonApprovalModal(st)}
-              className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-extrabold shadow-xs transition-all cursor-pointer active:scale-95"
-              title="오늘 하원 위치/탑승 변경 결재 신청 (하원 전용)"
-            >
-              하원 결재
-            </button>
-
-            {/* 1:1 개별 알림장 버튼 */}
-            <button
-              type="button"
-              onClick={() => handleOpenMemoModal(st)}
-              className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg text-xs font-bold border border-blue-200 transition-all cursor-pointer active:scale-95"
-              title="학부모 1:1 개별 알림장 발송 (푸시 + TakeMe 알림)"
-            >
-              개별 알림장
-            </button>
+          <div className="flex flex-col gap-1.5 items-center">
+            <div className="flex items-center justify-center gap-1 flex-wrap">
+              {[
+                { key: 'PRESENT', label: '출석', active: 'bg-emerald-600 text-white shadow-xs', idle: 'bg-slate-100 hover:bg-emerald-50 text-slate-600 border border-slate-200' },
+                { key: 'ABSENT', label: '결석', active: 'bg-rose-600 text-white shadow-xs', idle: 'bg-slate-100 hover:bg-rose-50 text-slate-600 border border-slate-200' },
+                { key: 'LATE', label: '지각', active: 'bg-amber-500 text-white shadow-xs', idle: 'bg-slate-100 hover:bg-amber-50 text-slate-600 border border-slate-200' },
+                { key: 'EARLY_LEAVE', label: '조퇴', active: 'bg-purple-600 text-white shadow-xs', idle: 'bg-slate-100 hover:bg-purple-50 text-slate-600 border border-slate-200' },
+              ].map(btn => (
+                <button
+                  key={btn.key}
+                  type="button"
+                  onClick={() => handleAttendanceStatusChange(st.id, btn.key)}
+                  className={`px-2 py-1 text-[11px] font-extrabold rounded-md transition-all cursor-pointer active:scale-95 ${
+                    currentAtt === btn.key ? btn.active : btn.idle
+                  }`}
+                >
+                  {btn.label}
+                </button>
+              ))}
+              <span className="w-px h-4 bg-slate-200 mx-0.5" />
+              <button
+                type="button"
+                onClick={() => openAfternoonApprovalModal(st)}
+                className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-md text-[11px] font-extrabold shadow-xs transition-all cursor-pointer active:scale-95"
+                title="오늘 하원 위치/탑승 변경 결재 신청 (하원 전용)"
+              >
+                하원 결재
+              </button>
+              <button
+                type="button"
+                onClick={() => handleOpenMemoModal(st)}
+                className="px-2 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-md text-[11px] font-bold border border-blue-200 transition-all cursor-pointer active:scale-95"
+                title="학부모 1:1 개별 알림장 발송 (푸시 + TakeMe 알림)"
+              >
+                개별 알림장
+              </button>
+            </div>
+            {(currentAtt !== 'PRESENT' || currentMemo) && (
+              <input
+                type="text"
+                value={currentMemo}
+                onChange={(e) => handleAttendanceMemoChange(st.id, e.target.value)}
+                placeholder="결석/지각/조퇴 사유 메모"
+                className="w-full max-w-[320px] px-2 py-0.5 text-[11px] bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-1 focus:ring-blue-500"
+              />
+            )}
           </div>
         </td>
       </tr>
@@ -1356,23 +1556,7 @@ export default function TeacherDashboard({
           <span className="text-[11px] font-bold tracking-tight">우리반홈</span>
         </button>
 
-        {/* Tab 2: 오늘 셔틀 현황 */}
-        <button
-          onClick={() => setActiveNavTab('shuttle')}
-          className={`w-20 py-2.5 px-1 rounded-xl transition-all shrink-0 cursor-pointer flex flex-col items-center justify-center gap-1.5 ${
-            activeNavTab === 'shuttle'
-              ? 'bg-white text-blue-700 shadow-md scale-105 font-extrabold'
-              : 'text-white/90 hover:bg-white/15 hover:text-white font-medium'
-          }`}
-          title="오늘 셔틀 현황"
-        >
-          <svg className="w-[26px] h-[26px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7h8m-8 4h8m-9 8h10a2 2 0 002-2V6a2 2 0 00-2-2H7a2 2 0 00-2 2v11a2 2 0 002 2zm1-2a1 1 0 11-2 0 1 1 0 012 0zm8 0a1 1 0 11-2 0 1 1 0 012 0z" />
-          </svg>
-          <span className="text-[11px] font-bold tracking-tight">셔틀현황</span>
-        </button>
-
-        {/* Tab: 캘린더 & 일정 관리 */}
+        {/* Tab 2: 캘린더 & 일정 관리 */}
         <button
           onClick={() => setActiveNavTab('calendar')}
           className={`w-20 py-2.5 px-1 rounded-xl transition-all shrink-0 cursor-pointer flex flex-col items-center justify-center gap-1.5 ${
@@ -1389,23 +1573,7 @@ export default function TeacherDashboard({
           <span className="text-[11px] font-bold tracking-tight">일정·일지</span>
         </button>
 
-        {/* Tab: 출석부 관리 */}
-        <button
-          onClick={() => setActiveNavTab('attendance')}
-          className={`w-20 py-2.5 px-1 rounded-xl transition-all shrink-0 cursor-pointer flex flex-col items-center justify-center gap-1.5 ${
-            activeNavTab === 'attendance'
-              ? 'bg-white text-blue-700 shadow-md scale-105 font-extrabold'
-              : 'text-white/90 hover:bg-white/15 hover:text-white font-medium'
-          }`}
-          title="출석부 관리"
-        >
-          <svg className="w-[26px] h-[26px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
-          </svg>
-          <span className="text-[11px] font-bold tracking-tight">출석부</span>
-        </button>
-
-        {/* Tab 3: 알림장 & 게시판 */}
+        {/* Tab 3: 알림장 · 게시물 · 사진 저장 통합 */}
         <button
           onClick={() => setActiveNavTab('board')}
           className={`w-20 py-2.5 px-1 rounded-xl transition-all shrink-0 cursor-pointer flex flex-col items-center justify-center gap-1.5 ${
@@ -1413,28 +1581,12 @@ export default function TeacherDashboard({
               ? 'bg-white text-blue-700 shadow-md scale-105 font-extrabold'
               : 'text-white/90 hover:bg-white/15 hover:text-white font-medium'
           }`}
-          title="알림장 & 앨범"
+          title="알림장 · 게시물 · 사진 저장"
         >
           <svg className="w-[26px] h-[26px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
           </svg>
           <span className="text-[11px] font-bold tracking-tight">알림·게시</span>
-        </button>
-
-        {/* Tab 4: 사진 보관함 */}
-        <button
-          onClick={() => setActiveNavTab('cloud')}
-          className={`w-20 py-2.5 px-1 rounded-xl transition-all shrink-0 cursor-pointer flex flex-col items-center justify-center gap-1.5 ${
-            activeNavTab === 'cloud'
-              ? 'bg-white text-blue-700 shadow-md scale-105 font-extrabold'
-              : 'text-white/90 hover:bg-white/15 hover:text-white font-medium'
-          }`}
-          title="사진 보관함"
-        >
-          <svg className="w-[26px] h-[26px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
-          </svg>
-          <span className="text-[11px] font-bold tracking-tight">사진보관</span>
         </button>
 
         {/* Tab 5: 실시간 메시지 & 결재 승인 */}
@@ -1486,6 +1638,7 @@ export default function TeacherDashboard({
               availableClasses={teacherClass ? [teacherClass, ...availableClasses] : availableClasses}
               academyId={selectedAcademyId || academy?.id}
               activeEducationLevel={activeEducationLevel}
+              socket={socket}
             />
           </div>
         ) : activeNavTab === 'shuttle' ? (
@@ -1907,6 +2060,18 @@ export default function TeacherDashboard({
               posts={boardPosts}
               setPosts={setBoardPosts}
               initialPostType={boardInitialPostType}
+              photoCloud={{
+                photos: cloudPhotos,
+                isUploading: isUploadingToCloud,
+                isDragging: isDraggingOverCloud,
+                setIsDragging: setIsDraggingOverCloud,
+                fileInputRef: cloudFileInputRef,
+                onFileChange: handleCloudFileChange,
+                onDropFiles: processCloudFiles,
+                onDelete: handleDeleteCloudPhoto,
+                onDownload: handleDownloadCloudPhoto,
+                onClearAll: handleClearAllCloudPhotos,
+              }}
             />
           </div>
         ) : activeNavTab === 'messages' ? (
@@ -2168,32 +2333,46 @@ export default function TeacherDashboard({
                   </div>
                 </section>
 
-                {/* 유치원 도착 5분 전 지오펜싱 실시간 알림 배너 */}
+                {/* 실시간 셔틀 알림 배너 (원아 탑승 · 전원 탑승 · 유치원 도착 5분 전) */}
                 {arrivalSoonAlerts.length > 0 && (
                   <div className="space-y-2">
-                    {arrivalSoonAlerts.map(al => (
-                      <div
-                        key={al.id}
-                        className="bg-emerald-50 border-2 border-emerald-400 rounded-2xl p-4 flex items-center justify-between gap-3 shadow-sm"
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 font-black text-xs shadow-xs">
-                            5분전
-                          </div>
-                          <div className="min-w-0">
-                            <p className="text-sm font-black text-emerald-950">{al.title}</p>
-                            <p className="text-xs text-emerald-800 font-semibold mt-0.5">{al.message}</p>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setArrivalSoonAlerts(prev => prev.filter(x => x.id !== al.id))}
-                          className="px-3 py-1.5 bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-bold shrink-0 cursor-pointer"
+                    {arrivalSoonAlerts.map(al => {
+                      const isArrival = al.kind === 'ARRIVAL_SOON';
+                      const isAll = al.kind === 'ALL_BOARDED';
+                      return (
+                        <div
+                          key={al.id}
+                          className={`rounded-2xl p-4 flex items-center justify-between gap-3 shadow-sm border-2 ${
+                            isArrival
+                              ? 'bg-emerald-50 border-emerald-500'
+                              : isAll
+                              ? 'bg-blue-50 border-blue-500'
+                              : 'bg-teal-50 border-teal-400'
+                          }`}
                         >
-                          확인
-                        </button>
-                      </div>
-                    ))}
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div
+                              className={`px-2.5 h-10 rounded-xl text-white flex items-center justify-center shrink-0 font-black text-xs shadow-xs ${
+                                isArrival ? 'bg-emerald-600' : isAll ? 'bg-blue-600' : 'bg-teal-600'
+                              }`}
+                            >
+                              {al.badge || (isArrival ? '5분전' : isAll ? '전원탑승' : '탑승')}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-sm font-black text-slate-900">{al.title}</p>
+                              <p className="text-xs text-slate-700 font-semibold mt-0.5">{al.message}</p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setArrivalSoonAlerts(prev => prev.filter(x => x.id !== al.id))}
+                            className="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 rounded-xl text-xs font-bold shrink-0 cursor-pointer"
+                          >
+                            확인
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
 
@@ -2255,110 +2434,203 @@ export default function TeacherDashboard({
                     </div>
                   </section>
 
-                  {/* Right Column: 오늘 우리 반 셔틀 운행 현황 (지도 제거 -> 실시간 운행 여부 + 5분전 도착 알림 연동) */}
+                  {/* Right Column: 오늘 우리 반 셔틀 운행 현황 (우리 반 원아 탑승 차량 · 원장 웹 색상 일치 · 운행중 초록 전환 · 기사 앱 스타일 지도 모달) */}
                   <section className="lg:col-span-5 bg-white rounded-2xl p-5 border border-slate-200 shadow-xs flex flex-col">
                     <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-100">
                       <div>
                         <h3 className="font-extrabold text-slate-900 text-sm sm:text-base">오늘 우리 반 셔틀 운행 현황</h3>
-                        <p className="text-[11px] text-slate-500 mt-0.5">전원 탑승 후 유치원 도착 5분 전 자동 알림</p>
+                        <p className="text-[11px] text-slate-500 mt-0.5">원아 탑승 · 전원 탑승 · 도착 5분 전 실시간 알림 연동</p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setActiveNavTab('shuttle')}
-                        className="text-xs text-blue-700 hover:bg-blue-100 font-bold bg-blue-50 px-2.5 py-1 rounded-lg border border-blue-200 cursor-pointer"
-                      >
-                        상세 현황
-                      </button>
+                      <span className="text-[11px] text-emerald-700 font-extrabold bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200 shrink-0">
+                        실시간 연동
+                      </span>
                     </div>
 
-                    {buses.length === 0 ? (
-                      <div className="text-center py-10 text-slate-400">
-                        <p className="text-xs font-medium">배정된 셔틀 차량이 없습니다.</p>
-                      </div>
-                    ) : (
-                      <div className="space-y-3 flex-1 overflow-y-auto max-h-[360px] pr-1">
-                        {buses.map(bus => {
-                          const ridingCount = myStudents.filter(
-                            st =>
-                              !checkIsNonShuttle(st) &&
-                              !st.isAbsence &&
-                              !st.isPickup &&
-                              (Number(st.assignedBusId) === Number(bus.id) || Number(st.assignedDepartureBusId) === Number(bus.id))
-                          ).length;
+                    {(() => {
+                      const myClassBuses = buses.filter(bus =>
+                        myStudents.some(
+                          st =>
+                            !checkIsNonShuttle(st) &&
+                            (Number(st.assignedBusId) === Number(bus.id) || Number(st.assignedDepartureBusId) === Number(bus.id))
+                        )
+                      );
+                      const displayBuses = myClassBuses.length > 0 ? myClassBuses : buses;
 
-                          const liveOp = operatingBuses?.[Number(bus.id)] || operatingBuses?.[String(bus.id)];
-                          const isOperating = Boolean(liveOp?.isOperating || bus.isOperating);
-                          const plateNo = bus.plateNumber || bus.licensePlate || '차량번호 미등록';
+                      if (displayBuses.length === 0) {
+                        return (
+                          <div className="text-center py-10 text-slate-400">
+                            <p className="text-xs font-medium">우리 반 원아가 배정된 셔틀 차량이 없습니다.</p>
+                          </div>
+                        );
+                      }
 
-                          return (
-                            <div
-                              key={bus.id}
-                              className={`p-3.5 border rounded-xl transition-all shadow-2xs ${
-                                isOperating
-                                  ? 'bg-emerald-50/40 border-emerald-300'
-                                  : 'bg-slate-50 border-slate-200 hover:border-slate-300'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between mb-2 gap-2">
-                                <div className="flex items-center gap-2 min-w-0">
+                      return (
+                        <div className="space-y-3 flex-1 overflow-y-auto max-h-[360px] pr-1">
+                          {displayBuses.map(bus => {
+                            const busClassStudents = myStudents.filter(
+                              st =>
+                                !checkIsNonShuttle(st) &&
+                                !st.isAbsence &&
+                                !st.isPickup &&
+                                (Number(st.assignedBusId) === Number(bus.id) || Number(st.assignedDepartureBusId) === Number(bus.id))
+                            );
+                            const ridingCount = busClassStudents.length;
+                            const boardedCount = busClassStudents.filter(st => st.boardStatus === 'BOARDED').length;
+
+                            const rawOp = operatingBuses?.[Number(bus.id)] ?? operatingBuses?.[String(bus.id)];
+                            const isOperating = Boolean(
+                              typeof rawOp === 'boolean' ? rawOp : (rawOp?.isOperating ?? bus.isOperating)
+                            );
+                            const busColor = bus.color || bus.colorHex || '#2563eb';
+                            const plateNo = bus.plateNumber || bus.licensePlate || '차량번호 미등록';
+                            const liveLoc = busLocations?.[Number(bus.id)] || busLocations?.[String(bus.id)];
+                            const etaMin =
+                              isOperating && liveLoc?.remainingSeconds > 0
+                                ? Math.max(1, Math.round(liveLoc.remainingSeconds / 60))
+                                : null;
+
+                            return (
+                              <div
+                                key={bus.id}
+                                className={`p-3.5 rounded-xl transition-all shadow-2xs ${
+                                  isOperating
+                                    ? 'bg-emerald-50 border-2 border-emerald-500 ring-2 ring-emerald-100'
+                                    : 'bg-slate-50 border border-slate-200 hover:border-slate-300'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between mb-2 gap-2">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span
+                                      className="w-3.5 h-3.5 rounded-full shadow-xs shrink-0 border border-white ring-1 ring-slate-200"
+                                      style={{ backgroundColor: isOperating ? '#10b981' : busColor }}
+                                    />
+                                    <span
+                                      className="font-extrabold text-sm truncate"
+                                      style={{ color: isOperating ? '#065f46' : busColor }}
+                                    >
+                                      {bus.name}
+                                    </span>
+                                    <span className="text-xs text-slate-500 font-mono font-medium truncate">({plateNo})</span>
+                                  </div>
                                   <span
-                                    className="w-3.5 h-3.5 rounded-full shadow-xs shrink-0"
-                                    style={{ backgroundColor: bus.colorHex || '#f59e0b' }}
-                                  />
-                                  <span className="font-extrabold text-sm text-slate-900 truncate">{bus.name}</span>
-                                  <span className="text-xs text-slate-500 font-mono font-medium truncate">({plateNo})</span>
+                                    className={`text-[11px] font-black px-2.5 py-0.5 rounded-full shrink-0 border ${
+                                      isOperating
+                                        ? 'bg-emerald-600 text-white border-emerald-700 animate-pulse'
+                                        : 'bg-slate-200 text-slate-600 border-slate-300'
+                                    }`}
+                                  >
+                                    {isOperating ? '운행 중' : '운행 대기'}
+                                  </span>
                                 </div>
-                                <span
-                                  className={`text-[11px] font-black px-2.5 py-0.5 rounded-full shrink-0 border ${
+
+                                <div className="text-xs text-slate-600 space-y-1 font-medium mb-2.5">
+                                  <div className="flex justify-between items-center">
+                                    <span className="text-slate-500">우리 반 탑승 현황:</span>
+                                    <span className={`font-extrabold px-2 py-0.5 rounded border ${
+                                      boardedCount > 0
+                                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                        : 'bg-amber-50 text-amber-800 border-amber-200'
+                                    }`}>
+                                      {boardedCount} / {ridingCount}명 탑승
+                                    </span>
+                                  </div>
+                                  {isOperating && (liveLoc?.nextStopName || etaMin) && (
+                                    <div className="flex justify-between items-center text-[11px] bg-white/80 px-2 py-1 rounded-lg border border-emerald-200">
+                                      <span className="text-emerald-800 font-bold truncate max-w-[160px]">
+                                        목적지: {liveLoc?.nextStopName || academy?.name || '유치원'}
+                                      </span>
+                                      {etaMin && (
+                                        <span className="font-black text-emerald-700 shrink-0">약 {etaMin}분 남음</span>
+                                      )}
+                                    </div>
+                                  )}
+                                  <div className="flex justify-between">
+                                    <span className="text-slate-500">기사님 / 차량선생님:</span>
+                                    <span className="font-bold text-slate-800">
+                                      {bus.driverName || '미배정'} / {bus.teacherName || '미배정'}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  onClick={() => openBusMapModal(bus)}
+                                  className={`w-full py-2 text-xs font-extrabold rounded-lg flex items-center justify-center gap-1.5 transition-all shadow-xs active:scale-95 cursor-pointer ${
                                     isOperating
-                                      ? 'bg-emerald-600 text-white border-emerald-700 animate-pulse'
-                                      : 'bg-slate-200 text-slate-600 border-slate-300'
+                                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                      : 'bg-white hover:bg-blue-50 text-blue-700 border border-blue-200'
                                   }`}
                                 >
-                                  {isOperating ? '운행 중' : '운행 대기'}
-                                </span>
+                                  <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
+                                  </svg>
+                                  <span>지도로 보기 (노선 · 목적지 · 예상시간)</span>
+                                </button>
                               </div>
-
-                              <div className="text-xs text-slate-600 space-y-1 font-medium">
-                                <div className="flex justify-between">
-                                  <span className="text-slate-500">우리 반 탑승 원아:</span>
-                                  <span className="font-extrabold text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
-                                    {ridingCount}명
-                                  </span>
-                                </div>
-                                <div className="flex justify-between">
-                                  <span className="text-slate-500">기사님 / 차량선생님:</span>
-                                  <span className="font-bold text-slate-800">
-                                    {bus.driverName || '미배정'} / {bus.teacherName || '미배정'}
-                                  </span>
-                                </div>
-                                <div className="flex justify-between">
-                                  <span className="text-slate-500">정원:</span>
-                                  <span className="font-bold text-slate-800">{bus.capacity || 25}인승</span>
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
                   </section>
                 </div>
 
-                {/* Lower Section: 원아 명단 & 출결 / 알림장 관리 */}
+                {/* Lower Section: 메인 홈 통합 출석부 · 원아 명단 · 하원 결재 */}
                 <section className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200 shadow-xs space-y-4">
-                  {/* Section Header with Primary Actions */}
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                  {/* Section Header with Inline Attendance Controls + Primary Actions */}
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-100">
                     <div>
-                      <h3 className="text-lg font-extrabold text-slate-900 tracking-tight">
-                        {teacherClass} 원아 명단 및 하원 결재
-                      </h3>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="text-lg font-extrabold text-slate-900 tracking-tight">
+                          {teacherClass} 원아 명단 · 출석부 · 하원 결재
+                        </h3>
+                        {attendanceData?.isSubmitted ? (
+                          <span className="text-[11px] bg-emerald-50 text-emerald-700 px-2.5 py-0.5 rounded-full font-extrabold border border-emerald-200">
+                            출석부 제출 완료
+                          </span>
+                        ) : (
+                          <span className="text-[11px] bg-amber-50 text-amber-700 px-2.5 py-0.5 rounded-full font-extrabold border border-amber-200">
+                            출석부 미제출
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs text-slate-600 font-medium mt-0.5">
-                        당일 출결 상태(출석·결석·지각·조퇴)를 확인하고, 각 원아 셀에서 하원 결재 신청 및 1:1 개별 알림장을 발송하세요.
+                        메인 홈에서 바로 출석·결석·지각·조퇴를 체크하고 제출하세요. 모바일 담임 앱·원장 출석부와 실시간 동기화됩니다.
                       </p>
                     </div>
 
                     <div className="flex items-center gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5 bg-slate-100 px-2.5 py-1.5 rounded-xl border border-slate-200">
+                        <span className="text-[11px] font-bold text-slate-600">출석일:</span>
+                        <input
+                          type="date"
+                          value={attendanceDate}
+                          onChange={(e) => {
+                            setAttendanceDate(e.target.value);
+                            fetchAttendance(e.target.value);
+                          }}
+                          className="bg-transparent text-xs font-bold text-slate-800 border-none outline-hidden cursor-pointer"
+                        />
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleAllPresent}
+                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold rounded-xl shadow-xs transition cursor-pointer active:scale-95"
+                      >
+                        전원 출석
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleSubmitAttendance}
+                        disabled={isSubmittingAttendance}
+                        className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold rounded-xl shadow-xs transition disabled:opacity-50 cursor-pointer active:scale-95"
+                      >
+                        {isSubmittingAttendance ? '제출 중...' : attendanceData?.isSubmitted ? '출석부 수정 제출' : '출석부 제출'}
+                      </button>
+
                       <button
                         type="button"
                         onClick={() => {
@@ -2367,25 +2639,35 @@ export default function TeacherDashboard({
                           setIsCreatingBoardPost(true);
                           setActiveNavTab('board');
                         }}
-                        className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl transition-all shadow-xs flex items-center justify-center gap-1.5 shrink-0"
+                        className="px-3 py-1.5 bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 text-xs font-bold rounded-xl transition-all shrink-0 cursor-pointer"
                       >
-                        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5.882V19.24a1.76 1.76 0 01-3.417.592l-2.147-6.15M18 13a3 3 0 100-6M5.436 13.683A4.001 4.001 0 017 6h1.832c4.1 0 7.625-1.234 9.168-3v14c-1.543-1.766-5.067-3-9.168-3H7a3.988 3.988 0 01-1.564-.317z" />
-                        </svg>
-                        <span>우리 반 전체 알림장 작성</span>
+                        전체 알림장 작성
                       </button>
 
                       <button
                         type="button"
                         onClick={() => setShowApprovalHistory(true)}
-                        className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold rounded-xl border border-indigo-200 transition-all flex items-center gap-1.5 shadow-2xs active:scale-95 cursor-pointer shrink-0"
+                        className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold rounded-xl border border-indigo-200 transition-all shrink-0 cursor-pointer"
                       >
-                        <svg className="w-3.5 h-3.5 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                        </svg>
-                        <span>결재 내역</span>
+                        결재 내역
                       </button>
                     </div>
+                  </div>
+
+                  {/* 출석부 실시간 요약 바 */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-blue-50/50 border border-blue-100 px-3.5 py-2 rounded-xl text-xs">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-extrabold text-slate-700">출결 요약 ({attendanceDate}):</span>
+                      <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded font-bold">출석 {attendanceData?.summary?.present ?? 0}명</span>
+                      <span className="px-2 py-0.5 bg-rose-100 text-rose-800 rounded font-bold">결석 {attendanceData?.summary?.absent ?? 0}명</span>
+                      <span className="px-2 py-0.5 bg-amber-100 text-amber-800 rounded font-bold">지각 {attendanceData?.summary?.late ?? 0}명</span>
+                      <span className="px-2 py-0.5 bg-purple-100 text-purple-800 rounded font-bold">조퇴 {attendanceData?.summary?.earlyLeave ?? 0}명</span>
+                    </div>
+                    {attendanceData?.submission?.submittedAt && (
+                      <span className="text-[11px] text-slate-500 font-medium">
+                        최근 제출: {new Date(attendanceData.submission.submittedAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })} ({attendanceData.submission.teacherName})
+                      </span>
+                    )}
                   </div>
 
                   {/* Filter Tabs & Search & View Mode Toolbar */}
@@ -2609,7 +2891,19 @@ export default function TeacherDashboard({
                         const busNameDisplay = rideReq?.busNumber || bus?.name || (targetBusId ? `${targetBusId}호차` : '배정 대기');
                         const plateDisplay = bus?.plateNumber || bus?.licensePlate || '';
 
-                        const parentPhone = student.raw?.['학부모전화번호'] || student.raw?.['보호자연락처'] || student.raw?.['연락처'] || student.parentPhone || '';
+                        const parentPhone =
+                          student.parentPhone ||
+                          student.raw?.['학부모전화번호'] ||
+                          student.raw?.['학부모연락처'] ||
+                          student.raw?.['보호자연락처'] ||
+                          student.raw?.['보호자 연락처'] ||
+                          student.raw?.['연락처'] ||
+                          student.raw?.['부모연락처'] ||
+                          student.guardians?.[0]?.phone ||
+                          '';
+                        const attRow = attendanceData?.students?.find(s => Number(s.studentId) === Number(student.id));
+                        const currentAtt = attRow?.status || attStatus || 'PRESENT';
+                        const currentMemo = attRow?.memo ?? student.attendanceMemo ?? '';
                         const age = student.age || student.raw?.['만나이'] || student.raw?.['나이'] || student.raw?.['연령'] || '';
                         const gender = student.raw?.['성별'] || student.gender || '';
                         const allergyStr = student.allergies || student.raw?.['알레르기'] || student.raw?.['알러지'] || '';
@@ -2672,14 +2966,41 @@ export default function TeacherDashboard({
                                   </div>
                                 </div>
 
-                                <button
-                                  type="button"
-                                  onClick={() => setActiveNavTab('attendance')}
-                                  className={`text-[11px] font-black px-2.5 py-0.5 rounded-full shrink-0 border cursor-pointer ${attBadge.cls}`}
-                                  title="출석부 탭으로 이동"
-                                >
+                                <span className={`text-[11px] font-black px-2.5 py-0.5 rounded-full shrink-0 border ${attBadge.cls}`}>
                                   {attBadge.label}
-                                </button>
+                                </span>
+                              </div>
+
+                              {/* 메인 홈 인라인 출석 체크 (출석/결석/지각/조퇴 + 메모) */}
+                              <div className="space-y-1.5">
+                                <div className="grid grid-cols-4 gap-1">
+                                  {[
+                                    { key: 'PRESENT', label: '출석', active: 'bg-emerald-600 text-white shadow-xs', idle: 'bg-slate-100 hover:bg-emerald-50 text-slate-600 border border-slate-200' },
+                                    { key: 'ABSENT', label: '결석', active: 'bg-rose-600 text-white shadow-xs', idle: 'bg-slate-100 hover:bg-rose-50 text-slate-600 border border-slate-200' },
+                                    { key: 'LATE', label: '지각', active: 'bg-amber-500 text-white shadow-xs', idle: 'bg-slate-100 hover:bg-amber-50 text-slate-600 border border-slate-200' },
+                                    { key: 'EARLY_LEAVE', label: '조퇴', active: 'bg-purple-600 text-white shadow-xs', idle: 'bg-slate-100 hover:bg-purple-50 text-slate-600 border border-slate-200' },
+                                  ].map(btn => (
+                                    <button
+                                      key={btn.key}
+                                      type="button"
+                                      onClick={() => handleAttendanceStatusChange(student.id, btn.key)}
+                                      className={`py-1.5 text-[11px] font-extrabold rounded-lg transition-all cursor-pointer active:scale-95 ${
+                                        currentAtt === btn.key ? btn.active : btn.idle
+                                      }`}
+                                    >
+                                      {btn.label}
+                                    </button>
+                                  ))}
+                                </div>
+                                {(currentAtt !== 'PRESENT' || currentMemo) && (
+                                  <input
+                                    type="text"
+                                    value={currentMemo}
+                                    onChange={(e) => handleAttendanceMemoChange(student.id, e.target.value)}
+                                    placeholder="사유/특이사항 메모 입력"
+                                    className="w-full px-2.5 py-1 text-[11px] bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-500"
+                                  />
+                                )}
                               </div>
 
                               {/* 2. Detail Info Box */}
@@ -2879,6 +3200,256 @@ export default function TeacherDashboard({
           </div>
         </div>
       )}
+
+      {/* --- MODAL 2: 기사 앱 스타일 실시간 셔틀 지도 (목적지 · 도로 노선 · 예상시간) --- */}
+      {selectedBusForMap && (() => {
+        const rawOp = operatingBuses?.[Number(selectedBusForMap.id)] ?? operatingBuses?.[String(selectedBusForMap.id)];
+        const isOperating = Boolean(
+          typeof rawOp === 'boolean'
+            ? rawOp
+            : (rawOp?.isOperating ?? liveRouteData?.isOperating ?? selectedBusForMap.isOperating)
+        );
+        const busColor = selectedBusForMap.color || selectedBusForMap.colorHex || liveRouteData?.vehicle?.color || '#2563eb';
+        const acLat = Number(liveRouteData?.academy?.lat || academy?.lat || academy?.latitude) || 37.5665;
+        const acLng = Number(liveRouteData?.academy?.lng || academy?.lng || academy?.longitude) || 126.9780;
+        const socketLoc = busLocations?.[Number(selectedBusForMap.id)] || busLocations?.[String(selectedBusForMap.id)];
+        const liveLoc = socketLoc || liveRouteData?.liveLocation || null;
+        const busLat = liveLoc?.lat ? Number(liveLoc.lat) : null;
+        const busLng = liveLoc?.lng ? Number(liveLoc.lng) : null;
+        const centerPos = busLat && busLng ? [busLat, busLng] : [acLat, acLng];
+
+        const stops = Array.isArray(liveRouteData?.stops) ? liveRouteData.stops : [];
+        const roadPath = Array.isArray(liveRouteData?.roadPath) ? liveRouteData.roadPath : [];
+        const progressIdx = Number(liveRouteData?.progressIndex || 0);
+
+        const passedLine = roadPath.length > 1 && progressIdx > 0
+          ? roadPath.slice(0, Math.min(progressIdx + 1, roadPath.length)).map(p => [p.lat, p.lng])
+          : [];
+        const remainingLine = roadPath.length > 1
+          ? roadPath.slice(Math.max(0, Math.min(progressIdx, roadPath.length - 1))).map(p => [p.lat, p.lng])
+          : stops.length > 0
+          ? [
+              ...(busLat && busLng ? [[busLat, busLng]] : []),
+              ...stops.map(s => [s.lat, s.lng]),
+              [acLat, acLng],
+            ]
+          : [];
+
+        const direction = liveRouteData?.direction || (new Date().getHours() < 12 ? 'MORNING' : 'AFTERNOON');
+        const nextPendingStop = stops.find(s => direction === 'MORNING' ? s.boardStatus === 'WAITING' : s.boardStatus === 'BOARDED');
+        const nextDestLabel =
+          liveLoc?.nextStopName ||
+          (nextPendingStop ? `${nextPendingStop.name} (${nextPendingStop.address || '정류장'})` : (direction === 'MORNING' ? (academy?.name || '유치원 도착') : '운행 종료 예정'));
+
+        let etaSec = liveLoc?.remainingSeconds ?? liveLoc?.nextStopEtaSeconds ?? null;
+        if (!etaSec && isOperating && busLat && busLng) {
+          const targetLat = nextPendingStop ? nextPendingStop.lat : acLat;
+          const targetLng = nextPendingStop ? nextPendingStop.lng : acLng;
+          const distKm = getDistanceKm(busLat, busLng, targetLat, targetLng);
+          if (Number.isFinite(distKm) && distKm < 100) {
+            etaSec = Math.round(((distKm * 1.3) / 25) * 3600);
+          }
+        }
+        const etaText = etaSec && etaSec > 0 ? `약 ${Math.max(1, Math.round(etaSec / 60))}분` : (isOperating ? '계산 중' : '운행 대기');
+        const remKmText = liveLoc?.remainingMeters > 0
+          ? (liveLoc.remainingMeters >= 1000 ? `${(liveLoc.remainingMeters / 1000).toFixed(1)}km` : `${Math.round(liveLoc.remainingMeters)}m`)
+          : null;
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-3xl max-w-4xl w-full overflow-hidden shadow-2xl border border-slate-200 flex flex-col max-h-[90vh] animate-scale-up">
+              {/* Top Driver-style Live Header */}
+              <div
+                className="px-6 py-4 flex items-center justify-between gap-3 text-white shrink-0"
+                style={{ backgroundColor: isOperating ? '#059669' : busColor }}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-black bg-white/20">
+                      {isOperating ? '실시간 운행 중' : '운행 대기'}
+                    </span>
+                    <h3 className="text-base font-black truncate">
+                      {selectedBusForMap.name} 실시간 노선 · 목적지 · 예상시간
+                    </h3>
+                  </div>
+                  <p className="text-xs text-white/90 mt-0.5">
+                    차량번호: {selectedBusForMap.plateNumber || selectedBusForMap.licensePlate || '미등록'} · 기사님: {selectedBusForMap.driverName || '미배정'} · 차량선생님: {selectedBusForMap.teacherName || '미배정'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => fetchVehicleLiveRoute(selectedBusForMap.id)}
+                    className="px-3 py-1.5 bg-white/20 hover:bg-white/30 text-white rounded-xl text-xs font-bold cursor-pointer"
+                  >
+                    새로고침
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedBusForMap(null)}
+                    className="w-8 h-8 rounded-full bg-white/20 hover:bg-white/30 text-white font-bold flex items-center justify-center cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+
+              {/* Driver-style Telemetry Bar (목적지 + 예상 시간 + 남은 거리) */}
+              <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-3 shrink-0">
+                <div className="bg-white rounded-xl p-2.5 border border-slate-200">
+                  <p className="text-[11px] font-bold text-slate-400">다음 목적지 ({direction === 'MORNING' ? '등원' : '하원'})</p>
+                  <p className="text-xs font-black text-slate-900 truncate mt-0.5" title={nextDestLabel}>{nextDestLabel}</p>
+                </div>
+                <div className="bg-white rounded-xl p-2.5 border border-slate-200">
+                  <p className="text-[11px] font-bold text-slate-400">예상 도착 시간 (ETA)</p>
+                  <p className={`text-sm font-black mt-0.5 ${isOperating ? 'text-emerald-700' : 'text-slate-500'}`}>
+                    {etaText}{remKmText ? ` (${remKmText})` : ''}
+                  </p>
+                </div>
+                <div className="bg-white rounded-xl p-2.5 border border-slate-200">
+                  <p className="text-[11px] font-bold text-slate-400">운행 정류장 현황</p>
+                  <p className="text-xs font-black text-slate-900 mt-0.5">
+                    총 {stops.length}곳 · 탑승 {stops.filter(s => s.boardStatus === 'BOARDED').length}명 · 대기 {stops.filter(s => s.boardStatus === 'WAITING').length}명
+                  </p>
+                </div>
+              </div>
+
+              {/* Map + Stops Split Body */}
+              <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-hidden min-h-[420px]">
+                {/* Naver Map (MapKit) */}
+                <div className="lg:col-span-8 relative min-h-[340px] bg-slate-100">
+                  <MapContainer
+                    key={`bus-map-${selectedBusForMap.id}`}
+                    center={centerPos}
+                    zoom={14}
+                    style={{ height: '100%', width: '100%' }}
+                  >
+                    <TileLayer
+                      attribution='&copy; OpenStreetMap'
+                      url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+                    />
+
+                    {/* 지나온 도로 노선 (회색 점선) */}
+                    {passedLine.length > 1 && (
+                      <Polyline
+                        positions={passedLine}
+                        pathOptions={{ color: '#94a3b8', weight: 4, dashArray: '6, 6', opacity: 0.7 }}
+                      />
+                    )}
+
+                    {/* 남은 도로 노선 (운행중 초록, 대기중 호차색) */}
+                    {remainingLine.length > 1 && (
+                      <Polyline
+                        positions={remainingLine}
+                        pathOptions={{ color: isOperating ? '#10b981' : busColor, weight: 5, opacity: 0.9 }}
+                      />
+                    )}
+
+                    {/* 유치원 목적지 마커 */}
+                    <Marker position={[acLat, acLng]} icon={createAcademyMapIcon(liveRouteData?.academy?.name || academy?.name || '유치원')}>
+                      <Popup>
+                        <div className="text-xs font-bold">{liveRouteData?.academy?.name || academy?.name || '유치원'} (목적지)</div>
+                      </Popup>
+                    </Marker>
+
+                    {/* 정류장 순서 마커 */}
+                    {stops.map((st, idx) => {
+                      const isDone = direction === 'MORNING' ? st.boardStatus !== 'WAITING' : st.boardStatus === 'DROPPED';
+                      const isMyClass = teacherClass && isSameClassName(st.className, teacherClass);
+                      return (
+                        <Marker
+                          key={st.studentId || idx}
+                          position={[st.lat, st.lng]}
+                          icon={createStopMapIcon(idx + 1, isDone, isMyClass)}
+                        >
+                          <Popup>
+                            <div className="text-xs space-y-0.5">
+                              <p className="font-extrabold">{idx + 1}. {st.name} {st.className ? `(${st.className})` : ''}</p>
+                              <p className="text-slate-600">{st.address || '정류장'}</p>
+                              <p className="text-blue-700 font-bold">예정: {st.expectedTime} · {st.boardStatus === 'BOARDED' ? '탑승완료' : st.boardStatus === 'DROPPED' ? '하차완료' : '대기'}</p>
+                            </div>
+                          </Popup>
+                        </Marker>
+                      );
+                    })}
+
+                    {/* 실시간 셔틀버스 마커 */}
+                    {isOperating && busLat && busLng && (
+                      <Marker position={[busLat, busLng]} icon={createBusMapIcon(selectedBusForMap.name, '#059669')}>
+                        <Popup>
+                          <div className="text-xs">
+                            <p className="font-black text-emerald-700">{selectedBusForMap.name} (운행 중)</p>
+                            <p className="text-slate-600">예상 시간: {etaText}</p>
+                          </div>
+                        </Popup>
+                      </Marker>
+                    )}
+                  </MapContainer>
+
+                  {!isOperating && (
+                    <div className="absolute bottom-3 left-3 right-3 z-[400] bg-slate-900/80 text-white text-xs font-bold px-3.5 py-2 rounded-xl backdrop-blur-xs">
+                      현재 운행 대기 중입니다. 기사님이 운행을 시작하면 실시간 버스 위치와 실제 도로 노선·예상시간이 자동 표시됩니다.
+                    </div>
+                  )}
+                </div>
+
+                {/* Right Stop / Destination List */}
+                <div className="lg:col-span-4 border-t lg:border-t-0 lg:border-l border-slate-200 bg-white overflow-y-auto p-3.5 space-y-2 max-h-[360px] lg:max-h-none">
+                  <div className="flex items-center justify-between pb-1.5 border-b border-slate-100">
+                    <span className="text-xs font-extrabold text-slate-800">노선 정류장 순서</span>
+                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">초록=우리반</span>
+                  </div>
+                  {isLoadingLiveRoute && stops.length === 0 ? (
+                    <p className="text-xs text-slate-400 text-center py-8">노선 정보를 불러오는 중...</p>
+                  ) : stops.length === 0 ? (
+                    <p className="text-xs text-slate-400 text-center py-8">오늘 배정된 정류장이 없습니다.</p>
+                  ) : (
+                    stops.map((st, idx) => {
+                      const isMyClass = teacherClass && isSameClassName(st.className, teacherClass);
+                      const statusLabel =
+                        st.boardStatus === 'BOARDED'
+                          ? '탑승'
+                          : st.boardStatus === 'DROPPED'
+                          ? '하차'
+                          : st.boardStatus === 'ABSENT'
+                          ? '결석'
+                          : '대기';
+                      return (
+                        <div
+                          key={st.studentId || idx}
+                          className={`p-2.5 rounded-xl border text-xs ${
+                            isMyClass ? 'bg-emerald-50/70 border-emerald-300' : 'bg-slate-50 border-slate-200'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-extrabold text-slate-900 truncate">
+                              {idx + 1}. {st.name} {st.className ? `(${st.className})` : ''}
+                            </span>
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-black shrink-0 ${
+                              st.boardStatus === 'BOARDED'
+                                ? 'bg-emerald-600 text-white'
+                                : st.boardStatus === 'DROPPED'
+                                ? 'bg-blue-600 text-white'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}>
+                              {statusLabel}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 truncate mt-0.5" title={st.address}>{st.address || '정류장'}</p>
+                          <p className="text-[10px] font-mono text-slate-400 mt-0.5">예정 {st.expectedTime}</p>
+                        </div>
+                      );
+                    })
+                  )}
+                  <div className="p-2.5 rounded-xl border border-blue-200 bg-blue-50 text-xs font-extrabold text-blue-900">
+                    최종 목적지: {liveRouteData?.academy?.name || academy?.name || '유치원'}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* --- MODAL 4: Schedule Edit Modal (일과 및 수업 일정 수정 - DB 저장) --- */}
       {isScheduleModalOpen && (

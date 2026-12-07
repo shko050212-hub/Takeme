@@ -1296,6 +1296,8 @@ export class ApprovalService {
     query: {
       year?: string;
       month?: string;
+      startDate?: string;
+      endDate?: string;
       date?: string;
       className?: string;
       vehicleId?: string;
@@ -1305,7 +1307,7 @@ export class ApprovalService {
       academyId?: string;
     },
   ) {
-    let academyId = query.academyId && !isNaN(Number(query.academyId))
+    let academyId = callingUser.role === UserRole.SUPER_ADMIN && query.academyId && !isNaN(Number(query.academyId))
       ? Number(query.academyId)
       : (callingUser.role === UserRole.SUPER_ADMIN ? null : callingUser.academyId);
 
@@ -1329,9 +1331,14 @@ export class ApprovalService {
     const year = query.year ? parseInt(query.year, 10) : now.getFullYear();
     const month = query.month ? parseInt(query.month, 10) : now.getMonth() + 1;
 
-    const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
+    const isYmd = (v?: string) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+    const startDate = isYmd(query.startDate)
+      ? query.startDate!
+      : `${year}-${String(month).padStart(2, '0')}-01`;
     const lastDay = new Date(year, month, 0).getDate();
-    const endDate = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+    const endDate = isYmd(query.endDate)
+      ? query.endDate!
+      : `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
 
     // 1. 기관/반 휴업 및 행사 조회
     const holidayQb = this.holidayRepo.createQueryBuilder('h')
@@ -1599,6 +1606,10 @@ export class ApprovalService {
       console.error('[createCalendarEvent] Notification dispatch error:', notiErr);
     }
 
+    if (this.locationGateway && academyId) {
+      this.locationGateway.broadcastRouteUpdated(academyId);
+    }
+
     return { success: true, event: saved };
   }
 
@@ -1637,7 +1648,11 @@ export class ApprovalService {
       throw new ForbiddenException('본인 담당 반의 일정만 삭제할 수 있습니다.');
     }
 
+    const deletedAcademyId = event.academy?.id || callingUser.academyId;
     await this.holidayRepo.remove(event);
+    if (this.locationGateway && deletedAcademyId) {
+      this.locationGateway.broadcastRouteUpdated(deletedAcademyId);
+    }
     return { success: true, message: '일정이 삭제되었습니다.' };
   }
 

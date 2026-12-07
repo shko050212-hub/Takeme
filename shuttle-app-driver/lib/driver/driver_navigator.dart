@@ -654,6 +654,8 @@ class DriverNavigator extends ChangeNotifier {
     SocketService().onDriverDepartSignal((data) {
       final vId = int.tryParse('${data['vehicleId'] ?? ''}');
       if (vehicleId != null && vId != null && vId != vehicleId) return;
+      // 전원 탑승(하원 출발 가능) 신호이거나 아직 운행 시작 전이면 첫 정류장을 건너뛰지 않음
+      if (data['isAllBoarded'] == true || !driving) return;
       _onReceiveDepartSignal(stopName: data['stopName']?.toString());
     });
 
@@ -1355,6 +1357,8 @@ class DriverNavigator extends ChangeNotifier {
       if (position == null) throw NavException(gpsError ?? '현재 위치를 확인할 수 없습니다.');
       try {
         await _post('/teacher/start-operation');
+        // 전일 미종료 운행 자동 정리/당일 초기화 결과를 즉시 노선에 반영
+        await refreshRouteFromServer(speak: false);
       } catch (e) {
         debugPrint('[nav] start-operation API failed (404 ignored): $e');
       }
@@ -1448,10 +1452,15 @@ class DriverNavigator extends ChangeNotifier {
         }
         if (res.statusCode >= 400) {
           actionError = '운행 종료가 서버에 전달되지 않았습니다. (${res.statusCode}) 연결 후 다시 운행 종료를 눌러 주세요.';
+          busy = false;
+          notifyListeners();
+          return null;
         }
       } catch (e) {
-        // 화면상으로는 운행이 끝나지만 서버에는 아직 운행 중으로 남을 수 있다 -> 반드시 알린다
         actionError = '운행 종료가 서버에 전달되지 않았습니다. ${friendlyError(e)} 연결 후 다시 운행 종료를 눌러 주세요.';
+        busy = false;
+        notifyListeners();
+        return null;
       }
     }
     _stopSimulation();

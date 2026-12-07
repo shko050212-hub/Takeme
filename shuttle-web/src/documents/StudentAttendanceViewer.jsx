@@ -54,8 +54,9 @@ export default function StudentAttendanceViewer({
     const handleAttendanceSubmitted = () => {
       loadAttendance(attendanceDate);
     };
+    const VALID_BOARD_STATUSES = new Set(['WAITING', 'BOARDED', 'DROPPED', 'ABSENT', 'SELF_PICKUP']);
     const handleBoardStatusChanged = (data) => {
-      const nextStatus = data?.boardStatus || data?.status;
+      const nextStatus = data?.boardStatus || (VALID_BOARD_STATUSES.has(data?.status) ? data?.status : null);
       if (data?.studentId && nextStatus) {
         setRealtimeBoardStatus(prev => ({
           ...prev,
@@ -309,7 +310,7 @@ export default function StudentAttendanceViewer({
           const classDropped = classStudents.filter(s => getStudentBoardStatus(s) === 'DROPPED').length;
           const classAttended = classStudents.filter(s => {
             const att = attMap.get(Number(s.id)) || attMap.get(s.id);
-            return att?.status === 'PRESENT' || s.raw?.attendanceStatus === 'PRESENT';
+            return att ? att.status === 'PRESENT' : (isViewingToday && s.raw?.attendanceStatus === 'PRESENT');
           }).length;
 
           return (
@@ -355,8 +356,8 @@ export default function StudentAttendanceViewer({
                       const bStatus = getStudentBoardStatus(st);
                       const isBoarded = bStatus === 'BOARDED' || bStatus === 'DROPPED';
                       const isDropped = bStatus === 'DROPPED';
-                      const isAbs = att?.status === 'ABSENT' || bStatus === 'ABSENT';
-                      const isAttended = !isAbs && (att?.status === 'PRESENT' || (!att && st.raw?.attendanceStatus === 'PRESENT'));
+                      const isAbs = att?.status === 'ABSENT' || (isViewingToday && bStatus === 'ABSENT');
+                      const isAttended = !isAbs && (att ? att.status === 'PRESENT' : (isViewingToday && st.raw?.attendanceStatus === 'PRESENT'));
                       const isSelfPickup = Boolean(st.isNotRiding || bStatus === 'SELF_PICKUP');
                       const est = getEstimatedLocation(st, att);
 
@@ -430,27 +431,34 @@ export default function StudentAttendanceViewer({
 
                           {/* 출석 (담임교사) */}
                           <td className="py-2.5 px-3 text-center whitespace-nowrap">
-                            {att?.status === 'ABSENT' || bStatus === 'ABSENT' ? (
-                              <span className="inline-block px-2 py-0.5 text-[10px] font-black rounded-md bg-rose-100 text-rose-700 border border-rose-200">
-                                결석
-                              </span>
-                            ) : isAttended ? (
-                              <span className="inline-block px-2 py-0.5 text-[10px] font-black rounded-md bg-teal-100 text-teal-800 border border-teal-300">
-                                ✓ 출석완료
-                              </span>
-                            ) : att?.status === 'LATE' ? (
-                              <span className="inline-block px-2 py-0.5 text-[10px] font-black rounded-md bg-purple-100 text-purple-800 border border-purple-200">
-                                지각
-                              </span>
-                            ) : att?.status === 'EARLY_LEAVE' ? (
-                              <span className="inline-block px-2 py-0.5 text-[10px] font-black rounded-md bg-amber-100 text-amber-800 border border-amber-200">
-                                조퇴
-                              </span>
-                            ) : (
-                              <span className="inline-block px-2 py-0.5 text-[10px] font-bold rounded-md bg-slate-100 text-slate-500 border border-slate-200">
-                                미입력
-                              </span>
-                            )}
+                            <div className="flex flex-col items-center gap-0.5">
+                              {att?.status === 'ABSENT' || (isViewingToday && bStatus === 'ABSENT') ? (
+                                <span className="inline-block px-2 py-0.5 text-[10px] font-black rounded-md bg-rose-100 text-rose-700 border border-rose-200">
+                                  결석
+                                </span>
+                              ) : isAttended ? (
+                                <span className="inline-block px-2 py-0.5 text-[10px] font-black rounded-md bg-teal-100 text-teal-800 border border-teal-300">
+                                  출석완료
+                                </span>
+                              ) : att?.status === 'LATE' ? (
+                                <span className="inline-block px-2 py-0.5 text-[10px] font-black rounded-md bg-purple-100 text-purple-800 border border-purple-200">
+                                  지각
+                                </span>
+                              ) : att?.status === 'EARLY_LEAVE' ? (
+                                <span className="inline-block px-2 py-0.5 text-[10px] font-black rounded-md bg-amber-100 text-amber-800 border border-amber-200">
+                                  조퇴
+                                </span>
+                              ) : (
+                                <span className="inline-block px-2 py-0.5 text-[10px] font-bold rounded-md bg-slate-100 text-slate-500 border border-slate-200">
+                                  미입력
+                                </span>
+                              )}
+                              {att?.memo && (
+                                <span className="text-[10px] text-slate-500 max-w-[120px] truncate" title={att.memo}>
+                                  {att.memo}
+                                </span>
+                              )}
+                            </div>
                           </td>
 
                           {/* 현재 예상 위치 */}

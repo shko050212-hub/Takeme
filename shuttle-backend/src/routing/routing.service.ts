@@ -132,23 +132,76 @@ export class RoutingService implements OnModuleInit {
    *    타고 있는 원아의 학부모에게 한 번 알린다.
    * 알림은 학부모의 TakeMe 알림(개인 알림방)으로 가며, 실시간 화면용 소켓 이벤트 목록을 돌려준다.
    */
-  public async checkArrivalAndNotify(vehicleId: number, lat: number, lng: number, speedKmh?: number | null): Promise<any[]> {
+  public async checkArrivalAndNotify(
+    vehicleId: number,
+    lat: number,
+    lng: number,
+    speedKmh?: number | null,
+    remainingSeconds?: number | null,
+  ): Promise<any[]> {
     const { date, isMorning } = RoutingService.kstSlot();
     const slot = `${date}:${isMorning ? 'AM' : 'PM'}`;
     const events: any[] = [];
+    const nowKst = new Date(Date.now() + 9 * 3600 * 1000);
+    const dayKey = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'][nowKst.getUTCDay()];
 
     const vehicle = await this.vehicleRepository.findOne({ where: { id: vehicleId }, relations: { academy: true } });
     const students = await this.studentRepository.find({
       where: isMorning
         ? { assignedVehicle: { id: vehicleId } }
         : [{ assignedDepartureVehicle: { id: vehicleId } }, { assignedVehicle: { id: vehicleId } }],
-      relations: { parentUser: true },
+      relations: { parentUser: true, schedules: true },
     });
 
-    // 아직 들르지 않은 정류장: 등원은 아직 안 탄 원아의 탑승지, 하원은 타고 있는 원아의 하차지
-    const pending = students.filter(st =>
-      st.latitude && st.longitude && !st.isNotRiding &&
-      (isMorning ? st.boardStatus === 'WAITING' : st.boardStatus === 'BOARDED'));
+    // 당일 결석/픽업/개별하원/셔틀미이용/타차량변경 오버라이드 조회 (pending 오계산으로 5분전 알림 미발동 방지)
+    const todayOverrides = await this.scheduleOverrideRepository.createQueryBuilder('ov')
+      .leftJoinAndSelect('ov.student', 'student')
+      .where('ov.overrideDate = :date OR (ov.startDate <= :date AND ov.endDate >= :date)', { date })
+      .getMany()
+      .catch(() => []);
+
+    const excludedStudentIds = new Set<number>();
+    const currentDir = isMorning ? 'MORNING' : 'AFTERNOON';
+    for (const ov of todayOverrides) {
+      const sid = ov.student?.id;
+      if (!sid) continue;
+      if (ov.direction && ov.direction !== 'ALL' && ov.direction !== currentDir) continue;
+      if (
+        ov.overrideType === OverrideType.ABSENCE ||
+        ov.overrideType === OverrideType.PICKUP ||
+        ov.overrideType === OverrideType.INDIVIDUAL_DISMISSAL ||
+        ov.overrideType === OverrideType.NO_SHUTTLE
+      ) {
+        excludedStudentIds.add(sid);
+      } else if (
+        (ov.overrideType === OverrideType.CHANGE_LOCATION || ov.overrideType === OverrideType.ONE_TIME_BOARDING) &&
+        ov.newVehicleId &&
+        Number(ov.newVehicleId) !== Number(vehicleId)
+      ) {
+        excludedStudentIds.add(sid);
+      }
+    }
+
+    // 아직 들르지 않은 정류장: 등원은 실제 탑승 대상 중 대기 원아, 하원은 탑승 완료 원아
+    const pending = students.filter(st => {
+      if (!st.latitude || !st.longitude || st.isNotRiding) return false;
+      if (excludedStudentIds.has(st.id)) return false;
+      const rawObj = (st.raw && typeof st.raw === 'object' ? st.raw : {}) as Record<string, any>;
+      const bType = String(rawObj['탑승구분'] || '').trim().toUpperCase();
+      if (isMorning && (bType === 'AFTERNOON_ONLY' || bType === '하원만' || bType === 'NONE' || bType === '미탑승')) {
+        return false;
+      }
+      if (!isMorning && (bType === 'MORNING_ONLY' || bType === '등원만' || bType === 'NONE' || bType === '미탑승')) {
+        return false;
+      }
+      // 요일별 스케줄 미탑승일 제외
+      if (Array.isArray(st.schedules) && st.schedules.length > 0) {
+        const schedType = isMorning ? 'BOARDING' : 'ALIGHTING';
+        const daySched = st.schedules.find(sc => sc.dayOfWeek === dayKey && sc.type === schedType);
+        if (daySched && daySched.isRiding === false) return false;
+      }
+      return isMorning ? st.boardStatus === 'WAITING' : st.boardStatus === 'BOARDED';
+    });
 
     // 0) 몇 정거장 전: 기사 앱과 같은 방식(지금 위치에서 가장 가까운 정류장부터 차례로)으로 남은 순서를 정하고,
     //    학부모에게는 '내 아이 정류장 앞에 남은 정류장 수'만 보낸다(다른 아이 정류장 이름·위치는 보내지 않음)
@@ -207,7 +260,11 @@ export class RoutingService implements OnModuleInit {
 
       const boardedStudents = students.filter(st => !st.isNotRiding && st.boardStatus === 'BOARDED');
       if (isMorning && pending.length === 0 && boardedStudents.length > 0 && toAcademy > 150) {
-        const etaToAcademySec = (toAcademy * 1.3) / speedMps;
+        const fallbackEtaSec = (toAcademy * 1.3) / speedMps;
+        const etaToAcademySec =
+          remainingSeconds != null && Number.isFinite(Number(remainingSeconds)) && Number(remainingSeconds) > 0
+            ? Number(remainingSeconds)
+            : fallbackEtaSec;
         // 지오펜싱 조건: 남은 시간 5분(300초) 이내 또는 유치원 반경 1.2km 이내 진입 시 당일 등원 1회 발송
         if (etaToAcademySec <= 300 || toAcademy <= 1200) {
           const soonKey = `academy5min:${vehicleId}:${slot}`;
@@ -226,7 +283,13 @@ export class RoutingService implements OnModuleInit {
                 const staffUsers = await this.userRepository.find({
                   where: {
                     academyId,
-                    role: In([UserRole.ACADEMY_ADMIN, UserRole.DESK_STAFF, UserRole.HOMEROOM_TEACHER, UserRole.TEACHER]),
+                    role: In([
+                      UserRole.ACADEMY_ADMIN,
+                      UserRole.DESK_STAFF,
+                      UserRole.HOMEROOM_TEACHER,
+                      UserRole.TEACHER,
+                      UserRole.SHUTTLE_TEACHER,
+                    ]),
                   },
                 });
                 const recipientIds = staffUsers
@@ -2410,10 +2473,15 @@ export class RoutingService implements OnModuleInit {
         parsedRaw['담임명'] = formatTeacherName(parsedRaw['담임명']);
       }
       if (parsedRaw.isTemporaryRide && parsedRaw.temporaryRideDate && parsedRaw.temporaryRideDate < todayStr) {
-        st.assignedVehicle = null;
-        st.boardingLocation = parsedRaw.originalBoardingLocation || null;
-        st.isNotRiding = parsedRaw.originalIsNotRiding !== undefined ? parsedRaw.originalIsNotRiding : true;
-        st.boardStatus = 'SELF_PICKUP';
+        const wasNonRiding = parsedRaw.originalIsNotRiding !== false;
+        if (wasNonRiding) {
+          st.assignedVehicle = null;
+          st.isNotRiding = true;
+          st.boardStatus = 'SELF_PICKUP';
+        }
+        if (parsedRaw.originalBoardingLocation) {
+          st.boardingLocation = parsedRaw.originalBoardingLocation;
+        }
         parsedRaw.isTemporaryRide = false;
         delete parsedRaw.temporaryRideDate;
         delete parsedRaw.originalIsNotRiding;
@@ -2424,11 +2492,13 @@ export class RoutingService implements OnModuleInit {
     }
     if (expiredStudents.length > 0) {
       await this.studentRepository.save(expiredStudents).catch(err => console.error('Failed to rollback expired temporary rides:', err));
-      const expiredIds = expiredStudents.map(s => s.id);
-      await this.studentRepository.query(
-        `UPDATE student_schedules SET "assignedVehicleId" = NULL WHERE "studentId" = ANY($1::int[])`,
-        [expiredIds]
-      ).catch(() => {});
+      const nonRidingExpiredIds = expiredStudents.filter(s => s.isNotRiding).map(s => s.id);
+      if (nonRidingExpiredIds.length > 0) {
+        await this.studentRepository.query(
+          `UPDATE student_schedules SET "assignedVehicleId" = NULL WHERE "studentId" = ANY($1::int[])`,
+          [nonRidingExpiredIds]
+        ).catch(() => {});
+      }
     }
 
     // Query active overrides (일회성 탑승 및 당일/익영업일 탑승지 변경 조회)
@@ -2661,7 +2731,10 @@ export class RoutingService implements OnModuleInit {
           ...parsedRaw,
           ...(pendingReq ? { approvalStatus: hasNewerPending ? 'PENDING' : 'APPROVED', isPendingApproval: hasNewerPending, pendingRequest: pendingReq } : {})
         },
-        parentPhone: st.phone || st.parentUser?.phone || parsedRaw['부모연락처'] || parsedRaw['연락처'] || parsedRaw['보호자연락처'] || parsedRaw['보호자 연락처'] || parsedRaw['전화번호'] || parsedRaw['학부모전화번호'] || '',
+        parentPhone:
+          resolvedParentPhone ||
+          extractAdditionalGuardians(parsedRaw)[0]?.phone ||
+          '',
         parentName: st.parentUser?.name || parsedRaw['보호자 성함'] || parsedRaw['학부모 성함'] || parsedRaw['학부모명'] || '',
         schedules: st.schedules,
         isRegistered: !!st.studentUser || !!st.parentUser,
@@ -2692,7 +2765,9 @@ export class RoutingService implements OnModuleInit {
           callingUser.role === UserRole.DESK_STAFF;
 
         const isHomeroom =
-          role === 'HOMEROOM_TEACHER' || callingUser.role === UserRole.HOMEROOM_TEACHER;
+          role === 'HOMEROOM_TEACHER' ||
+          callingUser.role === UserRole.HOMEROOM_TEACHER ||
+          ((role === 'TEACHER' || role === 'SHUTTLE_TEACHER') && hasAssignedClass(callingUser.assignedClass));
 
         if (isHomeroom) {
           const assignedClass = callingUser.assignedClass;
@@ -5347,7 +5422,11 @@ export class RoutingService implements OnModuleInit {
 
     if (userId) {
       const callingUser = await this.userRepository.findOne({ where: { id: userId } });
-      if (callingUser && ((callingUser.role as string) === 'HOMEROOM_TEACHER' || callingUser.role === UserRole.HOMEROOM_TEACHER)) {
+      const cRole = String(callingUser?.role || '');
+      const isHomeroomViewer =
+        cRole === 'HOMEROOM_TEACHER' ||
+        ((cRole === 'TEACHER' || cRole === 'SHUTTLE_TEACHER') && hasAssignedClass(callingUser?.assignedClass));
+      if (callingUser && isHomeroomViewer) {
         const assignedClass = callingUser.assignedClass;
         if (!hasAssignedClass(assignedClass)) {
           qb.andWhere('1 = 0');
@@ -5362,6 +5441,9 @@ export class RoutingService implements OnModuleInit {
           getLinkedStudentIds(this.studentRepository, callingUser.id),
         ]);
         applyBoardVisibility(qb, linkedClasses, 'post', { studentIds: linkedStudentIds });
+      } else if (callingUser && (cRole === 'DRIVER' || cRole === 'SHUTTLE_TEACHER' || cRole === 'TEACHER')) {
+        // 담당 반이 없는 기사·차량선생님: 전체 공개 글만 열람 가능 (1:1 개별 알림장·타 반 글 차단)
+        applyBoardVisibility(qb, [], 'post');
       }
     }
 
@@ -5417,9 +5499,20 @@ export class RoutingService implements OnModuleInit {
       if (!canViewBoardPost(post, classes, { studentIds: linkedStudentIds })) {
         throw new ForbiddenException('열람 권한이 없는 글입니다.');
       }
-    } else if ((user.role as string) === 'HOMEROOM_TEACHER') {
+    } else if (
+      (user.role as string) === 'HOMEROOM_TEACHER' ||
+      (((user.role as string) === 'TEACHER' || (user.role as string) === 'SHUTTLE_TEACHER') && hasAssignedClass(user.assignedClass))
+    ) {
       if (!canViewBoardPost(post, [user.assignedClass], { includeClassIndividual: true })) {
         throw new ForbiddenException('다른 반 글은 볼 수 없습니다.');
+      }
+    } else if (
+      (user.role as string) === 'DRIVER' ||
+      (user.role as string) === 'SHUTTLE_TEACHER' ||
+      (user.role as string) === 'TEACHER'
+    ) {
+      if (!canViewBoardPost(post, [])) {
+        throw new ForbiddenException('열람 권한이 없는 글입니다.');
       }
     }
   }
@@ -5631,7 +5724,14 @@ export class RoutingService implements OnModuleInit {
     if (body.content !== undefined) post.content = body.content;
     if (body.imageUrl !== undefined) (post as any).imageUrl = toStoredMediaRef(body.imageUrl) || null;
     if (body.images !== undefined) post.images = toStoredMediaRefs(body.images);
-    if (body.visibility !== undefined) post.visibility = body.visibility === 'CLASS' ? 'CLASS' : 'ALL';
+    if (body.visibility !== undefined) {
+      if (post.visibility === 'INDIVIDUAL' || body.visibility === 'INDIVIDUAL') {
+        // 1:1 개별 알림장은 수정 시에도 절대로 ALL(원 전체 공개)로 강등되지 않도록 고정
+        post.visibility = 'INDIVIDUAL';
+      } else {
+        post.visibility = body.visibility === 'CLASS' ? 'CLASS' : 'ALL';
+      }
+    }
     if (body.targetClass !== undefined) post.targetClass = body.targetClass;
     if (userId) {
       // 담임이 수정할 때 '나의 반'은 항상 자기 반으로 고정 (다른 반으로 바꿀 수 없다)
@@ -6419,6 +6519,17 @@ export class RoutingService implements OnModuleInit {
 
     teacher.approvalStatus = 'APPROVED';
     await this.userRepository.save(teacher);
+
+    // 차량선생님(SHUTTLE_TEACHER) 승인 시 연결된 차량의 teacherApprovalStatus도 동시 승인
+    const linkedVehicles = await this.vehicleRepository.find({
+      where: { teacherUser: { id: teacher.id } },
+    });
+    for (const v of linkedVehicles) {
+      if (v.teacherApprovalStatus !== 'APPROVED') {
+        v.teacherApprovalStatus = 'APPROVED';
+        await this.vehicleRepository.save(v);
+      }
+    }
 
     await this.logAudit({
       action: 'TEACHER_APPROVE',

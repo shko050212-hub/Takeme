@@ -984,6 +984,7 @@ export default function Dashboard({ initialEducationLevel } = {}) {
   const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
 
   const fetchPendingApprovalCount = useCallback(async () => {
+    if (isTeacherRole) return;
     try {
       const token = localStorage.getItem('takeme_token') || localStorage.getItem('token') || '';
       const res = await fetch(`${API_BASE_URL}/approval/admin?status=PENDING`, {
@@ -997,7 +998,7 @@ export default function Dashboard({ initialEducationLevel } = {}) {
         setPendingApprovalCount(Array.isArray(data) ? data.filter(r => r.status === 'PENDING').length : 0);
       }
     } catch (_) {}
-  }, [selectedAcademyId]);
+  }, [selectedAcademyId, isTeacherRole]);
 
   useEffect(() => {
     fetchPendingApprovalCount();
@@ -2174,6 +2175,11 @@ export default function Dashboard({ initialEducationLevel } = {}) {
           [vidNum]: {
             lat: parsedLat,
             lng: parsedLng,
+            remainingSeconds: data.remainingSeconds ?? prev[vidNum]?.remainingSeconds ?? null,
+            remainingMeters: data.remainingMeters ?? prev[vidNum]?.remainingMeters ?? null,
+            nextStopName: data.nextStopName ?? prev[vidNum]?.nextStopName ?? null,
+            nextStopEtaSeconds: data.nextStopEtaSeconds ?? prev[vidNum]?.nextStopEtaSeconds ?? null,
+            speedKmh: data.speedKmh ?? prev[vidNum]?.speedKmh ?? null,
             timestamp: data.timestamp
           }
         }));
@@ -8474,6 +8480,7 @@ const parseKindergartenExcelSheet = (sheet) => {
             availableClasses={availableClasses}
             academyId={selectedAcademyId}
             activeEducationLevel={activeEducationLevel}
+            socket={socketInstance || socketRef.current}
           />
         )}
 

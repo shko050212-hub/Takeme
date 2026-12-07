@@ -631,10 +631,16 @@ class _ParentChatRoomScreenState extends State<ParentChatRoomScreen> {
                 final fullReason = detail.isNotEmpty ? '$reason ($detail)' : reason;
                 final text = '[원아 결석계 (결석원)]\n- 대상 원아: $name\n- 적용 기간: $periodText\n- 결석 사유: $reason\n- 상세 내용: ${detail.isNotEmpty ? detail : '사유 기재 없음'}\n\n출결 및 통학버스 결석 승인을 요청합니다.';
 
+                final matchedChild = _children.cast<Map<String, dynamic>?>().firstWhere(
+                  (c) => (c?['name']?.toString().trim() ?? '') == name,
+                  orElse: () => _children.isNotEmpty ? _children.first : null,
+                );
+                final matchedStudentId = int.tryParse('${matchedChild?['id'] ?? ''}');
                 final payload = {
                   'isAbsenceForm': true,
                   'formType': 'ABSENCE',
                   'formTitle': '원아 결석계 (결석원)',
+                  if (matchedStudentId != null) 'studentId': matchedStudentId,
                   'studentName': name,
                   'startDate': startDate,
                   'endDate': endDate,
@@ -702,11 +708,17 @@ class _ParentChatRoomScreenState extends State<ParentChatRoomScreen> {
               if (name.isEmpty) return;
               Navigator.pop(ctx);
 
+              final matchedChild = _children.cast<Map<String, dynamic>?>().firstWhere(
+                (c) => (c?['name']?.toString().trim() ?? '') == name,
+                orElse: () => _children.isNotEmpty ? _children.first : null,
+              );
+              final matchedStudentId = int.tryParse('${matchedChild?['id'] ?? ''}');
               final text = '[연장 보육 / 개별 하원 신청서]\n- 원아명: $name\n- 픽업 예정 시간: ${timeCtrl.text.trim()}\n- 보호자 정보: ${parentCtrl.text.trim()}\n- 사유: ${reasonCtrl.text.trim()}\n- 셔틀 하차 제외: 신청 완료\n\n확인 및 승인 부탁드립니다.';
               final payload = {
                 'isAbsenceForm': true,
                 'formType': 'EXTENDED_CARE',
                 'formTitle': '연장 보육 / 개별 하원 신청서',
+                if (matchedStudentId != null) 'studentId': matchedStudentId,
                 'studentName': name,
                 'targetTime': timeCtrl.text.trim(),
                 'parentInfo': parentCtrl.text.trim(),
@@ -762,11 +774,17 @@ class _ParentChatRoomScreenState extends State<ParentChatRoomScreen> {
               if (name.isEmpty) return;
               Navigator.pop(ctx);
 
+              final matchedChild = _children.cast<Map<String, dynamic>?>().firstWhere(
+                (c) => (c?['name']?.toString().trim() ?? '') == name,
+                orElse: () => _children.isNotEmpty ? _children.first : null,
+              );
+              final matchedStudentId = int.tryParse('${matchedChild?['id'] ?? ''}');
               final text = '[학부모 직접 픽업 신청서]\n- 원아명: $name\n- 픽업 예정 시간: ${timeCtrl.text.trim()}\n- 보호자 정보: ${parentCtrl.text.trim()}\n- 사유: ${reasonCtrl.text.trim()}\n- 셔틀 미탑승(하차 제외) 안내\n\n확인 부탁드립니다.';
               final payload = {
                 'isAbsenceForm': true,
                 'formType': 'PARENT_PICKUP',
                 'formTitle': '학부모 직접 픽업 신청서',
+                if (matchedStudentId != null) 'studentId': matchedStudentId,
                 'studentName': name,
                 'targetTime': timeCtrl.text.trim(),
                 'parentInfo': parentCtrl.text.trim(),

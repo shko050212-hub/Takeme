@@ -123,13 +123,8 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     @ConnectedSocket() client: Socket,
   ) {
     const user = client.data?.user as JwtPayload | undefined;
-    if (!data?.roomId || !data?.text) return;
-
-    if (user?.sub) {
-      return this.chatService.sendMessage(Number(data.roomId), user.sub, data.text);
-    } else if (data.senderEmail) {
-      return this.chatService.sendMessageAndBroadcast(Number(data.roomId), data.senderEmail, data.text);
-    }
+    if (!data?.roomId || !data?.text || !user?.sub) return;
+    return this.chatService.sendMessage(Number(data.roomId), user.sub, data.text);
   }
 
   @SubscribeMessage('readMessages')
@@ -145,10 +140,12 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
   @SubscribeMessage('markAsRead')
   async handleMarkAsRead(
-    @MessageBody() data: { roomId: number; userId: number },
+    @MessageBody() data: { roomId: number; userId?: number },
+    @ConnectedSocket() client: Socket,
   ) {
-    if (data && data.roomId && data.userId) {
-      return this.chatService.markRoomMessagesRead(data.roomId, data.userId);
+    const user = client.data?.user as JwtPayload | undefined;
+    if (data?.roomId && user?.sub) {
+      return this.chatService.markRoomMessagesRead(Number(data.roomId), user.sub);
     }
   }
 }

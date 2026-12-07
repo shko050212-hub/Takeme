@@ -19,7 +19,7 @@ import { BoardPostRead } from '../entities/board-post-read.entity';
 import { StudentInvite } from '../entities/student-invite.entity';
 import { generateInviteCode, inviteExpiresAt } from '../utils/invite-code.util';
 import { getStudentClassName, kstDateString, cleanStopLocationName } from '../utils/school.util';
-import { applyBoardVisibility, getLinkedClassNames } from '../utils/board-visibility.util';
+import { applyBoardVisibility, getLinkedClassNames, getLinkedStudentIds } from '../utils/board-visibility.util';
 import { resolveMediaRef, resolveMediaRefs } from '../utils/s3.util';
 import { isNotificationEnabled, getUserNotificationSettings } from '../utils/notification.util';
 import {
@@ -353,15 +353,21 @@ export class ParentService {
     // 3. New Board Posts / Notices (새 알림장 / 새 게시물)
     const academyId = student?.academy?.id || user.academyId;
     if (academyId) {
-      const classNames = await getLinkedClassNames(this.studentRepository, user.id);
+      const [classNames, linkedStudentIds] = await Promise.all([
+        getLinkedClassNames(this.studentRepository, user.id),
+        getLinkedStudentIds(this.studentRepository, user.id),
+      ]);
       if (classNames.length === 0 && student) {
         const own = getStudentClassName(student);
         if (own) classNames.push(own);
       }
+      if (student?.id && !linkedStudentIds.includes(student.id)) {
+        linkedStudentIds.push(student.id);
+      }
       const postQb = this.boardPostRepository.createQueryBuilder('post')
         .where('post.academyId = :aid', { aid: academyId });
 
-      applyBoardVisibility(postQb, classNames);
+      applyBoardVisibility(postQb, classNames, 'post', { studentIds: linkedStudentIds });
 
       const posts = await postQb.orderBy('post.createdAt', 'DESC').take(25).getMany();
       for (const p of posts) {
@@ -639,7 +645,7 @@ export class ParentService {
     }
 
     const dir = String(direction || '').toUpperCase();
-    const isAfternoon = dir === 'AFTERNOON' || dir === 'RETURN' || dir === 'OUT';
+    const isAfternoon = dir === 'AFTERNOON' || dir === 'RETURN' || dir === 'OUT' || dir === 'GOHOME' || dir === 'ALIGHTING';
     const pathVehicle = isAfternoon
       ? (student?.assignedDepartureVehicle || student?.assignedVehicle)
       : (student?.assignedVehicle || student?.assignedDepartureVehicle);
@@ -1445,14 +1451,22 @@ export class ParentService {
     const academyId = student?.academy?.id || user.academyId;
     if (!academyId) return [];
 
-    // 다자녀: 내 아이들이 속한 모든 반의 글 + 전체 공개 (반이 없으면 전체 공개만)
+    // 다자녀: 내 아이들이 속한 모든 반의 글 + 전체 공개 + 내 아이 1:1 개별 알림장
     const classNames: string[] = [];
+    const linkedStudentIds: number[] = [];
     if (student) {
-      const linked = await getLinkedClassNames(this.studentRepository, user.id);
+      const [linked, studentIds] = await Promise.all([
+        getLinkedClassNames(this.studentRepository, user.id),
+        getLinkedStudentIds(this.studentRepository, user.id),
+      ]);
       classNames.push(...linked);
+      linkedStudentIds.push(...studentIds);
       if (classNames.length === 0) {
         const own = getStudentClassName(student);
         if (own) classNames.push(own);
+      }
+      if (student.id && !linkedStudentIds.includes(student.id)) {
+        linkedStudentIds.push(student.id);
       }
     }
 
@@ -1460,7 +1474,7 @@ export class ParentService {
       .leftJoinAndSelect('post.comments', 'comment')
       .where('post.academyId = :aid', { aid: academyId });
 
-    applyBoardVisibility(qb, classNames);
+    applyBoardVisibility(qb, classNames, 'post', { studentIds: linkedStudentIds });
 
     if (postType && postType !== 'ALL') {
       qb.andWhere('post.postType = :postType', { postType });
@@ -1496,6 +1510,9 @@ export class ParentService {
         title: p.title,
         content: p.content,
         postType: p.postType || 'POST',
+        visibility: p.visibility || 'ALL',
+        targetStudentId: p.targetStudentId ?? null,
+        targetStudentName: p.targetStudentName ?? null,
         imageUrl: resolvedImageUrl,
         images: resolvedImages,
         createdAt: p.createdAt,

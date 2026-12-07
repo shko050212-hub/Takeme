@@ -47,6 +47,17 @@ export class TeacherController {
     return this.teacherService.getTeacherRoutePath(email);
   }
 
+  @Roles('DRIVER', 'TEACHER', 'ACADEMY_ADMIN', 'SUPER_ADMIN', 'DESK_STAFF')
+  @Get('vehicle/:vehicleId/live-route')
+  async getVehicleLiveRoute(
+    @AuthEmail() email: string,
+    @Param('vehicleId') vehicleId: string,
+    @Query('mode') mode?: string,
+  ) {
+    if (!email) throw new BadRequestException('이메일이 필요합니다.');
+    return this.teacherService.getVehicleLiveRoute(email, Number(vehicleId), mode);
+  }
+
   @Get('inbox')
   async getInbox(@AuthEmail() email: string) {
     if (!email) throw new BadRequestException('이메일이 필요합니다.');

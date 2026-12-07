@@ -541,6 +541,82 @@ export function Polygon(props) {
   return (!forceLeaflet && isNaverMapEnabled()) ? <NaverPolygon {...safeProps} /> : <RL.Polygon {...safeProps} />;
 }
 
+// ─────────────────────────── 경로선 (Polyline) ───────────────────────────
+
+function polylineOptions(opts = {}) {
+  const color = opts.color || '#2563eb';
+  const weight = opts.weight != null ? Number(opts.weight) : 5;
+  const opacity = opts.opacity != null ? Number(opts.opacity) : 0.9;
+  const dashed = Boolean(opts.dashArray);
+  return {
+    strokeColor: color,
+    strokeWeight: weight,
+    strokeOpacity: opacity,
+    strokeStyle: dashed ? 'shortdash' : 'solid',
+    strokeLineCap: 'round',
+    strokeLineJoin: 'round',
+  };
+}
+
+function NaverPolyline({ positions, pathOptions }) {
+  const ctx = useContext(NaverMapCtx);
+  const map = ctx?.map;
+  const [line, setLine] = useState(null);
+
+  useEffect(() => {
+    if (!map) return undefined;
+    try {
+      const m = nm();
+      if (!m?.Polyline) return undefined;
+      const pts = (positions || []).filter(valid).map(toLatLng).filter(Boolean);
+      const pl = new m.Polyline({
+        map,
+        path: pts,
+        ...polylineOptions(pathOptions || {}),
+      });
+      setLine(pl);
+      return () => {
+        try { pl.setMap(null); } catch {}
+        setLine(null);
+      };
+    } catch (err) {
+      console.warn('[map] NaverPolyline 생성 오류:', err);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [map]);
+
+  useEffect(() => {
+    try {
+      if (line && positions) {
+        const pts = positions.filter(valid).map(toLatLng).filter(Boolean);
+        line.setPath(pts);
+      }
+    } catch {}
+  }, [line, positions]);
+
+  useEffect(() => {
+    try {
+      if (line && pathOptions) line.setOptions(polylineOptions(pathOptions));
+    } catch {}
+  }, [line, pathOptions]);
+
+  return null;
+}
+
+export function Polyline(props) {
+  const forceLeaflet = useContext(FallbackToLeafletCtx);
+  const safePositions = (props?.positions || [])
+    .filter(valid)
+    .map((p) => [
+      Number(Array.isArray(p) ? p[0] : p.lat),
+      Number(Array.isArray(p) ? p[1] : p.lng),
+    ])
+    .filter(([lat, lng]) => Number.isFinite(lat) && Number.isFinite(lng));
+  if (safePositions.length < 2) return null;
+  const safeProps = { ...props, positions: safePositions };
+  return (!forceLeaflet && isNaverMapEnabled()) ? <NaverPolyline {...safeProps} /> : <RL.Polyline {...safeProps} />;
+}
+
 // ─────────────────────────── 원 (Circle) ───────────────────────────
 
 function NaverCircle({ center, radius, pathOptions, children }) {

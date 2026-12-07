@@ -183,10 +183,59 @@ class SocketService {
     _socket!.on('changeRequestDecided', handleRequestUpdate);
     _socket!.on('changeRequestCancelled', handleRequestUpdate);
 
-    // 8. studentStatusChanged (원아 출결/승하차 상태 변경)
-    _socket!.on('studentStatusChanged', (data) {
-      debugPrint('[Socket] studentStatusChanged: $data');
+    // 8. studentStatusChanged & childBoardStatusChanged (원아 출결/승하차 상태 변경)
+    void handleStudentStatus(dynamic data) {
+      debugPrint('[Socket] studentStatus/childBoardStatusChanged: $data');
       final map = data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+      for (final cb in List.from(_studentStatusCallbacks)) {
+        try {
+          cb(map);
+        } catch (_) {}
+      }
+    }
+    _socket!.on('studentStatusChanged', handleStudentStatus);
+    _socket!.on('childBoardStatusChanged', handleStudentStatus);
+
+    // 8-2. academyArrivalSoon (유치원 도착 5분 전 지오펜싱 알림)
+    _socket!.on('academyArrivalSoon', (data) {
+      debugPrint('[Socket] academyArrivalSoon: $data');
+      final map = data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+      final busNumber = map['busNumber']?.toString() ?? '통학버스';
+      final mins = map['etaMinutes'] ?? 5;
+      final msg = map['message']?.toString() ?? '$busNumber가 약 $mins분 후 도착 예정입니다. 마중 준비해 주세요.';
+      PushNotificationService().showNotification(
+        title: '$busNumber 도착 임박',
+        body: msg,
+        payload: jsonEncode(map),
+      );
+      for (final cb in List.from(_notificationCallbacks)) {
+        try {
+          cb({...map, 'type': 'ARRIVAL_SOON', 'title': '$busNumber 도착 임박', 'message': msg});
+        } catch (_) {}
+      }
+      for (final cb in List.from(_studentStatusCallbacks)) {
+        try {
+          cb(map);
+        } catch (_) {}
+      }
+    });
+
+    // 8-3. allStudentsBoarded (차량 전원 탑승 완료 알림)
+    _socket!.on('allStudentsBoarded', (data) {
+      debugPrint('[Socket] allStudentsBoarded: $data');
+      final map = data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+      final busNumber = map['busNumber']?.toString() ?? '통학버스';
+      final msg = map['message']?.toString() ?? '$busNumber 전체 원아가 탑승 완료했습니다.';
+      PushNotificationService().showNotification(
+        title: '$busNumber 전원 탑승 완료',
+        body: msg,
+        payload: jsonEncode(map),
+      );
+      for (final cb in List.from(_notificationCallbacks)) {
+        try {
+          cb({...map, 'type': 'ALL_BOARDED', 'title': '$busNumber 전원 탑승 완료', 'message': msg});
+        } catch (_) {}
+      }
       for (final cb in List.from(_studentStatusCallbacks)) {
         try {
           cb(map);

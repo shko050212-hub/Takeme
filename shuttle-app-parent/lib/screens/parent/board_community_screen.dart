@@ -44,7 +44,8 @@ class _BoardCommunityScreenState extends State<BoardCommunityScreen> {
       );
       if (mounted) {
         setState(() {
-          _posts = posts;
+          // 1:1 개별 알림장(INDIVIDUAL)은 알림장 탭 전용이므로 원 게시판에서 제외
+          _posts = posts.where((p) => p['visibility']?.toString() != 'INDIVIDUAL').toList();
           _isLoading = false;
         });
       }

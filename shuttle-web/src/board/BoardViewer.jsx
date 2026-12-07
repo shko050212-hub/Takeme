@@ -509,6 +509,7 @@ export default function BoardViewer({
   setPosts,
   initialPostType,
   activeEducationLevel,
+  photoCloud = null,
 }) {
   const currentEducationLevel = activeEducationLevel || currentUser?.educationLevel || localStorage.getItem('takeme_selected_education_level') || '유치원';
   const boardStorageKey = `takeme_board_posts_${currentEducationLevel}`;
@@ -516,7 +517,7 @@ export default function BoardViewer({
 
   const [isLoading, setIsLoading] = useState(false);
   const [isUploadingToCloud, setIsUploadingToCloud] = useState(false);
-  const [selectedPostType, setSelectedPostType] = useState('ALL'); // 'ALL' | 'NOTICE' | 'POST'
+  const [selectedPostType, setSelectedPostType] = useState('ALL'); // 'ALL' | 'NOTICE' | 'POST' | 'CLOUD'
 
   const isAdmin = currentUser.role === 'ACADEMY_ADMIN' || currentUser.role === 'SUPER_ADMIN';
   const isTeacher = currentUser.role === 'TEACHER' || currentUser.role === 'HOMEROOM_TEACHER' || currentUser.role === 'SHUTTLE_TEACHER';
@@ -537,10 +538,11 @@ export default function BoardViewer({
     ? `${currentUser.name || '선생님'} (${teacherClass})`
     : (currentUser?.name ? `${currentUser.name} 관리자` : '관리자');
 
+  const normalizedInitialPostType = initialPostType === 'NOTICE' || initialPostType === 'POST' ? initialPostType : 'POST';
   const [postForm, setPostForm] = useState({
     title: '',
     content: '',
-    postType: initialPostType || '',
+    postType: normalizedInitialPostType,
     visibility: isTeacher ? 'CLASS' : 'ALL',
     targetClass: (isTeacher && teacherClass) ? teacherClass : (availableClasses[0] || '햇살반'),
     imageUrl: PRESET_PHOTOS[0].url,
@@ -552,9 +554,11 @@ export default function BoardViewer({
 
   useEffect(() => {
     if (initialPostType) {
-      setPostForm(prev => ({ ...prev, postType: initialPostType }));
-      if (initialPostType !== 'ALL') {
+      if (initialPostType === 'NOTICE' || initialPostType === 'POST') {
+        setPostForm(prev => ({ ...prev, postType: initialPostType }));
         setSelectedPostType(initialPostType);
+      } else if (initialPostType === 'CLOUD') {
+        setSelectedPostType('CLOUD');
       }
     }
   }, [initialPostType]);
@@ -715,23 +719,27 @@ export default function BoardViewer({
   const filteredPosts = useMemo(() => {
     let result = [...posts];
 
+    const normCls = (c) => {
+      const s = String(c || '').replace(/\s+/g, '').toLowerCase();
+      return s.endsWith('반') && s.length > 1 ? s.slice(0, -1) : s;
+    };
+
     if (isTeacher && teacherClass) {
-      // 심화 B반 교사는 오직 B반 게시글만 조회 (타 반 글 및 전체글 노출 차단)
-      const normTeacherClass = String(teacherClass).replace(/\s+/g, '').toLowerCase();
+      const normTeacherClass = normCls(teacherClass);
       result = result.filter(p => {
+        if (p.visibility === 'ALL' && !p.targetClass) return true;
         if (!p.targetClass) return false;
-        const normTarget = String(p.targetClass).replace(/\s+/g, '').toLowerCase();
-        return normTarget === normTeacherClass;
+        return normCls(p.targetClass) === normTeacherClass;
       });
     } else {
       if (selectedClass === 'PUBLIC_ONLY') {
         result = result.filter(p => p.visibility === 'ALL');
       } else if (selectedClass !== 'ALL') {
-        const normSelected = String(selectedClass).replace(/\s+/g, '').toLowerCase();
+        const normSelected = normCls(selectedClass);
         result = result.filter(p => {
           if (p.visibility === 'ALL') return true;
           if (!p.targetClass) return false;
-          return String(p.targetClass).replace(/\s+/g, '').toLowerCase() === normSelected;
+          return normCls(p.targetClass) === normSelected;
         });
       }
     }
@@ -1054,9 +1062,9 @@ export default function BoardViewer({
           body: JSON.stringify({
             title: postForm.title.trim(),
             content: postForm.content.trim(),
-            postType: postForm.postType,
-            visibility: postForm.visibility,
-            targetClass: postForm.visibility === 'CLASS' ? postForm.targetClass : null,
+            postType: postForm.postType === 'NOTICE' ? 'NOTICE' : 'POST',
+            visibility: editingPost.visibility === 'INDIVIDUAL' ? 'INDIVIDUAL' : postForm.visibility,
+            targetClass: (postForm.visibility === 'CLASS' || editingPost.visibility === 'INDIVIDUAL') ? (postForm.targetClass || editingPost.targetClass) : null,
             imageUrl: primaryImageUrl,
             images: formImages,
           })
@@ -1211,34 +1219,49 @@ export default function BoardViewer({
 
         {/* Action Controls */}
         <div className="flex items-center gap-3 flex-wrap">
-          {/* Category Filter Chips (전체 · 알림장 · 게시물) */}
+          {/* Category Filter Chips (전체 · 알림장 · 게시물 · 사진 저장) */}
           <div className="flex bg-slate-100 p-1 rounded-xl text-xs font-bold text-slate-600 border border-slate-200">
             <button
+              type="button"
               onClick={() => setSelectedPostType('ALL')}
-              className={`px-3 py-1.5 rounded-lg transition-all ${
+              className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
                 selectedPostType === 'ALL' ? 'bg-white text-slate-900 shadow-xs font-black' : 'hover:text-slate-800'
               }`}
             >
               전체
             </button>
             <button
+              type="button"
               onClick={() => setSelectedPostType('NOTICE')}
-              className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 ${
+              className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
                 selectedPostType === 'NOTICE' ? 'bg-orange-500 text-white shadow-xs font-black' : 'text-orange-600 hover:text-orange-700'
               }`}
             >
-              <span>📢</span>
               <span>알림장</span>
             </button>
             <button
+              type="button"
               onClick={() => setSelectedPostType('POST')}
-              className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 ${
+              className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
                 selectedPostType === 'POST' ? 'bg-blue-600 text-white shadow-xs font-black' : 'text-blue-600 hover:text-blue-700'
               }`}
             >
-              <span>📝</span>
               <span>게시물</span>
             </button>
+            {photoCloud && (
+              <button
+                type="button"
+                onClick={() => setSelectedPostType('CLOUD')}
+                className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
+                  selectedPostType === 'CLOUD' ? 'bg-emerald-600 text-white shadow-xs font-black' : 'text-emerald-700 hover:text-emerald-800'
+                }`}
+              >
+                <span>사진 저장</span>
+                <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${selectedPostType === 'CLOUD' ? 'bg-white/25 text-white' : 'bg-emerald-100 text-emerald-800'}`}>
+                  {photoCloud.photos?.length || 0}
+                </span>
+              </button>
+            )}
           </div>
 
           {/* Quick View Category Switcher (Admin/Director Only) */}
@@ -1302,9 +1325,109 @@ export default function BoardViewer({
         </div>
       </div>
 
-      {/* Main Content Area - Grid of Cards */}
+      {/* Main Content Area - Grid of Cards or Integrated Photo Cloud */}
       <div className="flex-1 overflow-y-auto p-8 bg-slate-50/70">
-        {isLoading ? (
+        {selectedPostType === 'CLOUD' && photoCloud ? (
+          <div className="space-y-5 max-w-6xl mx-auto">
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+              <div>
+                <h2 className="text-base font-black text-slate-900">임시 사진 보관함 (총 {photoCloud.photos?.length || 0}장)</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  촬영한 사진을 임시 저장해 두고 알림장·게시물 작성 시 바로 꺼내 쓰거나 다운로드할 수 있습니다.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="file"
+                  multiple
+                  accept="image/*"
+                  ref={photoCloud.fileInputRef}
+                  onChange={photoCloud.onFileChange}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => photoCloud.fileInputRef?.current?.click()}
+                  disabled={photoCloud.isUploading}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-extrabold shadow-xs transition disabled:opacity-50 cursor-pointer"
+                >
+                  {photoCloud.isUploading ? '업로드 중...' : '+ 사진 여러장 저장'}
+                </button>
+                {(photoCloud.photos?.length || 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={photoCloud.onClearAll}
+                    className="px-3 py-2 bg-white border border-slate-200 text-slate-700 hover:text-rose-600 hover:border-rose-200 rounded-xl text-xs font-bold transition cursor-pointer"
+                  >
+                    전체 비우기
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div
+              onDragOver={(e) => { e.preventDefault(); photoCloud.setIsDragging?.(true); }}
+              onDragLeave={() => photoCloud.setIsDragging?.(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                photoCloud.setIsDragging?.(false);
+                photoCloud.onDropFiles?.(e.dataTransfer.files);
+              }}
+              onClick={() => photoCloud.fileInputRef?.current?.click()}
+              className={`border-2 border-dashed rounded-2xl p-6 text-center cursor-pointer transition-all ${
+                photoCloud.isDragging
+                  ? 'border-emerald-500 bg-emerald-50/80'
+                  : 'border-slate-300 bg-white hover:border-emerald-400 hover:bg-emerald-50/20'
+              }`}
+            >
+              <p className="text-sm font-bold text-slate-700">
+                {photoCloud.isDragging ? '사진을 여기에 놓으세요' : '사진을 끌어다 놓거나 클릭해서 임시 사진 보관함에 저장하세요'}
+              </p>
+              <p className="text-xs text-slate-400 mt-1">JPG, PNG, WEBP 다중 선택 지원 (최대 20MB)</p>
+            </div>
+
+            {(photoCloud.photos?.length || 0) > 0 ? (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+                {photoCloud.photos.map(photo => (
+                  <div key={photo.id} className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs group flex flex-col">
+                    <div className="aspect-square relative bg-slate-100 overflow-hidden">
+                      <img src={photo.url} alt={photo.name} className="w-full h-full object-cover" loading="lazy" />
+                      <div className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col justify-between p-2.5">
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); photoCloud.onDelete?.(photo.id); }}
+                            className="px-2 py-1 bg-white/90 hover:bg-rose-600 hover:text-white text-slate-700 rounded-lg text-[11px] font-bold cursor-pointer"
+                          >
+                            삭제
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); photoCloud.onDownload?.(photo); }}
+                          className="w-full py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold cursor-pointer"
+                        >
+                          다운로드
+                        </button>
+                      </div>
+                    </div>
+                    <div className="p-2.5 bg-white">
+                      <p className="text-xs font-bold text-slate-800 truncate" title={photo.name}>{photo.name}</p>
+                      <div className="flex items-center justify-between text-[11px] text-slate-400 mt-0.5">
+                        <span>{photo.size}</span>
+                        <span>{photo.uploadedAt}</span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="py-16 text-center bg-white rounded-2xl border border-dashed border-slate-200 text-slate-400">
+                <p className="text-sm font-bold text-slate-600">임시 보관된 사진이 없습니다</p>
+              </div>
+            )}
+          </div>
+        ) : isLoading ? (
           <div className="h-full flex flex-col items-center justify-center py-20 text-slate-400">
             <div className="w-12 h-12 border-4 border-blue-500 border-t-transparent rounded-full animate-spin mb-4"></div>
             <p className="text-sm font-bold">게시글과 앨범을 불러오는 중입니다...</p>

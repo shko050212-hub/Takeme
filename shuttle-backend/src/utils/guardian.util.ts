@@ -22,7 +22,7 @@ export function normalizeBirthDate(input?: string | null): string {
   const y = Number(digits.slice(0, 4));
   const m = Number(digits.slice(4, 6));
   const d = Number(digits.slice(6, 8));
-  if (y < 1990 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return '';
+  if (y < 1930 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return '';
   return `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6, 8)}`;
 }
 

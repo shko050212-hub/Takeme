@@ -95,7 +95,7 @@ export class TeacherService implements OnModuleInit {
   async onModuleInit() {
     try {
       // 오늘 유효한 ABSENCE ScheduleOverride가 없는 과거 잔존 ABSENT만 WAITING으로 복구
-      const todayOverrides = await this.getActiveOverridesForToday().catch(() => []);
+      const todayOverrides: ScheduleOverride[] = await this.getActiveOverridesForToday().catch(() => [] as ScheduleOverride[]);
       const activeAbsentIds = new Set(
         todayOverrides
           .filter(o => o.overrideType === OverrideType.ABSENCE && o.student?.id)
@@ -702,6 +702,9 @@ export class TeacherService implements OnModuleInit {
     const todayDayKey = dayMap[nowKst.getUTCDay()];
     const isMorning = mode ? (mode === 'MORNING') : (nowKst.getUTCHours() < 12);
 
+    const todayNoonKst = new Date(nowKst);
+    todayNoonKst.setUTCHours(3, 0, 0, 0); // UTC 03:00 = KST 12:00
+
     // Convert to route stops
     let stops = students
       .filter(s => {
@@ -710,8 +713,13 @@ export class TeacherService implements OnModuleInit {
         if (isMorning) {
           return s.boardStatus === 'WAITING';
         } else {
-          // 하원 운행: 차량에 탑승하여 귀가 하차 대기 중이거나 탑승 대기 중인 원아
-          return s.boardStatus === 'BOARDED' || s.boardStatus === 'WAITING';
+          // 하원 운행: 탑승 대기/탑승 완료 원아 + 오전에 유치원 하차 완료(DROPPED)된 원아도 하원 대상에 포함
+          if (s.boardStatus === 'BOARDED' || s.boardStatus === 'WAITING') return true;
+          if (s.boardStatus === 'DROPPED') {
+            const bTime = s.actualBoardTime ? new Date(s.actualBoardTime) : null;
+            return !bTime || bTime < todayNoonKst;
+          }
+          return false;
         }
       })
       .map(s => {
@@ -832,14 +840,122 @@ export class TeacherService implements OnModuleInit {
     });
 
     if (this.locationGateway?.server) {
-      this.locationGateway.server.to(`vehicle_${vehicle.id}`).emit('routePathUpdated', {
+      const routePayload = {
         vehicleId: vehicle.id,
         path: validPath,
         progressIndex: pIdx,
-      });
+      };
+      this.locationGateway.server.to(`vehicle_${vehicle.id}`).emit('routePathUpdated', routePayload);
+      if (vehicle.academy?.id) {
+        this.locationGateway.server.to(`academy_staff_${vehicle.academy.id}`).emit('routePathUpdated', routePayload);
+      }
     }
 
     return { success: true, vehicleId: vehicle.id, count: validPath.length, progressIndex: pIdx };
+  }
+
+  /**
+   * 담임교사/원장 웹 [지도로 보기] 모달용 실시간 차량 노선·목적지·예상시간(ETA) 통합 조회
+   */
+  async getVehicleLiveRoute(email: string, vehicleId: number, mode?: string) {
+    const user = await this.userRepository.findOne({
+      where: { email },
+      relations: { academy: true },
+    });
+    if (!user) throw new BadRequestException('사용자를 찾을 수 없습니다.');
+
+    const vehicle = await this.vehicleRepository.findOne({
+      where: { id: Number(vehicleId) },
+      relations: { academy: true, driverUser: true, teacherUser: true },
+    });
+    if (!vehicle) throw new BadRequestException('차량을 찾을 수 없습니다.');
+
+    const userAcademyId = user.academy?.id || user.academyId;
+    if (user.role !== UserRole.SUPER_ADMIN && userAcademyId && vehicle.academy?.id && Number(userAcademyId) !== Number(vehicle.academy.id)) {
+      throw new ForbiddenException('소속 기관의 차량만 조회할 수 있습니다.');
+    }
+
+    const nowKst = new Date(Date.now() + 9 * 3600 * 1000);
+    const dayMap = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+    const todayDayKey = dayMap[nowKst.getUTCDay()];
+    const isMorning = mode ? (mode === 'MORNING' || mode === 'goto') : (nowKst.getUTCHours() < 12);
+    const direction = isMorning ? 'MORNING' : 'AFTERNOON';
+    const todayNoonKst = new Date(nowKst);
+    todayNoonKst.setUTCHours(3, 0, 0, 0);
+
+    const students = await this.getTodayStudentsForVehicle(vehicle.id, direction);
+    const stopOrder = this.locationGateway?.latestStopOrders?.get(vehicle.id) || [];
+    const orderIdx = new Map<number, number>(stopOrder.map((id, idx) => [Number(id), idx]));
+
+    const stops = students
+      .filter(s => effectiveLatitude(s) && effectiveLongitude(s))
+      .map(s => {
+        const raw = s.raw || {};
+        const weekly = raw['요일별일정'] || raw.weeklySchedules;
+        const daySched = weekly ? weekly[todayDayKey] : null;
+        const mornStop = daySched?.inLocation || s.boardingLocation || raw['등원지'] || raw['탑승지'] || s.address;
+        const aftStop = daySched?.outLocation || s.dropoffLocation || raw['하차지'] || raw['하원지'] || s.address;
+        const stopAddress = (s as any).overrideAddress || (s as any).slotAddress || ((!isMorning && aftStop) ? aftStop : mornStop);
+        const defaultTime = isMorning ? '08:30' : '15:30';
+        const expectedTime = (s as any).slotTime || (isMorning
+          ? (daySched?.inTime || raw['등원시간'] || raw['예상탑승시간'] || defaultTime)
+          : (daySched?.outTime || raw['하원시간'] || raw['예상탑승시간'] || defaultTime));
+        let effStatus = s.boardStatus || 'WAITING';
+        if (!isMorning && effStatus === 'DROPPED') {
+          const bTime = s.actualBoardTime ? new Date(s.actualBoardTime) : null;
+          if (!bTime || bTime < todayNoonKst) effStatus = 'WAITING';
+        }
+        return {
+          studentId: s.id,
+          name: s.adminDisplayName || s.name,
+          className: getStudentClassName(s),
+          address: stopAddress || s.address || '',
+          lat: Number(effectiveLatitude(s)),
+          lng: Number(effectiveLongitude(s)),
+          boardStatus: effStatus,
+          expectedTime,
+        };
+      })
+      .sort((a, b) => {
+        const ia = orderIdx.has(a.studentId) ? orderIdx.get(a.studentId)! : 9999;
+        const ib = orderIdx.has(b.studentId) ? orderIdx.get(b.studentId)! : 9999;
+        if (ia !== ib) return ia - ib;
+        return String(a.expectedTime).localeCompare(String(b.expectedTime));
+      });
+
+    const isOperating = Boolean(this.locationGateway?.operatingVehicles?.get(vehicle.id) ?? vehicle.isOperating);
+    const roadPathData = isOperating ? TeacherService.getRoutePathForVehicle(vehicle.id) : { path: [], progressIndex: 0 };
+    const liveLocation = isOperating
+      ? (this.locationGateway?.latestStaffVehicleLocations?.get(vehicle.id) || this.locationGateway?.latestVehicleLocations?.get(vehicle.id) || null)
+      : null;
+
+    return {
+      vehicle: {
+        id: vehicle.id,
+        busNumber: vehicle.busNumber,
+        plateNumber: vehicle.plateNumber || '',
+        color: vehicle.colorHex || '#2563eb',
+        isOperating,
+        driverName: vehicle.driverName || '미배정',
+        teacherName: vehicle.teacherName ? formatTeacherName(vehicle.teacherName) : '미배정',
+        capacity: vehicle.capacity || 25,
+      },
+      academy: vehicle.academy
+        ? {
+            id: vehicle.academy.id,
+            name: vehicle.academy.name,
+            address: (vehicle.academy as any).address || '',
+            lat: Number(vehicle.academy.latitude) || null,
+            lng: Number(vehicle.academy.longitude) || null,
+          }
+        : null,
+      direction,
+      isOperating,
+      stops,
+      roadPath: roadPathData.path || [],
+      progressIndex: roadPathData.progressIndex || 0,
+      liveLocation,
+    };
   }
 
   async getTeacherRoutePath(email: string) {
@@ -1066,6 +1182,8 @@ export class TeacherService implements OnModuleInit {
         studentName,
         boardStatus: status,
         vehicleId: vehicle?.id,
+        busNumber: vehicle?.busNumber || '',
+        className: getStudentClassName(student),
       });
     }
   }
@@ -1128,12 +1246,37 @@ export class TeacherService implements OnModuleInit {
 
     const student = await this.studentRepository.findOne({ 
       where: { id: studentId },
-      relations: { parentUser: true }
+      relations: { parentUser: true, academy: true }
     });
     if (!student) throw new BadRequestException('Student not found');
 
     student.boardStatus = 'ABSENT';
     await this.studentRepository.save(student);
+
+    // 당일 ScheduleOverride(ABSENCE) 함께 생성 — 없으면 getTodayStudentsForVehicle이 즉시 WAITING으로 되돌림
+    try {
+      const todayStr = kstDateString();
+      const currentDir = isMorningKst() ? 'MORNING' : 'AFTERNOON';
+      const existingOv = await this.scheduleOverrideRepository.findOne({
+        where: {
+          student: { id: student.id },
+          startDate: todayStr,
+          overrideType: OverrideType.ABSENCE,
+        },
+      });
+      if (!existingOv) {
+        await this.scheduleOverrideRepository.save(
+          this.scheduleOverrideRepository.create({
+            student,
+            startDate: todayStr,
+            endDate: todayStr,
+            overrideType: OverrideType.ABSENCE,
+            direction: currentDir,
+            reason: '차량선생님 현장 결석/건너뛰기 처리',
+          }),
+        );
+      }
+    } catch (_) {}
 
     const vehicle = await this.findAssignedVehicle(user.id);
     if (vehicle) {
@@ -1228,8 +1371,11 @@ export class TeacherService implements OnModuleInit {
       const targetAcademyId = academyId || vehicle.academy?.id;
       const busName = vehicle.busNumber || `${vehicle.id}호차`;
       const runTypeLabel = isMorning ? '등원' : '하원';
+      const boardedClassNames = Array.from(
+        new Set(boardedStudents.map(s => getStudentClassName(s)).filter(Boolean)),
+      );
 
-      // 1. 실시간 웹소켓 브로드캐스트 (원장 웹 토스트 팝업 + 기사 네비게이션 TTS 및 출발 신호)
+      // 1. 실시간 웹소켓 브로드캐스트 (원장·담임 웹 토스트 팝업 + 기사 네비게이션 TTS 및 출발 신호)
       if (this.locationGateway && targetAcademyId) {
         await this.locationGateway.broadcastAllStudentsBoarded({
           academyId: targetAcademyId,
@@ -1237,6 +1383,7 @@ export class TeacherService implements OnModuleInit {
           vehicleName: busName,
           totalCount,
           direction,
+          classNames: boardedClassNames,
         });
       }
 
@@ -1252,7 +1399,7 @@ export class TeacherService implements OnModuleInit {
         await this.notificationRepository.save(noti);
       }
 
-      // 3. 기사 및 원장님(ACADEMY_ADMIN) 푸시 / 채팅 시스템 알림 전송
+      // 3. 기사, 원장님(ACADEMY_ADMIN), 탑승 원아 담당 담임교사 푸시 / TakeMe 알림 전송
       const vehicleWithDriver = await this.vehicleRepository.findOne({
         where: { id: vehicle.id },
         relations: { driverUser: true, academy: { owner: true } }
@@ -1265,15 +1412,21 @@ export class TeacherService implements OnModuleInit {
       if (vehicleWithDriver?.academy?.owner?.id) {
         recipientIds.push(vehicleWithDriver.academy.owner.id);
       }
-      // 해당 학원의 원장님(ACADEMY_ADMIN)에게만 전송 (타 기관 누출 방지)
-      const admins = targetAcademyId
-        ? await this.userRepository.find({
-            where: { role: UserRole.ACADEMY_ADMIN, academyId: targetAcademyId },
-          })
-        : [];
-      for (const admin of admins) {
-        if (admin.id && !recipientIds.includes(admin.id)) {
-          recipientIds.push(admin.id);
+      // 해당 학원의 원장님(ACADEMY_ADMIN) 및 탑승 원아 담당 담임교사에게 전송
+      if (targetAcademyId) {
+        const staffUsers = await this.userRepository.find({
+          where: { academyId: targetAcademyId },
+        });
+        for (const u of staffUsers) {
+          if (!u.id || recipientIds.includes(u.id)) continue;
+          if (u.role === UserRole.ACADEMY_ADMIN) {
+            recipientIds.push(u.id);
+          } else if (
+            u.assignedClass &&
+            boardedClassNames.some(cn => isSameClass(cn, u.assignedClass))
+          ) {
+            recipientIds.push(u.id);
+          }
         }
       }
 
@@ -1647,10 +1800,16 @@ export class TeacherService implements OnModuleInit {
       // 새 운행 시작: 지난 운행의 탑승/하차 표시를 '탑승 전'으로 되돌린다.
       // 단, 끝나지 않은 운행이 있으면(앱 재시작 등) 아직 타고 있는 원아 정보가 지워지지 않게 그대로 둔다.
       // (결석은 결석 신청·당일 처리에서 정하므로 여기서 바꾸지 않는다)
+      const dateString = kstDateString();
       const lastLog = await this.operationLogRepository.findOne({
         where: { vehicle: { id: vehicle.id } },
         order: { id: 'DESC' },
       });
+      // 전날 종료되지 않고 남은 운행 로그가 있으면 자동 마감 처리해 당일 탑승 상태를 정상 초기화한다
+      if (lastLog && !lastLog.endTime && lastLog.dateString !== dateString) {
+        lastLog.endTime = new Date();
+        await this.operationLogRepository.save(lastLog);
+      }
       if (!lastLog || lastLog.endTime) {
         const todayStudents = await this.getTodayStudentsForVehicle(vehicle.id);
         const todayOverrides = await this.getActiveOverridesForToday();
@@ -1682,7 +1841,6 @@ export class TeacherService implements OnModuleInit {
       }
 
       // Create new OperationLog
-      const dateString = kstDateString();
       const log = this.operationLogRepository.create({
         vehicle,
         dateString,
@@ -2238,7 +2396,6 @@ export class TeacherService implements OnModuleInit {
     if (academyId) {
       qb.where('s.academyId = :academyId', { academyId });
     }
-    qb.andWhere('(s.className = :assignedClass OR s.className IS NULL OR s.className = \'\')', { assignedClass });
 
     const allStudents = await qb.getMany();
     const academyVehicles = academyId
@@ -2379,7 +2536,6 @@ export class TeacherService implements OnModuleInit {
       this.studentRepository.createQueryBuilder('s')
         .leftJoinAndSelect('s.assignedVehicle', 'vehicle')
         .where('s.academyId = :academyId', { academyId })
-        .andWhere('(s.className = :assignedClass OR s.className IS NULL OR s.className = \'\')', { assignedClass })
         .getMany(),
     ]);
 
@@ -2627,6 +2783,8 @@ export class TeacherService implements OnModuleInit {
       earlyLeaveCount,
     };
     this.locationGateway.broadcastAttendanceSubmitted(academyId, socketPayload);
+    // 결석/조퇴 제출 시 기사·차량선생님 앱 하원 명단도 실시간 재조회되도록 노선 갱신 브로드캐스트
+    this.locationGateway.broadcastRouteUpdated(academyId);
 
     return {
       success: true,

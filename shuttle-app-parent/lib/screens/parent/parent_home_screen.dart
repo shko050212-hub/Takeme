@@ -907,7 +907,11 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
                         final user = ApiService().currentUser;
                         if (user != null) {
                           final allergiesText = _allergyController.text.trim();
-                          final res = await ApiService().updateChildAllergies(user.email, allergiesText);
+                          final res = await ApiService().updateChildAllergies(
+                            user.email,
+                            allergiesText,
+                            studentId: _childInfo?.id,
+                          );
                           if (res['success'] == true) {
                             if (!mounted) return;
                             setState(() {
