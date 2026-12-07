@@ -41,6 +41,7 @@ class _BoardCommunityScreenState extends State<BoardCommunityScreen> {
       final posts = await ApiService().getBoardPosts(
         academyId: user.academyId,
         search: _searchQuery.isNotEmpty ? _searchQuery : null,
+        postType: 'POST',
       );
       if (mounted) {
         setState(() {

@@ -279,7 +279,7 @@ export default function ClassManager({
       if (c && String(c).trim()) set.add(String(c).trim());
     });
     (students || []).forEach(st => {
-      const cls = st.raw?.['반명'] || st.raw?.['반'] || '';
+      const cls = st.className || st.raw?.['반명'] || st.raw?.['반'] || '';
       if (cls && String(cls).trim() && cls !== '미배정') set.add(String(cls).trim());
     });
     (teachers || []).forEach(t => {
@@ -417,7 +417,7 @@ export default function ClassManager({
   // Effective Unassigned Students (day-filtered)
   const unassignedStudents = useMemo(() => {
     return dayFilteredStudents.filter(st => {
-      const cls = (st.raw?.['반명'] || st.raw?.['반'] || '').trim();
+      const cls = (st.className || st.raw?.['반명'] || st.raw?.['반'] || '').trim();
       return !cls || cls === '미배정' || !allClassNames.includes(cls);
     });
   }, [dayFilteredStudents, allClassNames]);
@@ -474,7 +474,7 @@ export default function ClassManager({
       map[c] = [];
     });
     dayFilteredStudents.forEach(st => {
-      const cls = (st.raw?.['반명'] || st.raw?.['반'] || '').trim();
+      const cls = (st.className || st.raw?.['반명'] || st.raw?.['반'] || '').trim();
       if (cls && map[cls]) {
         map[cls].push(st);
       }
@@ -633,7 +633,15 @@ export default function ClassManager({
             return next;
           });
 
-          // Update teacher assignment
+          // Update teacher assignment (반 이름 변경 시 기존 반 담당 교사 해제 누락 방지)
+          const oldClassTeacher = classTeacherMap[targetClassName];
+          if (oldClassTeacher && String(oldClassTeacher.id) !== String(teacherId || '')) {
+            await fetch(`${API_BASE_URL}/routing/teacher/assign-class`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ teacherId: oldClassTeacher.id, assignedClass: '' })
+            });
+          }
           await handleAssignTeacherToClass(trimmedName, teacherId);
         } else {
           // Name unchanged: just update age, type, teacher
@@ -661,7 +669,7 @@ export default function ClassManager({
   // 2. Delete Class (요일 필터와 무관하게 해당 반 소속 전체 원아를 대상으로 해제)
   const handleDeleteClass = async (classNameToDelete) => {
     const allClassStudents = students.filter(st => {
-      const cls = st.className || st.raw?.['반명'] || st.raw?.['반'] || '';
+      const cls = st.className || st.className || st.raw?.['반명'] || st.raw?.['반'] || '';
       return cls === classNameToDelete;
     });
     const assignedCount = allClassStudents.length;
@@ -791,16 +799,20 @@ export default function ClassManager({
         classToStudentIds[targetCls].push(sId);
       });
 
-      // Execute batch updates
-      const promises = Object.entries(classToStudentIds).map(([targetCls, ids]) => {
-        return fetch(`${API_BASE_URL}/routing/students/assign-class`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ studentIds: ids, className: targetCls })
-        });
-      });
-
-      await Promise.all(promises);
+      // Execute batch updates (HTTP 응답 검증 포함)
+      const responses = await Promise.all(
+        Object.entries(classToStudentIds).map(([targetCls, ids]) =>
+          fetch(`${API_BASE_URL}/routing/students/assign-class`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ studentIds: ids, className: targetCls })
+          })
+        )
+      );
+      const failedRes = responses.find(r => !r.ok);
+      if (failedRes) {
+        throw new Error(`반 배정 저장 실패 (HTTP ${failedRes.status})`);
+      }
 
       // Commit to parent students state
       setStudents(effectiveStudents.map(st => {

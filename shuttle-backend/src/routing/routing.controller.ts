@@ -1,4 +1,4 @@
-import { Controller, Post, Body, Get, Param, Query, Res, Delete, Headers, Put, UseGuards, Req, BadRequestException, SetMetadata } from '@nestjs/common';
+import { Controller, Post, Body, Get, Param, Query, Res, Delete, Headers, Put, UseGuards, Req, BadRequestException, ForbiddenException, SetMetadata } from '@nestjs/common';
 import type { Response } from 'express';
 import { RoutingService } from './routing.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -9,6 +9,13 @@ import type { JwtPayload } from '../auth/auth-user.decorator';
 @UseGuards(JwtAuthGuard)
 export class RoutingController {
   constructor(private readonly routingService: RoutingService) {}
+
+  private assertAdminRole(req?: any) {
+    const role = String(req?.user?.role || '').toUpperCase();
+    if (!['SUPER_ADMIN', 'ACADEMY_ADMIN', 'ADMIN', 'DESK_STAFF'].includes(role)) {
+      throw new ForbiddenException('기관 관리자 또는 데스크 직원만 실행할 수 있습니다.');
+    }
+  }
 
   private resolveAcademyContext(
     req?: any,
@@ -93,22 +100,26 @@ export class RoutingController {
   }
 
   @Post('approve-student')
-  async approveStudent(@Body() body: { studentId: number }) {
+  async approveStudent(@Req() req: any, @Body() body: { studentId: number }) {
+    this.assertAdminRole(req);
     return this.routingService.approveStudent(body.studentId);
   }
 
   @Post('revoke-student')
-  async revokeStudent(@Body() body: { studentId: number }) {
+  async revokeStudent(@Req() req: any, @Body() body: { studentId: number }) {
+    this.assertAdminRole(req);
     return this.routingService.revokeStudent(body.studentId);
   }
 
   @Post('approve-staff')
-  async approveStaff(@Body() body: { vehicleId: number, role: 'DRIVER' | 'TEACHER' | 'SHUTTLE_TEACHER' }) {
+  async approveStaff(@Req() req: any, @Body() body: { vehicleId: number, role: 'DRIVER' | 'TEACHER' | 'SHUTTLE_TEACHER' }) {
+    this.assertAdminRole(req);
     return this.routingService.approveStaff(body.vehicleId, body.role);
   }
 
   @Post('revoke-staff')
-  async revokeStaff(@Body() body: { vehicleId: number, role: 'DRIVER' | 'TEACHER' | 'SHUTTLE_TEACHER' }) {
+  async revokeStaff(@Req() req: any, @Body() body: { vehicleId: number, role: 'DRIVER' | 'TEACHER' | 'SHUTTLE_TEACHER' }) {
+    this.assertAdminRole(req);
     return this.routingService.revokeStaff(body.vehicleId, body.role);
   }
 
@@ -119,12 +130,14 @@ export class RoutingController {
     @Headers('x-academy-id') academyIdHeader?: string,
     @Headers('x-user-id') userIdHeader?: string,
   ) {
+    this.assertAdminRole(req);
     const { academyId, userId } = this.resolveAcademyContext(req, body?.academyId || academyIdHeader, userIdHeader);
     return this.routingService.approveTeacher(Number(body.teacherId), academyId, userId);
   }
 
   @Post('revoke-teacher')
-  async revokeTeacher(@Body() body: { teacherId: number }) {
+  async revokeTeacher(@Req() req: any, @Body() body: { teacherId: number }) {
+    this.assertAdminRole(req);
     return this.routingService.revokeTeacher(Number(body.teacherId));
   }
 
@@ -144,6 +157,7 @@ export class RoutingController {
     @Headers('x-academy-id') academyIdHeader?: string,
     @Headers('x-user-id') userIdHeader?: string,
   ) {
+    this.assertAdminRole(req);
     const { academyId, userId } = this.resolveAcademyContext(req, body?.academyId || academyIdHeader, userIdHeader);
     return this.routingService.preRegisterStaff(body, academyId, userId);
   }
@@ -155,6 +169,7 @@ export class RoutingController {
     @Headers('x-academy-id') academyIdHeader?: string,
     @Headers('x-user-id') userIdHeader?: string,
   ) {
+    this.assertAdminRole(req);
     const { academyId, userId } = this.resolveAcademyContext(req, body.academyId || academyIdHeader, userIdHeader);
     return this.routingService.setupAcademy(body, academyId, userId);
   }
@@ -166,6 +181,7 @@ export class RoutingController {
     @Headers('x-academy-id') academyIdHeader?: string,
     @Headers('x-user-id') userIdHeader?: string,
   ) {
+    this.assertAdminRole(req);
     const { academyId, userId } = this.resolveAcademyContext(req, body?.academyId || academyIdHeader, userIdHeader);
     return this.routingService.updateAcademyRadius(Number(body?.operatingRadiusKm), academyId, userId);
   }
@@ -217,6 +233,7 @@ export class RoutingController {
     @Headers('x-user-id') userIdHeader?: string,
     @Body('academyId') academyIdBody?: number,
   ) {
+    this.assertAdminRole(req);
     const { academyId, userId } = this.resolveAcademyContext(req, academyIdBody || academyIdHeader, userIdHeader);
     return this.routingService.deleteAcademy(academyId, userId);
   }
@@ -228,6 +245,7 @@ export class RoutingController {
     @Headers('x-academy-id') academyIdHeader?: string,
     @Headers('x-user-id') userIdHeader?: string,
   ) {
+    this.assertAdminRole(req);
     const { academyId, userId } = this.resolveAcademyContext(req, body.academyId || academyIdHeader, userIdHeader);
     return this.routingService.initializeZones(body.vehicles, body.parsedData, academyId, userId);
   }
@@ -679,7 +697,8 @@ export class RoutingController {
   }
 
   @Post('teacher/assign-class')
-  async assignTeacherClass(@Body() body: { teacherId: number; assignedClass: string }) {
+  async assignTeacherClass(@Req() req: any, @Body() body: { teacherId: number; assignedClass: string }) {
+    this.assertAdminRole(req);
     return this.routingService.assignTeacherClass(Number(body.teacherId), body.assignedClass);
   }
 
@@ -689,12 +708,14 @@ export class RoutingController {
   }
 
   @Post('unlock-user')
-  async unlockUser(@Body() body: { userId?: number; email?: string }) {
+  async unlockUser(@Req() req: any, @Body() body: { userId?: number; email?: string }) {
+    this.assertAdminRole(req);
     return this.routingService.unlockUser(body.userId ? Number(body.userId) : undefined, body.email);
   }
 
   @Get('audit-logs')
-  async getAuditLogs(@Query('limit') limit?: string) {
+  async getAuditLogs(@Req() req: any, @Query('limit') limit?: string) {
+    this.assertAdminRole(req);
     const take = Math.min(parseInt(limit || '50', 10), 100);
     return this.routingService.getAuditLogs(take);
   }
@@ -735,6 +756,7 @@ export class RoutingController {
 
   @Delete('documents/:id')
   async deleteDocument(@Param('id') id: string, @Req() req: any) {
+    this.assertAdminRole(req);
     this.resolveAcademyContext(req);
     return this.routingService.deleteDocument(id);
   }
@@ -768,7 +790,9 @@ export class RoutingController {
   }
 
   @Post('students/reset-absent')
-  async resetAllAbsentStudents() {
-    return this.routingService.resetAllAbsentStudents();
+  async resetAllAbsentStudents(@Req() req: any, @Headers('x-academy-id') academyIdHeader?: string) {
+    this.assertAdminRole(req);
+    const { academyId } = this.resolveAcademyContext(req, academyIdHeader);
+    return this.routingService.resetAllAbsentStudents(academyId);
   }
 }

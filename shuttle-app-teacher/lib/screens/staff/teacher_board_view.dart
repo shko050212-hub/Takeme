@@ -1013,8 +1013,10 @@ class _TeacherBoardViewState extends State<TeacherBoardView> with AutomaticKeepA
                         const SizedBox(width: 4),
                         Expanded(
                           child: GestureDetector(
-                            onTap: () => setModalState(() => selectedCategory = 'POST'),
-                            child: Container(
+                            onTap: isIndividual ? null : () => setModalState(() => selectedCategory = 'POST'),
+                            child: Opacity(
+                              opacity: isIndividual ? 0.45 : 1.0,
+                              child: Container(
                               padding: const EdgeInsets.symmetric(vertical: 10),
                               decoration: BoxDecoration(
                                 color: selectedCategory == 'POST' ? const Color(0xFF2563EB) : Colors.transparent,
@@ -1043,6 +1045,7 @@ class _TeacherBoardViewState extends State<TeacherBoardView> with AutomaticKeepA
                                   ),
                                 ],
                               ),
+                            ),
                             ),
                           ),
                         ),

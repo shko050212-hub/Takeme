@@ -641,11 +641,17 @@ export default function MessagePanel({ currentUser, selectedAcademyId, socket, i
   useEffect(() => {
     if (!activeRoom) return;
 
-    if (socket) {
-      socket.emit('joinChatRoom', { roomId: activeRoom.id });
-      if (myUser?.id) {
-        socket.emit('markAsRead', { roomId: activeRoom.id, userId: myUser.id });
+    const joinCurrentRoom = () => {
+      if (socket && activeRoom?.id) {
+        socket.emit('joinChatRoom', { roomId: activeRoom.id });
+        if (myUser?.id) {
+          socket.emit('markAsRead', { roomId: activeRoom.id, userId: myUser.id });
+        }
       }
+    };
+    joinCurrentRoom();
+    if (socket) {
+      socket.on('connect', joinCurrentRoom);
     }
 
     // 채팅방 진입/전환 시 위에서 스크롤되어 내려오지 않고 즉시 최하단(최근 대화)부터 보이도록 설정
@@ -662,11 +668,14 @@ export default function MessagePanel({ currentUser, selectedAcademyId, socket, i
     fetchMessages(activeRoom.id);
 
     return () => {
-      if (socket && activeRoom) {
-        socket.emit('leaveChatRoom', { roomId: activeRoom.id });
+      if (socket) {
+        socket.off('connect', joinCurrentRoom);
+        if (activeRoom) {
+          socket.emit('leaveChatRoom', { roomId: activeRoom.id });
+        }
       }
     };
-  }, [activeRoom?.id]);
+  }, [activeRoom?.id, socket]);
 
   // DOM 업데이트 직후 페인트 전에 스크롤을 최하단으로 즉시 고정 (위에서 내려오는 현상 제거)
   useLayoutEffect(() => {

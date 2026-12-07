@@ -584,7 +584,7 @@ export default function BoardViewer({
         });
         if (res.ok) {
           const data = await res.json();
-          if (Array.isArray(data) && data.length > 0) {
+          if (Array.isArray(data)) {
             const serverPhotos = data.map(item => ({
               id: item.id,
               name: item.filename || '활동_사진.jpg',
@@ -1033,15 +1033,19 @@ export default function BoardViewer({
 
     if (editingPost) {
       // Edit mode
+      const prevPosts = posts;
+      const nextVis = editingPost.visibility === 'INDIVIDUAL' ? 'INDIVIDUAL' : postForm.visibility;
+      const nextPostType = nextVis === 'INDIVIDUAL' ? 'NOTICE' : (postForm.postType === 'NOTICE' ? 'NOTICE' : 'POST');
+      const nextTargetClass = (nextVis === 'CLASS' || nextVis === 'INDIVIDUAL') ? (postForm.targetClass || editingPost.targetClass) : null;
       const updated = posts.map(p => {
         if (p.id !== editingPost.id) return p;
         return {
           ...p,
           title: postForm.title.trim(),
           content: postForm.content.trim(),
-          postType: postForm.postType,
-          visibility: postForm.visibility,
-          targetClass: postForm.visibility === 'CLASS' ? postForm.targetClass : null,
+          postType: nextPostType,
+          visibility: nextVis,
+          targetClass: nextTargetClass,
           imageUrl: primaryImageUrl,
           images: formImages,
           authorName: postForm.authorName || '관리자'
@@ -1056,21 +1060,28 @@ export default function BoardViewer({
         const headers = { 'Content-Type': 'application/json' };
         if (token) headers['Authorization'] = `Bearer ${token}`;
 
-        await fetch(`${API_BASE_URL}/routing/board/posts/${editingPost.id}`, {
+        const res = await fetch(`${API_BASE_URL}/routing/board/posts/${editingPost.id}`, {
           method: 'PUT',
           headers,
           body: JSON.stringify({
             title: postForm.title.trim(),
             content: postForm.content.trim(),
-            postType: postForm.postType === 'NOTICE' ? 'NOTICE' : 'POST',
-            visibility: editingPost.visibility === 'INDIVIDUAL' ? 'INDIVIDUAL' : postForm.visibility,
-            targetClass: (postForm.visibility === 'CLASS' || editingPost.visibility === 'INDIVIDUAL') ? (postForm.targetClass || editingPost.targetClass) : null,
+            postType: nextPostType,
+            visibility: nextVis,
+            targetClass: nextTargetClass,
             imageUrl: primaryImageUrl,
             images: formImages,
           })
         });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          savePostsLocal(prevPosts);
+          alert(errData.message || '게시글 수정 권한이 없거나 서버 오류가 발생했습니다.');
+        }
       } catch (e) {
-        console.warn('Update API failed, saved locally', e);
+        console.warn('Update API failed, reverting', e);
+        savePostsLocal(prevPosts);
+        alert('네트워크 오류로 게시글을 수정하지 못했습니다.');
       }
     } else {
       // Create mode
@@ -1134,7 +1145,7 @@ export default function BoardViewer({
     setPostForm({
       title: '',
       content: '',
-      postType: initialPostType || '',
+      postType: normalizedInitialPostType,
       visibility: isTeacher ? 'CLASS' : 'ALL',
       targetClass: (isTeacher && teacherClass) ? teacherClass : (availableClasses[0] || '햇살반'),
       imageUrl: PRESET_PHOTOS[0].url,
@@ -1148,9 +1159,12 @@ export default function BoardViewer({
   const canEditPost = (post) => {
     if (isAdmin) return true;
     if (isTeacher) {
-      if (post.authorName && post.authorName.includes(currentUser.name)) return true;
-      if (post.targetClass && post.targetClass.trim() === teacherClass.trim()) return true;
-      if (post.authorRole === 'TEACHER' && post.targetClass === teacherClass) return true;
+      if (post.authorUserId && currentUser?.id) {
+        return Number(post.authorUserId) === Number(currentUser.id);
+      }
+      if (!post.authorUserId && post.authorRole !== 'ADMIN' && post.authorName && currentUser?.name && post.authorName.includes(currentUser.name)) {
+        return true;
+      }
     }
     return false;
   };
@@ -1305,7 +1319,7 @@ export default function BoardViewer({
               setPostForm({
                 title: '',
                 content: '',
-                postType: initialPostType || '',
+                postType: normalizedInitialPostType,
                 visibility: isTeacher ? 'CLASS' : (selectedClass !== 'ALL' && selectedClass !== 'PUBLIC_ONLY' ? 'CLASS' : 'ALL'),
                 targetClass: (isTeacher && teacherClass) ? teacherClass : (selectedClass !== 'ALL' && selectedClass !== 'PUBLIC_ONLY' ? selectedClass : (availableClasses[0] || '햇살반')),
                 imageUrl: PRESET_PHOTOS[0].url,
@@ -1488,7 +1502,11 @@ export default function BoardViewer({
                         }`}>
                           <span>{post.postType === 'NOTICE' ? '📢 알림장' : '📝 게시물'}</span>
                         </span>
-                        {isClassSpecific ? (
+                        {post.visibility === 'INDIVIDUAL' ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-black px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-300">
+                            <span>1:1 개별 알림장{post.targetStudentName ? ` (${post.targetStudentName})` : ''}</span>
+                          </span>
+                        ) : isClassSpecific ? (
                           <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
                             <span>{post.targetClass} 전용</span>
                           </span>

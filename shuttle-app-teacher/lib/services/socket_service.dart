@@ -15,10 +15,11 @@ class SocketService {
 
   /// 현재 사용자가 보고 있는 채팅방 ID (해당 방 메시지는 푸시 배너를 띄우지 않고 대화창에 실시간 표시)
   int? activeChatRoomId;
+  int? _joinedVehicleId;
 
   // 이벤트 콜백 관리 리스트 (덮어쓰기로 인한 소멸 방지)
   final List<Function(Map<String, dynamic>)> _notificationCallbacks = [];
-  final List<Function(Map<String, dynamic>)> _roomUpdatedCallbacks = [];
+  final Map<String, Function(Map<String, dynamic>)> _roomUpdatedCallbacks = {};
   final List<Function(Map<String, dynamic>)> _receiveMessageCallbacks = [];
   final List<Function(Map<String, dynamic>)> _messagesReadCallbacks = [];
   final List<Function(Map<String, dynamic>)> _locationUpdatedCallbacks = [];
@@ -56,6 +57,12 @@ class SocketService {
     _socket!.onConnect((_) {
       debugPrint('[Socket] Connected: ${_socket!.id}');
       joinAcademyRoom();
+      if (_joinedVehicleId != null) {
+        _socket?.emit('joinVehicleRoom', {'vehicleId': _joinedVehicleId});
+      }
+      if (activeChatRoomId != null) {
+        _socket?.emit('joinChatRoom', {'roomId': activeChatRoomId});
+      }
     });
 
     _socket!.onDisconnect((_) {
@@ -107,7 +114,7 @@ class SocketService {
     _socket!.on('roomUpdated', (data) {
       debugPrint('[Socket] roomUpdated: $data');
       final map = data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
-      for (final cb in List.from(_roomUpdatedCallbacks)) {
+      for (final cb in List.from(_roomUpdatedCallbacks.values)) {
         try {
           cb(map);
         } catch (e) {
@@ -224,7 +231,7 @@ class SocketService {
     _socket!.on('allStudentsBoarded', (data) {
       debugPrint('[Socket] allStudentsBoarded: $data');
       final map = data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
-      final busNumber = map['busNumber']?.toString() ?? '통학버스';
+      final busNumber = (map['busNumber'] ?? map['vehicleName'])?.toString() ?? '통학버스';
       final msg = map['message']?.toString() ?? '$busNumber 전체 원아가 탑승 완료했습니다.';
       PushNotificationService().showNotification(
         title: '$busNumber 전원 탑승 완료',
@@ -269,10 +276,12 @@ class SocketService {
   }
 
   void joinVehicleRoom(int vehicleId) {
+    _joinedVehicleId = vehicleId;
     _socket?.emit('joinVehicleRoom', {'vehicleId': vehicleId});
   }
 
   void leaveVehicleRoom(int vehicleId) {
+    if (_joinedVehicleId == vehicleId) _joinedVehicleId = null;
     _socket?.emit('leaveVehicleRoom', {'vehicleId': vehicleId});
   }
 
@@ -308,11 +317,18 @@ class SocketService {
   }
 
   void onNotificationReceived(Function(Map<String, dynamic> data) callback) {
-    _notificationCallbacks.add(callback);
+    if (!_notificationCallbacks.contains(callback)) {
+      _notificationCallbacks.add(callback);
+    }
+  }
+
+  void offNotificationReceived(Function(Map<String, dynamic> data) callback) {
+    _notificationCallbacks.remove(callback);
   }
 
   void onRoomUpdated(Function(Map<String, dynamic> data) callback, {String? key}) {
-    _roomUpdatedCallbacks.add(callback);
+    final k = (key != null && key.isNotEmpty) ? key : 'cb_${callback.hashCode}';
+    _roomUpdatedCallbacks[k] = callback;
   }
 
   void onReceiveMessage(Function(Map<String, dynamic> data) callback) {
@@ -406,11 +422,16 @@ class SocketService {
   }
 
   void offRoomUpdated([String? key]) {
-    _roomUpdatedCallbacks.clear();
+    if (key != null && key.isNotEmpty) {
+      _roomUpdatedCallbacks.remove(key);
+    } else {
+      _roomUpdatedCallbacks.clear();
+    }
   }
 
   void disconnect() {
     activeChatRoomId = null;
+    _joinedVehicleId = null;
     _notificationCallbacks.clear();
     _roomUpdatedCallbacks.clear();
     _receiveMessageCallbacks.clear();

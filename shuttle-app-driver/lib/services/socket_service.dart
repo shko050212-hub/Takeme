@@ -89,12 +89,12 @@ class SocketService {
 
   void _flushOfflineLocations() {
     if (!isConnected || _offlineLocationQueue.isEmpty) return;
-    final batch = List<Map<String, dynamic>>.from(_offlineLocationQueue);
+    // 재연결 시 과거 좌표 수백 건 폭주/순간이동을 막기 위해 가장 최신 위치 1건만 전송
+    final latest = _offlineLocationQueue.last;
+    final dropped = _offlineLocationQueue.length - 1;
     _offlineLocationQueue.clear();
-    for (final payload in batch) {
-      _socket?.emit('driverLocationUpdate', payload);
-    }
-    debugPrint('[socket] flushed ${batch.length} queued offline locations');
+    _socket?.emit('driverLocationUpdate', latest);
+    debugPrint('[socket] flushed latest offline location (skipped $dropped stale points)');
   }
 
   void joinVehicleRoom(int vehicleId) {
@@ -320,5 +320,9 @@ class SocketService {
   void disconnect() {
     _socket?.disconnect();
     _socket = null;
+    _joinedVehicleId = null;
+    _currentToken = null;
+    _everConnected = false;
+    _offlineLocationQueue.clear();
   }
 }

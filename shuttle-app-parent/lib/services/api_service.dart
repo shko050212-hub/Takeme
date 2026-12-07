@@ -763,6 +763,8 @@ class ApiService {
     required String targetDate,
     required String overrideType,
     required String reason,
+    int? studentId,
+    String? endDate,
   }) async {
     final url = Uri.parse('${AppConfig.apiHost}/parent/override');
     final res = await postWithAuth(url, jsonEncode({
@@ -770,6 +772,8 @@ class ApiService {
         'targetDate': targetDate,
         'overrideType': overrideType,
         'reason': reason,
+        if (studentId != null) 'studentId': studentId,
+        if (endDate != null && endDate.isNotEmpty) 'endDate': endDate,
       }));
     final data = _decodeBody(res);
     return {'success': res.statusCode == 200 || res.statusCode == 201, 'message': data['message']};
@@ -902,11 +906,12 @@ class ApiService {
   }
 
   // ==================== BOARD APIs ====================
-  Future<List<Map<String, dynamic>>> getBoardPosts({int? academyId, String? search}) async {
+  Future<List<Map<String, dynamic>>> getBoardPosts({int? academyId, String? search, String? postType}) async {
     try {
       final qp = <String, String>{};
       if (academyId != null) qp['academyId'] = academyId.toString();
       if (search != null && search.isNotEmpty) qp['search'] = search;
+      if (postType != null && postType.isNotEmpty) qp['postType'] = postType;
       final uri = Uri.parse('${AppConfig.apiHost}/routing/board/posts').replace(queryParameters: qp.isEmpty ? null : qp);
       final res = await getWithAuth(uri);
       if (res.statusCode == 200) {

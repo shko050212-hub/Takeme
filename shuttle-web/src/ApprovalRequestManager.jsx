@@ -78,7 +78,7 @@ export default function ApprovalRequestManager({
       socket.off('changeRequestDecided', handleDecided);
       socket.off('changeRequestCancelled', handleCancelled);
     };
-  }, [socket]);
+  }, [socket, selectedAcademyId]);
 
   const handleApprove = async req => {
     if (!window.confirm(`[${req.studentName}] 원아의 ${req.typeKr} 신청을 승인하시겠습니까?\n승인 시 당일 운행 명단 및 캘린더에 즉시 반영됩니다.`)) {

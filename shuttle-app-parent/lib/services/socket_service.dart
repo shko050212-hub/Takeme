@@ -11,6 +11,8 @@ class SocketService {
 
   io_client.Socket? _socket;
   final List<Function(Map<String, dynamic>)> _notificationCallbacks = [];
+  int? _joinedVehicleId;
+  final Set<int> _joinedChatRooms = {};
   bool get isConnected => _socket?.connected ?? false;
 
   void connect(String? token) {
@@ -29,6 +31,12 @@ class SocketService {
     _attachRoomUpdated();
     _socket!.onConnect((_) {
       debugPrint('Socket connected: ${_socket!.id}');
+      if (_joinedVehicleId != null) {
+        _socket?.emit('joinVehicleRoom', {'vehicleId': _joinedVehicleId});
+      }
+      for (final rId in _joinedChatRooms) {
+        _socket?.emit('joinChatRoom', {'roomId': rId});
+      }
     });
 
     _socket!.off('notificationReceived');
@@ -63,10 +71,12 @@ class SocketService {
   }
 
   void joinVehicleRoom(int vehicleId) {
+    _joinedVehicleId = vehicleId;
     _socket?.emit('joinVehicleRoom', {'vehicleId': vehicleId});
   }
 
   void leaveVehicleRoom(int vehicleId) {
+    if (_joinedVehicleId == vehicleId) _joinedVehicleId = null;
     _socket?.emit('leaveVehicleRoom', {'vehicleId': vehicleId});
   }
 
@@ -185,10 +195,12 @@ class SocketService {
   }
 
   void joinChatRoom(int roomId) {
+    _joinedChatRooms.add(roomId);
     _socket?.emit('joinChatRoom', {'roomId': roomId});
   }
 
   void leaveChatRoom(int roomId) {
+    _joinedChatRooms.remove(roomId);
     _socket?.emit('leaveChatRoom', {'roomId': roomId});
   }
 

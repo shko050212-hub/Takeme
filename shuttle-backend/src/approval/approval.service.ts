@@ -309,6 +309,8 @@ export class ApprovalService {
     studentId: number;
     type: ChangeRequestType;
     targetDate?: string;
+    startDate?: string;
+    endDate?: string;
     targetTime?: string;
     direction?: string;
     reason?: string;
@@ -441,8 +443,8 @@ export class ApprovalService {
       targetVehicle: targetVehicle || undefined,
       isCapacityExceeded,
       academy: academy || undefined,
-      startDate: targetDate,
-      endDate: targetDate,
+      startDate: data.startDate || targetDate,
+      endDate: data.endDate || targetDate,
     });
 
     const saved = await this.approvalRepo.save(req);
@@ -459,17 +461,7 @@ export class ApprovalService {
     });
     await this.notificationRepo.save(noti);
 
-    const notiCategory = type === ChangeRequestType.ABSENCE ? 'ABSENT' : type === ChangeRequestType.ONE_TIME_BOARDING ? 'SHUTTLE_REQUEST' : type === ChangeRequestType.PICKUP || type === ChangeRequestType.INDIVIDUAL_DISMISSAL ? 'PICKUP' : 'GENERAL';
-    // 신청 접수 알림: 공지사항 채널이 아니라 처리할 관리자와(결석이면) 그 원아의 담임·차량 관계자에게만 개인 알림
-    void notiCategory;
-    this.chatService?.notifyStudentRelated(
-      student.id,
-      `[신청 접수] ${student.adminDisplayName || student.name} ${typeKr} 신청`,
-      `${student.adminDisplayName || student.name} 원아의 ${typeKr} 신청이 접수되었습니다. (적용일: ${targetDate})`,
-      type === ChangeRequestType.ABSENCE ? ['ADMIN', 'HOMEROOM', 'VEHICLE'] : ['ADMIN'],
-      { type: 'change_request', excludeUserIds: [callingUser?.id].filter(Boolean) as number[] },
-    );
-
+    // 중복 알림 방지: 아래 통합 알림 발송(관리자 + 담임/차량교사)에서 1회만 전송
     // 소켓 브로드캐스트 (해당 유치원 관리자 방, 교직원 방, 배정 차량 방)
     if (this.locationGateway) {
       this.locationGateway.broadcastChangeRequestCreated(academyId, {
@@ -519,7 +511,9 @@ export class ApprovalService {
       }
       Promise.all([
         this.userRepo.find({ where: whereConditions }),
-        isShuttleRequest ? this.getVehicleStaffIds([targetVehicle?.id, student.assignedVehicle?.id, student.assignedDepartureVehicle?.id]) : Promise.resolve([] as number[]),
+        (isShuttleRequest || type === ChangeRequestType.ABSENCE)
+          ? this.getVehicleStaffIds([targetVehicle?.id, student.assignedVehicle?.id, student.assignedDepartureVehicle?.id])
+          : Promise.resolve([] as number[]),
       ]).then(([users, vehicleStaffIds]) => {
         const ids = Array.from(new Set([...users.map((u) => u.id), ...vehicleStaffIds])).filter(id => id !== callingUser?.id);
         if (ids.length > 0) {
@@ -623,11 +617,28 @@ export class ApprovalService {
 
     const allRequests = await qb.getMany();
 
-    // 담당 반 필터링
+    // 담당 반 또는 차량교사 담당 차량 기준 필터링
+    let shuttleVehicleId: number | null = null;
+    if (!assignedClass && callingUser.role === UserRole.SHUTTLE_TEACHER) {
+      const assignedVeh = await this.vehicleRepo.findOne({
+        where: { teacherUser: { id: callingUser.id } },
+      });
+      shuttleVehicleId = assignedVeh?.id ?? null;
+    }
+
     const classRequests = allRequests.filter(r => {
-      if (!assignedClass) return false;
-      const sClass = getStudentClassName(r.student);
-      return isSameClass(sClass, assignedClass);
+      if (assignedClass) {
+        const sClass = getStudentClassName(r.student);
+        return isSameClass(sClass, assignedClass);
+      }
+      if (shuttleVehicleId) {
+        return (
+          Number(r.targetVehicle?.id) === shuttleVehicleId ||
+          Number(r.student?.assignedVehicle?.id) === shuttleVehicleId ||
+          Number(r.student?.assignedDepartureVehicle?.id) === shuttleVehicleId
+        );
+      }
+      return false;
     });
 
     const summary = {
@@ -666,7 +677,9 @@ export class ApprovalService {
       throw new ForbiddenException('기관 관리자 또는 데스크 직원만 신청함을 조회할 수 있습니다.');
     }
 
-    const academyId = targetAcademyId || callingUser.academyId;
+    const academyId = callingUser.role === UserRole.SUPER_ADMIN
+      ? (targetAcademyId || callingUser.academyId)
+      : callingUser.academyId;
     const qb = this.approvalRepo.createQueryBuilder('req')
       .leftJoinAndSelect('req.student', 'student')
       .leftJoinAndSelect('student.assignedVehicle', 'assignedVehicle')
@@ -1077,7 +1090,9 @@ export class ApprovalService {
 
     const targetDate = req.targetDate || req.startDate || kstDateString();
     const student = req.student;
-    const academyId = targetAcademyId || callingUser.academyId;
+    const academyId = callingUser.role === UserRole.SUPER_ADMIN
+      ? (targetAcademyId || callingUser.academyId)
+      : callingUser.academyId;
 
     req.status = decision;
     req.processedBy = callingUser;
@@ -1557,7 +1572,9 @@ export class ApprovalService {
       }
     }
 
-    const academyId = data.academyId || (callingUser.role === UserRole.SUPER_ADMIN ? undefined : callingUser.academyId);
+    const academyId = callingUser.role === UserRole.SUPER_ADMIN
+      ? (data.academyId || callingUser.academyId)
+      : callingUser.academyId;
     if (!academyId) {
       throw new BadRequestException('일정을 등록할 대상 기관(academyId)이 지정되지 않았습니다.');
     }
@@ -1682,6 +1699,13 @@ export class ApprovalService {
       if (!isMyChild) {
         throw new ForbiddenException('본인의 자녀에 대해서만 통학 변동을 신청할 수 있습니다.');
       }
+    } else if (
+      callingUser.role !== UserRole.SUPER_ADMIN &&
+      callingUser.academyId &&
+      student.academy?.id &&
+      Number(callingUser.academyId) !== Number(student.academy.id)
+    ) {
+      throw new ForbiddenException('타 기관 원아의 출결 변동은 등록할 수 없습니다.');
     }
 
     const ovType = data.overrideType || OverrideType.ABSENCE;
@@ -1725,6 +1749,11 @@ export class ApprovalService {
       console.error('[createCalendarAbsence] Notification dispatch error:', notiErr);
     }
 
+    const academyId = student.academy?.id || callingUser.academyId;
+    if (this.locationGateway && academyId) {
+      this.locationGateway.broadcastRouteUpdated(academyId);
+    }
+
     return { success: true, override: saved };
   }
 
@@ -1734,7 +1763,7 @@ export class ApprovalService {
   async deleteCalendarAbsence(callingUser: User, overrideId: number) {
     const override = await this.overrideRepo.findOne({
       where: { id: overrideId },
-      relations: { student: { parentUser: true, studentUser: true } },
+      relations: { student: { parentUser: true, studentUser: true, academy: true } },
     });
     if (!override) throw new NotFoundException('결석 내역을 찾을 수 없습니다.');
 
@@ -1746,9 +1775,20 @@ export class ApprovalService {
       if (!isMyChild) {
         throw new ForbiddenException('본인의 자녀 결석만 취소할 수 있습니다.');
       }
+    } else if (
+      callingUser.role !== UserRole.SUPER_ADMIN &&
+      callingUser.academyId &&
+      override.student?.academy?.id &&
+      Number(callingUser.academyId) !== Number(override.student.academy.id)
+    ) {
+      throw new ForbiddenException('타 기관 원아의 결석 내역은 취소할 수 없습니다.');
     }
 
+    const deletedAcademyId = override.student?.academy?.id || callingUser.academyId;
     await this.overrideRepo.remove(override);
+    if (this.locationGateway && deletedAcademyId) {
+      this.locationGateway.broadcastRouteUpdated(deletedAcademyId);
+    }
     return { success: true, message: '결석 처리가 취소되었습니다.' };
   }
 

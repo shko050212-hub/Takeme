@@ -1723,6 +1723,7 @@ export class ChatService implements OnModuleInit {
       locationType: (data as any).locationType || 'PIN',
       rideType,
       requestDate: targetRequestDate || data.requestDate || kstDateString(),
+      direction: RequestDirection.AFTERNOON,
       note: data.note || (rideType === 'TODAY_ONLY' ? '오늘 하루 하원 셔틀 탑승 희망 (익일 자동 픽업 원복)' : '정규 셔틀 탑승 및 구역 편입 희망'),
       status: 'PENDING',
       requestId: undefined as number | undefined,
@@ -2529,24 +2530,21 @@ export class ChatService implements OnModuleInit {
    */
   async syncPaymentRequestDecision(requestId: number, decision: 'APPROVED' | 'REJECTED' | 'CANCELLED' | ApprovalStatus, deciderName: string) {
     try {
-      const messages = await this.messageRepo.find({
-        where: { type: 'PAYMENT_REQUEST' },
-        order: { id: 'DESC' },
-        take: 100,
-        relations: { room: true },
-      });
+      const reqIdStr = String(Number(requestId));
+      const targetMsgs = await this.messageRepo
+        .createQueryBuilder('m')
+        .leftJoinAndSelect('m.room', 'room')
+        .where('m.type = :t', { t: 'PAYMENT_REQUEST' })
+        .andWhere(
+          "(m.payload->>'requestId' = :reqId OR m.payload->>'approvalRequestId' = :reqId)",
+          { reqId: reqIdStr },
+        )
+        .getMany();
       const normDecision: 'APPROVED' | 'REJECTED' | 'CANCELLED' = String(decision).toUpperCase().includes('APPROV')
         ? 'APPROVED'
         : String(decision).toUpperCase().includes('CANCEL')
         ? 'CANCELLED'
         : 'REJECTED';
-      const targetMsgs = messages.filter((m) => {
-        let p = m.payload;
-        if (typeof p === 'string') {
-          try { p = JSON.parse(p); } catch (_) {}
-        }
-        return p && (Number(p.requestId) === Number(requestId) || Number(p.approvalRequestId) === Number(requestId));
-      });
       for (const targetMsg of targetMsgs) {
         let currentPayload = targetMsg.payload;
         if (typeof currentPayload === 'string') {
@@ -2710,21 +2708,27 @@ export class ChatService implements OnModuleInit {
     message.payload = payload;
     await this.messageRepo.save(message);
 
-    // 승인 시 캘린더 등록 (STAFF_LEAVE)
-    if (decision === 'APPROVED') {
+    // 승인 시 캘린더 등록 (STAFF_LEAVE) + 실시간 캘린더 갱신 브로드캐스트
+    if (decision === 'APPROVED' && payload.startDate) {
       try {
         const academyId = message.room?.academyId || decider.academyId;
         const academy = academyId ? await this.academyRepo.findOne({ where: { id: academyId } }) : null;
+        const applicantName = payload.applicantName || message.sender?.name || '교직원';
+        const applicantRole = payload.applicantRole || message.sender?.role || 'STAFF';
+        const leaveType = payload.leaveType || '휴가';
         const holiday = this.holidayRepo.create({
           type: 'STAFF_LEAVE' as any,
-          title: `${payload.applicantName} (${payload.applicantRole}) ${payload.leaveType}`,
+          title: `${applicantName} (${applicantRole}) ${leaveType}`,
           startDate: payload.startDate,
-          endDate: payload.endDate,
-          targetClass: payload.applicantRole,
-          reason: payload.reason || `${payload.applicantName} 휴가`,
+          endDate: payload.endDate || payload.startDate,
+          targetClass: applicantRole,
+          reason: payload.reason || `${applicantName} 휴가`,
           academy: academy || undefined,
         });
         await this.holidayRepo.save(holiday);
+        if (academyId) {
+          this.locationGateway?.broadcastRouteUpdated(academyId);
+        }
       } catch (calErr) {
         console.warn('[decideLeaveRequest] calendar save error:', calErr);
       }

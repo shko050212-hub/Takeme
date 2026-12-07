@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import L from 'leaflet';
-import { MapContainer, TileLayer, Marker, Popup, Polyline } from './map/MapKit';
+import { MapContainer, TileLayer, Marker, Popup, Polyline, useMap } from './map/MapKit';
 import BoardViewer from './board/BoardViewer';
 import MessagePanel from './MessagePanel';
 import LogViewer from './LogViewer';
@@ -8,6 +8,26 @@ import { API_BASE_URL } from './config';
 import { formatTeacherName } from './utils/teacherUtil';
 import { getHomonymInfo } from './utils/homonymUtil';
 import { compressImage } from './utils/imageCompressor';
+
+function LiveRouteAutoFit({ points, focusKey }) {
+  const map = useMap();
+  const lastFitKeyRef = useRef('');
+  useEffect(() => {
+    if (!map || !Array.isArray(points) || points.length === 0) return;
+    if (lastFitKeyRef.current === focusKey) return;
+    const validPts = points.filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && (p[0] !== 0 || p[1] !== 0));
+    if (validPts.length === 0) return;
+    lastFitKeyRef.current = focusKey;
+    try {
+      if (validPts.length === 1) {
+        map.setView(validPts[0], 15);
+      } else {
+        map.fitBounds(validPts, { padding: [40, 40], maxZoom: 16 });
+      }
+    } catch (_) {}
+  }, [map, points, focusKey]);
+  return null;
+}
 
 function createBusMapIcon(label, bgColor) {
   return L.divIcon({
@@ -143,20 +163,29 @@ export default function TeacherDashboard({
 
   const attendanceLoadedDateRef = useRef(null);
 
+  const attendanceReqSeqRef = useRef(0);
+
   const fetchAttendance = useCallback(async (date) => {
     const targetDate = date || attendanceDate;
+    const reqSeq = ++attendanceReqSeqRef.current;
     const cacheKey = `takeme_attendance_cache_${cacheUserPrefix}_${targetDate}`;
 
-    // 캐시가 있으면 스피너로 화면을 가리지 않고 즉시 화면에 노출 (0초 반응)
+    // 캐시가 있으면 즉시 노출, 미캐시 날짜로 전환 시 이전 날짜 데이터가 남지 않도록 초기화
     try {
       const cached = localStorage.getItem(cacheKey);
       if (cached) {
         setAttendanceData(JSON.parse(cached));
-      } else if (attendanceLoadedDateRef.current !== targetDate) {
-        setIsAttendanceLoading(true);
+      } else {
+        if (attendanceLoadedDateRef.current !== targetDate) {
+          setAttendanceData(null);
+          setIsAttendanceLoading(true);
+        }
       }
     } catch (_) {
-      if (attendanceLoadedDateRef.current !== targetDate) setIsAttendanceLoading(true);
+      if (attendanceLoadedDateRef.current !== targetDate) {
+        setAttendanceData(null);
+        setIsAttendanceLoading(true);
+      }
     }
 
     try {
@@ -172,7 +201,7 @@ export default function TeacherDashboard({
           'Authorization': `Bearer ${token}`
         }
       });
-      if (res.ok) {
+      if (res.ok && reqSeq === attendanceReqSeqRef.current) {
         const data = await res.json();
         attendanceLoadedDateRef.current = targetDate;
         setAttendanceData(data);
@@ -183,7 +212,9 @@ export default function TeacherDashboard({
     } catch (e) {
       console.error('Failed to fetch attendance:', e);
     } finally {
-      setIsAttendanceLoading(false);
+      if (reqSeq === attendanceReqSeqRef.current) {
+        setIsAttendanceLoading(false);
+      }
     }
   }, [attendanceDate, cacheUserPrefix]);
 
@@ -237,8 +268,15 @@ export default function TeacherDashboard({
             memo: s.attendanceMemo || '',
             isRecorded: Boolean(s.attendanceStatus),
           }));
-      const updatedStudents = baseList.map(s => Number(s.studentId) === Number(studentId) ? { ...s, memo } : s);
-      return { ...(prev || {}), students: updatedStudents };
+      const exists = baseList.some(s => Number(s.studentId) === Number(studentId));
+      const updatedStudents = exists
+        ? baseList.map(s => Number(s.studentId) === Number(studentId) ? { ...s, memo } : s)
+        : [...baseList, { studentId: Number(studentId), status: 'PRESENT', memo, isRecorded: true }];
+      const updated = { ...(prev || {}), students: updatedStudents };
+      try {
+        localStorage.setItem(`takeme_attendance_cache_${cacheUserPrefix}_${attendanceDate}`, JSON.stringify(updated));
+      } catch (_) {}
+      return updated;
     });
   };
 
@@ -629,17 +667,19 @@ export default function TeacherDashboard({
     return false;
   };
 
-  // 당일 출석부 상태 조회 헬퍼 (출석부 탭 + 서버 initial-state 통합)
+  // 당일 출석부 상태 조회 헬퍼 (오늘 조회 시에만 서버 initial-state 폴백, 과거/미래 날짜 혼입 방지)
   const getStudentAttendanceStatus = useCallback((st) => {
     if (!st) return null;
+    const isTodaySelected = attendanceDate === getTodayKST();
     const fromTab = attendanceData?.students?.find(s => Number(s.studentId) === Number(st.id));
     if (fromTab && fromTab.isRecorded) return fromTab.status;
+    if (!isTodaySelected) return null;
     if (st.attendanceStatus) return st.attendanceStatus;
     if (st.raw?.attendanceStatus) return st.raw.attendanceStatus;
     if (st.isAbsence) return 'ABSENT';
     if (st.isLateness) return 'LATE';
     return null;
-  }, [attendanceData]);
+  }, [attendanceData, attendanceDate]);
 
   // 원아별 최신 당일 결재 신청 맵 (GET /approval/class-today)
   const rideRequests = useMemo(() => {
@@ -866,7 +906,6 @@ export default function TeacherDashboard({
     };
 
     const handleStudentStatusChanged = () => {
-      fetchHomeroomStatus();
       fetchAttendance();
       fetchClassApprovals();
       if (selectedBusForMap?.id) fetchVehicleLiveRoute(selectedBusForMap.id);
@@ -2606,10 +2645,7 @@ export default function TeacherDashboard({
                         <input
                           type="date"
                           value={attendanceDate}
-                          onChange={(e) => {
-                            setAttendanceDate(e.target.value);
-                            fetchAttendance(e.target.value);
-                          }}
+                          onChange={(e) => setAttendanceDate(e.target.value)}
                           className="bg-transparent text-xs font-bold text-slate-800 border-none outline-hidden cursor-pointer"
                         />
                       </div>
@@ -3222,20 +3258,30 @@ export default function TeacherDashboard({
         const roadPath = Array.isArray(liveRouteData?.roadPath) ? liveRouteData.roadPath : [];
         const progressIdx = Number(liveRouteData?.progressIndex || 0);
 
+        const direction = liveRouteData?.direction || (new Date().getHours() < 12 ? 'MORNING' : 'AFTERNOON');
         const passedLine = roadPath.length > 1 && progressIdx > 0
           ? roadPath.slice(0, Math.min(progressIdx + 1, roadPath.length)).map(p => [p.lat, p.lng])
           : [];
         const remainingLine = roadPath.length > 1
           ? roadPath.slice(Math.max(0, Math.min(progressIdx, roadPath.length - 1))).map(p => [p.lat, p.lng])
           : stops.length > 0
-          ? [
-              ...(busLat && busLng ? [[busLat, busLng]] : []),
-              ...stops.map(s => [s.lat, s.lng]),
-              [acLat, acLng],
-            ]
+          ? (direction === 'AFTERNOON'
+              ? [
+                  ...(busLat && busLng ? [[busLat, busLng]] : [[acLat, acLng]]),
+                  ...stops.map(s => [s.lat, s.lng]),
+                ]
+              : [
+                  ...(busLat && busLng ? [[busLat, busLng]] : []),
+                  ...stops.map(s => [s.lat, s.lng]),
+                  [acLat, acLng],
+                ])
           : [];
-
-        const direction = liveRouteData?.direction || (new Date().getHours() < 12 ? 'MORNING' : 'AFTERNOON');
+        const fitPoints = [
+          [acLat, acLng],
+          ...(busLat && busLng ? [[busLat, busLng]] : []),
+          ...stops.map(s => [s.lat, s.lng]),
+        ];
+        const fitKey = `${selectedBusForMap.id}-${stops.length}-${roadPath.length}-${busLat ? 'gps' : 'nogps'}`;
         const nextPendingStop = stops.find(s => direction === 'MORNING' ? s.boardStatus === 'WAITING' : s.boardStatus === 'BOARDED');
         const nextDestLabel =
           liveLoc?.nextStopName ||
@@ -3328,6 +3374,7 @@ export default function TeacherDashboard({
                       attribution='&copy; OpenStreetMap'
                       url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
                     />
+                    <LiveRouteAutoFit points={fitPoints} focusKey={fitKey} />
 
                     {/* 지나온 도로 노선 (회색 점선) */}
                     {passedLine.length > 1 && (
@@ -3442,7 +3489,7 @@ export default function TeacherDashboard({
                     })
                   )}
                   <div className="p-2.5 rounded-xl border border-blue-200 bg-blue-50 text-xs font-extrabold text-blue-900">
-                    최종 목적지: {liveRouteData?.academy?.name || academy?.name || '유치원'}
+                    {direction === 'MORNING' ? '최종 목적지' : '출발지 (하원)'}: {liveRouteData?.academy?.name || academy?.name || '유치원'}
                   </div>
                 </div>
               </div>
@@ -3647,7 +3694,14 @@ export default function TeacherDashboard({
                   <input
                     type="text"
                     value={afternoonModal.address}
-                    onChange={e => setAfternoonModal(prev => (prev ? { ...prev, address: e.target.value } : prev))}
+                    onChange={e => setAfternoonModal(prev => (prev ? {
+                      ...prev,
+                      address: e.target.value,
+                      lat: null,
+                      lng: null,
+                      nearestBus: null,
+                      distanceLabel: '',
+                    } : prev))}
                     placeholder="주소 검색 버튼을 누르거나 도로명 주소를 직접 입력하세요"
                     className="w-full px-3 py-2 text-xs font-semibold bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />

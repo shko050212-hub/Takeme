@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, Query, BadRequestException, Param, UseGuards, SetMetadata } from '@nestjs/common';
+import { Controller, Get, Post, Body, Query, BadRequestException, Param, UseGuards, SetMetadata, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AuthEmail, Roles } from '../auth/auth-user.decorator';
@@ -270,11 +270,18 @@ export class TeacherController {
   @Roles('DRIVER', 'TEACHER', 'HOMEROOM_TEACHER', 'SHUTTLE_TEACHER', 'DESK_STAFF', 'ACADEMY_ADMIN', 'SUPER_ADMIN')
   @Get('academy/attendance-today')
   async getAcademyAttendanceToday(
+    @Req() req: any,
     @Query('academyId') academyId: string,
     @Query('date') date?: string,
   ) {
-    if (!academyId) throw new BadRequestException('academyId가 필요합니다.');
-    return this.teacherService.getAcademyAttendanceToday(Number(academyId), date);
+    const isSuper = req?.user?.role === 'SUPER_ADMIN';
+    const resolvedAcademyId = isSuper
+      ? (academyId ? Number(academyId) : Number(req?.user?.academyId))
+      : Number(req?.user?.academyId || academyId);
+    if (!resolvedAcademyId || Number.isNaN(resolvedAcademyId)) {
+      throw new BadRequestException('academyId가 필요합니다.');
+    }
+    return this.teacherService.getAcademyAttendanceToday(resolvedAcademyId, date);
   }
 
   @Get('homeroom/shuttle-status')

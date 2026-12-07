@@ -547,10 +547,9 @@ class DriverNavigator extends ChangeNotifier {
         if (route.academyLat != null && route.academyLng != null) {
           academy = GeoPoint(route.academyLat!, route.academyLng!);
         }
-        final passedNames = stops.where((s) => s.passed).map((s) => s.name).toSet();
-        final prevByName = {for (final s in stops) s.name: s};
+        String stopKey(int? sid, String name) => sid != null ? 'id:$sid' : 'name:$name';
+        final prevByKey = {for (final s in stops) stopKey(s.studentId, s.name): s};
         final prevList = List<NavStop>.from(stops);
-        final approachedNames = stops.where((s) => s.saidApproach).map((s) => s.name).toSet();
         stops
           ..clear()
           ..addAll(route.stops.map((s) {
@@ -563,10 +562,10 @@ class DriverNavigator extends ChangeNotifier {
               overrideType: s.overrideType,
               studentId: s.studentId,
             );
-            stop.passed = passedNames.contains(s.name);
-            stop.saidApproach = approachedNames.contains(s.name);
-            final prev = prevByName[s.name];
+            final prev = prevByKey[stopKey(s.studentId, s.name)];
             if (prev != null) {
+              stop.passed = prev.passed;
+              stop.saidApproach = prev.saidApproach;
               stop.skipped = prev.skipped;
               stop.arrivedAt = prev.arrivedAt;
             }
@@ -746,23 +745,30 @@ class DriverNavigator extends ChangeNotifier {
   }
 
   void _onReceiveDepartSignal({String? stopName}) {
-    // 차량선생님의 출발 신호 또는 일괄 승/하차 완료 시:
-    // 1) 지정된 stopName과 일치하는 미통과 정류장 탐색 (정류장명 공백 제거/부분 일치 매칭)
-    // 2) stopName이 없거나 매칭되지 않은 경우 현재의 nextStop을 대상으로 완료 처리
+    // 차량선생님의 출발 신호 수신 시:
+    // 1) stopName이 지정된 경우 st.name 또는 st.stopMemo(정류장 주소/메모)와 일치하는 미통과 정류장만 완료 처리
+    //    (이미 40m 도착/탑승 처리로 통과된 정류장에 대한 출발 신호가 다음 정류장(2번)을 잘못 스킵하지 않도록 폴백 금지!)
+    // 2) stopName이 비어 있는 경우에만 현재 nextStop을 완료 처리
     NavStop? target;
-    if (stopName != null && stopName.trim().isNotEmpty) {
-      final clean = stopName.trim().replaceAll(' ', '');
+    final hasStopName = stopName != null && stopName.trim().isNotEmpty;
+    if (hasStopName) {
+      final raw = stopName.trim();
+      final clean = raw.replaceAll(' ', '');
       for (final st in activeStops) {
-        if (!st.passed) {
-          final stClean = st.name.trim().replaceAll(' ', '');
-          if (stClean == clean || st.name.contains(stopName.trim()) || stopName.trim().contains(st.name)) {
-            target = st;
-            break;
-          }
+        if (st.passed) continue;
+        final nameClean = st.name.trim().replaceAll(' ', '');
+        final memo = (st.stopMemo ?? '').trim();
+        final memoClean = memo.replaceAll(' ', '');
+        final matchName = nameClean == clean || st.name.contains(raw) || raw.contains(st.name);
+        final matchMemo = memo.isNotEmpty && (memoClean == clean || memo.contains(raw) || raw.contains(memo));
+        if (matchName || matchMemo) {
+          target = st;
+          break;
         }
       }
+    } else {
+      target = nextStop;
     }
-    target ??= nextStop;
 
     if (target != null && !target.passed) {
       final idx = activeStops.indexOf(target);
@@ -1479,6 +1485,8 @@ class DriverNavigator extends ChangeNotifier {
     for (final s in stops) {
       s.passed = false;
       s.saidApproach = false;
+      s.skipped = false;
+      s.arrivedAt = null;
     }
     if (position != null) {
       map.moveMe(position!, heading: heading);

@@ -200,7 +200,22 @@ class _LoginScreenState extends State<LoginScreen> {
         } else if (data != null && data['requireOtp'] == true) {
           _showOtpInputDialog();
         } else if (res['message']?.contains('잠겼습니다') == true) {
-          _showSelfUnlockDialog(email, res['message']);
+          showDialog(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              title: const Text('계정이 잠겼습니다', style: TextStyle(fontWeight: FontWeight.bold)),
+              content: Text(
+                res['message'] ?? '로그인 5회 실패로 계정이 잠겼습니다.\n원장님(기관 관리자)에게 잠금 해제를 요청해 주세요.',
+              ),
+              actions: [
+                ElevatedButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('확인'),
+                ),
+              ],
+            ),
+          );
         } else {
           _showError(res['message'] ?? '로그인에 실패했습니다.');
         }

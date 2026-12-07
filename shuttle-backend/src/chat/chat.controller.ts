@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, Query, Req, Param, Headers, BadRequestException, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Body, Query, Req, Param, Headers, BadRequestException, ForbiddenException, UseGuards } from '@nestjs/common';
 import { ChatService } from './chat.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AuthUser } from '../auth/auth-user.decorator';
@@ -140,6 +140,9 @@ export class ChatController {
     @AuthUser() user: JwtPayload,
     @Query('academyId') academyId?: string,
   ) {
+    if (user.role === 'PARENT' || user.role === 'STUDENT') {
+      throw new ForbiddenException('교직원 및 관리자만 조회할 수 있습니다.');
+    }
     return this.chatService.getPaymentContext(this.resolveAcademyId(user, academyId), user.email);
   }
 
@@ -148,6 +151,9 @@ export class ChatController {
     @AuthUser() user: JwtPayload,
     @Query('academyId') academyId?: string,
   ) {
+    if (user.role === 'PARENT' || user.role === 'STUDENT') {
+      throw new ForbiddenException('교직원 및 관리자만 조회할 수 있습니다.');
+    }
     return this.chatService.getPaymentRequests(this.resolveAcademyId(user, academyId));
   }
 

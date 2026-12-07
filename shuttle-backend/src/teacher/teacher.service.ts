@@ -155,12 +155,17 @@ export class TeacherService implements OnModuleInit {
 
     if (this.approvalRequestRepository) {
       try {
-        const approvedReqs = await this.approvalRequestRepository.find({
-          where: {
-            status: ApprovalStatus.APPROVED,
-          },
-          relations: { student: true, targetVehicle: true }
-        });
+        // 오늘 날짜에 유효한 승인 요청만 DB에서 필터링 (전 기간/타 기관 풀스캔 방지)
+        const approvedReqs = await this.approvalRequestRepository
+          .createQueryBuilder('req')
+          .leftJoinAndSelect('req.student', 'student')
+          .leftJoinAndSelect('req.targetVehicle', 'targetVehicle')
+          .where('req.status = :st', { st: ApprovalStatus.APPROVED })
+          .andWhere(
+            '(req.targetDate = :today OR (req.startDate IS NOT NULL AND req.startDate <= :today AND (req.endDate IS NULL OR req.endDate >= :today)))',
+            { today },
+          )
+          .getMany();
 
         for (const req of approvedReqs) {
           const tDate = req.targetDate
@@ -174,15 +179,22 @@ export class TeacherService implements OnModuleInit {
             : (tDate || sDate);
           const effectiveDate = tDate || sDate || today;
 
-          // 오늘 날짜에 유효하거나, 당일 일회성 탑승 건인 경우 포함
           if (effectiveDate && effectiveDate <= today && (!eDate || eDate >= today)) {
-            let oType = OverrideType.ONE_TIME_BOARDING;
-            if (req.type === ChangeRequestType.CHANGE_LOCATION) oType = OverrideType.CHANGE_LOCATION;
+            let oType: OverrideType | null = null;
+            if (req.type === ChangeRequestType.ONE_TIME_BOARDING) oType = OverrideType.ONE_TIME_BOARDING;
+            else if (req.type === ChangeRequestType.CHANGE_LOCATION) oType = OverrideType.CHANGE_LOCATION;
             else if (req.type === ChangeRequestType.ABSENCE) oType = OverrideType.ABSENCE;
             else if (req.type === ChangeRequestType.PICKUP || req.type === ChangeRequestType.INDIVIDUAL_DISMISSAL) oType = OverrideType.PICKUP;
             else if (req.type === ChangeRequestType.NO_SHUTTLE) oType = OverrideType.NO_SHUTTLE;
+            else if (req.type === ChangeRequestType.LATENESS) oType = OverrideType.LATENESS;
+            if (!oType) continue;
 
-            const exists = overrides.some(o => o.student?.id === req.student?.id && o.overrideType === oType);
+            const exists = overrides.some(
+              o =>
+                o.student?.id === req.student?.id &&
+                o.overrideType === oType &&
+                String(o.direction || 'ALL').toUpperCase() === String(req.direction || 'ALL').toUpperCase(),
+            );
             if (!exists && req.student) {
               const mockOverride = new ScheduleOverride();
               mockOverride.id = -req.id;
@@ -292,12 +304,14 @@ export class TeacherService implements OnModuleInit {
         const weekly = raw['요일별일정'] || raw.weeklySchedules;
         const todaySlot = s.schedules?.find(sc => sc.dayOfWeek === todayDayKey && sc.type === schedType);
 
-        // 오늘 유효한 일일 탑승(ONE_TIME_BOARDING) 승인 건이 있는지 확인
-        const hasTodayBoardingOverride = overrides.some(
-          o => o.student?.id === s.id &&
-               o.overrideType === OverrideType.ONE_TIME_BOARDING &&
-               (!o.newVehicleId || o.newVehicleId === vehicleId)
-        );
+        // 오늘 유효한 일일 탑승(ONE_TIME_BOARDING) 승인 건이 있는지 확인 (등원/하원 방향 일치 필수)
+        const targetDirForFilter = isMorning ? 'MORNING' : 'AFTERNOON';
+        const hasTodayBoardingOverride = overrides.some(o => {
+          if (o.student?.id !== s.id || o.overrideType !== OverrideType.ONE_TIME_BOARDING) return false;
+          const dir = String(o.direction || 'ALL').toUpperCase();
+          if (dir !== 'ALL' && dir !== targetDirForFilter) return false;
+          return !o.newVehicleId || o.newVehicleId === vehicleId;
+        });
 
         // 2순위: 오늘 요일×방향 정규 슬롯(student_schedules)이 존재하면 슬롯 기준으로 탑승 여부·배정 차량 판정
         if (todaySlot) {
@@ -377,10 +391,12 @@ export class TeacherService implements OnModuleInit {
           }
           const rawObj = s.raw || {};
           const bType = String(rawObj['탑승구분'] || '').trim().toUpperCase();
+          const todayMorningSlot = s.schedules?.find(sc => sc.dayOfWeek === todayDayKey && sc.type === 'BOARDING');
           const isAfternoonOnly =
             bType === 'AFTERNOON_ONLY' ||
             bType === '하원만' ||
-            (!s.assignedVehicle && !!s.assignedDepartureVehicle);
+            (!s.assignedVehicle && !!s.assignedDepartureVehicle) ||
+            (todayMorningSlot && todayMorningSlot.isRiding === false);
           const hasMorningAbsentOverride = overrides.some(
             o =>
               o.student?.id === s.id &&
@@ -406,11 +422,14 @@ export class TeacherService implements OnModuleInit {
       return s;
     }).filter(Boolean) as Student[];
 
-    // Students moved into this vehicle today or one-time boarding
-    const movedInOverrides = overrides.filter(o => 
-      (o.overrideType === OverrideType.CHANGE_LOCATION || o.overrideType === OverrideType.ONE_TIME_BOARDING) &&
-      o.newVehicleId === vehicleId
-    );
+    // Students moved into this vehicle today or one-time boarding (방향 일치 필수)
+    const targetDirMove = isMorning ? 'MORNING' : 'AFTERNOON';
+    const movedInOverrides = overrides.filter(o => {
+      if (o.overrideType !== OverrideType.CHANGE_LOCATION && o.overrideType !== OverrideType.ONE_TIME_BOARDING) return false;
+      if (o.newVehicleId !== vehicleId) return false;
+      const dir = String(o.direction || 'ALL').toUpperCase();
+      return dir === 'ALL' || dir === targetDirMove;
+    });
     const movedInStudentIds = movedInOverrides.map(o => o.student?.id).filter(Boolean);
 
     const movedInStudents = movedInStudentIds.length > 0 
@@ -420,7 +439,18 @@ export class TeacherService implements OnModuleInit {
           .getMany() 
       : [];
 
-    const movedInFiltered = movedInStudents.filter((s: Student) => !currentStudents.find((cs: Student) => cs.id === s.id));
+    const movedInFiltered = movedInStudents.filter((s: Student) => {
+      if (currentStudents.find((cs: Student) => cs.id === s.id)) return false;
+      // 이동 대상 원아에게 같은 방향의 결석/픽업/개별하원/미이용 오버라이드 또는 조퇴 출석이 있으면 제외
+      const hasAbsentOv = overrides.some(o => {
+        if (o.student?.id !== s.id || !absentTypes.includes(o.overrideType)) return false;
+        const dir = String(o.direction || 'ALL').toUpperCase();
+        return dir === 'ALL' || dir === targetDirMove;
+      });
+      if (hasAbsentOv) return false;
+      if (!isMorning && todayAttendanceMap.get(s.id) === AttendanceStatus.EARLY_LEAVE) return false;
+      return true;
+    });
     movedInFiltered.forEach((s: Student) => {
       const override = movedInOverrides.find(o => o.student?.id === s.id);
       (s as any).isOverride = true;
@@ -516,7 +546,9 @@ export class TeacherService implements OnModuleInit {
     if (await this.isTodayHoliday(user.academyId)) return [];
 
     const nowKst = new Date(Date.now() + 9 * 3600 * 1000);
-    const isMorning = mode ? (mode === 'MORNING' || mode === 'goto') : (nowKst.getUTCHours() < 12);
+    const normMode = String(mode || '').toUpperCase();
+    const isMorning = normMode ? (normMode === 'MORNING' || normMode === 'GOTO') : (nowKst.getUTCHours() < 12);
+    const todayStr = kstDateString();
     // 오늘 낮 12시 KST 기준 시각 (등원/하원 구분점)
     const todayNoonKst = new Date(nowKst);
     todayNoonKst.setUTCHours(3, 0, 0, 0); // UTC 03:00 = KST 12:00
@@ -526,15 +558,17 @@ export class TeacherService implements OnModuleInit {
 
       if (!isMorning) {
         // 하원 운행 모드:
-        // 오늘 12시(KST) 이후에 실제로 탑승한 기록이 있으면 탑승 상태 유지
+        // 오늘 12시(KST) 이후 탑승 기록이거나, 12시 전 단축하원 등 명시적 AFTERNOON 탑승 기록이 있으면 탑승 상태 유지
         const boardedAt = s.actualBoardTime ? new Date(s.actualBoardTime) : null;
-        const isBoardedAfternoon = boardedAt && boardedAt >= todayNoonKst;
-
         let rawObj: any = s.raw;
         if (typeof rawObj === 'string') { try { rawObj = JSON.parse(rawObj); } catch { rawObj = {}; } }
+        const lastBoardDir = rawObj?.['마지막탑승방향'];
+        const isExplicitAfternoonBoard = lastBoardDir?.date === todayStr && lastBoardDir?.dir === 'AFTERNOON';
+        const isBoardedAfternoon = (boardedAt && boardedAt >= todayNoonKst) || isExplicitAfternoonBoard;
+
         const lastDrop = rawObj?.['최근 인수'];
         const dropAt = lastDrop?.at ? new Date(lastDrop.at) : null;
-        const isDroppedAfternoon = dropAt && dropAt >= todayNoonKst && lastDrop?.type !== 'ACADEMY';
+        const isDroppedAfternoon = dropAt && (dropAt >= todayNoonKst || isExplicitAfternoonBoard) && lastDrop?.type !== 'ACADEMY';
 
         if (isDroppedAfternoon && s.boardStatus === 'DROPPED') {
           return 'DROPPED';
@@ -1200,9 +1234,16 @@ export class TeacherService implements OnModuleInit {
     });
     if (!student) throw new BadRequestException('Student not found');
 
-    // Update status
+    // Update status + 명시적 탑승 방향 기록 (정오 이전 단축 하원 시 WAITING 복귀 방지)
+    const normMode = String(mode || '').toUpperCase();
+    const effectiveDir = normMode
+      ? (normMode === 'MORNING' || normMode === 'GOTO' ? 'MORNING' : 'AFTERNOON')
+      : (isMorningKst() ? 'MORNING' : 'AFTERNOON');
     student.boardStatus = 'BOARDED';
     student.actualBoardTime = new Date();
+    const rawBoard = (student.raw && typeof student.raw === 'object' ? { ...student.raw } : {}) as Record<string, any>;
+    rawBoard['마지막탑승방향'] = { date: kstDateString(), dir: effectiveDir };
+    student.raw = rawBoard;
     await this.studentRepository.save(student);
 
     const studentName = student.adminDisplayName || student.name;
@@ -1240,7 +1281,7 @@ export class TeacherService implements OnModuleInit {
     };
   }
 
-  async skipStudent(email: string, studentId: number) {
+  async skipStudent(email: string, studentId: number, mode?: string) {
     const user = await this.userRepository.findOne({ where: { email } });
     if (!user) throw new BadRequestException('User not found');
 
@@ -1253,10 +1294,13 @@ export class TeacherService implements OnModuleInit {
     student.boardStatus = 'ABSENT';
     await this.studentRepository.save(student);
 
-    // 당일 ScheduleOverride(ABSENCE) 함께 생성 — 없으면 getTodayStudentsForVehicle이 즉시 WAITING으로 되돌림
+    // 당일 ScheduleOverride(ABSENCE) 함께 생성 — 방향 일치 확인 (등원 결석이 이미 있으면 ALL로 승격)
     try {
       const todayStr = kstDateString();
-      const currentDir = isMorningKst() ? 'MORNING' : 'AFTERNOON';
+      const normMode = String(mode || '').toUpperCase();
+      const currentDir = normMode
+        ? (normMode === 'MORNING' || normMode === 'GOTO' ? 'MORNING' : 'AFTERNOON')
+        : (isMorningKst() ? 'MORNING' : 'AFTERNOON');
       const existingOv = await this.scheduleOverrideRepository.findOne({
         where: {
           student: { id: student.id },
@@ -1275,6 +1319,9 @@ export class TeacherService implements OnModuleInit {
             reason: '차량선생님 현장 결석/건너뛰기 처리',
           }),
         );
+      } else if (existingOv.direction && existingOv.direction !== 'ALL' && existingOv.direction !== currentDir) {
+        existingOv.direction = 'ALL';
+        await this.scheduleOverrideRepository.save(existingOv);
       }
     } catch (_) {}
 
@@ -1563,24 +1610,35 @@ export class TeacherService implements OnModuleInit {
    */
   async getUndroppedStudentsForVehicle(vehicleId: number, mode?: string): Promise<Student[]> {
     const nowKst = new Date(Date.now() + 9 * 3600 * 1000);
-    const isMorning = mode ? (mode === 'MORNING' || mode === 'goto') : (nowKst.getUTCHours() < 12);
+    const normMode = String(mode || '').toUpperCase();
+    const isMorning = normMode ? (normMode === 'MORNING' || normMode === 'GOTO') : (nowKst.getUTCHours() < 12);
     const direction = isMorning ? 'MORNING' : 'AFTERNOON';
 
     const students = await this.getTodayStudentsForVehicle(vehicleId, direction);
 
     // 운행 종료 시 미하차 원아 검증:
     // 실제로 차량에 탑승(BOARDED)했으나 하차(DROPPED) 처리되지 않고 차에 남아있는 원아만 정확히 감지한다.
-    // (이미 하차 완료된 원아나 탑승하지 않은 대기/결석 원아는 차 안에 남아있지 않으므로 정상 종료 가능)
     const undropped = students.filter(s => s.boardStatus === 'BOARDED');
     if (undropped.length > 0) return undropped;
 
-    // 혹시 모드/요일 필터링으로 목록에서 제외되었더라도, 현재 해당 차량에 탑승(BOARDED) 상태로 남아있는 원아가 있는지 DB에서 직접 확인
+    // 등·하원 분리 배차(1호차 등원 / 2호차 하원) 원아가 타 호차 탑승 중일 때 현재 호차 종료를 막지 않도록 방향별로 한정 조회
     const directBoarded = await this.studentRepository.find({
-      where: [
-        { assignedVehicle: { id: vehicleId }, boardStatus: 'BOARDED' },
-        { assignedDepartureVehicle: { id: vehicleId }, boardStatus: 'BOARDED' },
-      ],
+      where: isMorning
+        ? [{ assignedVehicle: { id: vehicleId }, boardStatus: 'BOARDED' }]
+        : [{ assignedDepartureVehicle: { id: vehicleId }, boardStatus: 'BOARDED' }],
+      relations: { assignedVehicle: true, assignedDepartureVehicle: true },
     });
+    if (!isMorning) {
+      const fallbackBoarded = await this.studentRepository.find({
+        where: { assignedVehicle: { id: vehicleId }, boardStatus: 'BOARDED' },
+        relations: { assignedDepartureVehicle: true },
+      });
+      for (const s of fallbackBoarded) {
+        if (!s.assignedDepartureVehicle && !directBoarded.some(d => d.id === s.id)) {
+          directBoarded.push(s);
+        }
+      }
+    }
     return directBoarded;
   }
 
@@ -1605,7 +1663,7 @@ export class TeacherService implements OnModuleInit {
 
     const student = await this.studentRepository.findOne({ 
       where: { id: studentId },
-      relations: { assignedVehicle: true, parentUser: true }
+      relations: { assignedVehicle: true, assignedDepartureVehicle: true, parentUser: true }
     });
     if (!student) throw new BadRequestException('Student not found');
 
@@ -1616,9 +1674,31 @@ export class TeacherService implements OnModuleInit {
       const altStudents = await this.getTodayStudentsForVehicle(vehicle.id, altMode);
       isOurStudent = altStudents.some(s => s.id === student.id);
     }
+    // 현장 결석(skipStudent)으로 오늘 명단에서 일시 제외된 원아도 본인 차량 소속이면 취소/복구 허용
+    if (!isOurStudent) {
+      isOurStudent =
+        Number(student.assignedVehicle?.id) === Number(vehicle.id) ||
+        Number(student.assignedDepartureVehicle?.id) === Number(vehicle.id);
+    }
     if (!isOurStudent) {
       throw new BadRequestException('해당 차량에 배정된 원아가 아닙니다.');
     }
+
+    // 현장 결석/건너뛰기로 생성된 당일 ABSENCE 오버라이드가 있으면 함께 해제해 WAITING 복구가 유지되도록 함
+    try {
+      const todayStr = kstDateString();
+      const manualAbsences = await this.scheduleOverrideRepository.find({
+        where: {
+          student: { id: student.id },
+          startDate: todayStr,
+          overrideType: OverrideType.ABSENCE,
+        },
+      });
+      const toRemove = manualAbsences.filter(ov => String(ov.reason || '').includes('현장 결석'));
+      if (toRemove.length > 0) {
+        await this.scheduleOverrideRepository.remove(toRemove);
+      }
+    } catch (_) {}
 
     student.boardStatus = 'WAITING';
     student.actualBoardTime = null as any;
@@ -1822,13 +1902,22 @@ export class TeacherService implements OnModuleInit {
         for (const st of todayStudents) {
           const hasTodayAbsence = todayOverrides.some(o => o.student?.id === st.id && absentOverrideTypes.includes(o.overrideType));
 
-          // 이미 탑승(BOARDED) 처리되어 차에 타고 있는 아이는 초기화하지 않고 탑승 상태를 그대로 유지한다.
-          // (특히 하원 운행 등에서 교사가 출발 전 아이들을 먼저 태운 뒤 기사가 운행 시작을 누르는 경우)
+          // 이미 탑승(BOARDED) 처리되어 차에 타고 있는 아이 또는 오후 하차 완료 아이는 중도 재시작 시 초기화하지 않음
           const isRecentBoarded = st.boardStatus === 'BOARDED' && (
             (st.actualBoardTime && (Date.now() - new Date(st.actualBoardTime).getTime() < 3 * 3600 * 1000)) ||
             (lastLog?.endTime && st.actualBoardTime && new Date(st.actualBoardTime) > new Date(lastLog.endTime))
           );
-          if (isRecentBoarded) {
+          const rawSt: any = typeof st.raw === 'string' ? (() => { try { return JSON.parse(st.raw); } catch { return {}; } })() : (st.raw || {});
+          const lastDrop = rawSt?.['최근 인수'];
+          const todayNoon = new Date(Date.now() + 9 * 3600 * 1000);
+          todayNoon.setUTCHours(3, 0, 0, 0);
+          const isAfternoonDropped =
+            !isMorningKst() &&
+            st.boardStatus === 'DROPPED' &&
+            lastDrop?.at &&
+            new Date(lastDrop.at) >= todayNoon &&
+            lastDrop?.type !== 'ACADEMY';
+          if (isRecentBoarded || isAfternoonDropped) {
             continue;
           }
 

@@ -624,7 +624,7 @@ export default function LogViewer({
       // 결재 요청(PENDING)과 거절(REJECTED)은 철저히 제외하고 최종 승인(APPROVED)만 노출
       if (r.status !== 'APPROVED') return false;
 
-      const rideDate = (r.createdAt && r.createdAt.split('T')[0]) || r.rideDate || r.requestDate;
+      const rideDate = r.rideDate || r.targetDate || r.requestDate || (r.createdAt ? toDateStr(new Date(r.createdAt)) : '');
       if (approvalViewScope === 'SELECTED_DATE' && rideDate !== selectedDateStr) {
         return false;
       }
@@ -694,7 +694,7 @@ export default function LogViewer({
     // Approved Payment Rides (최종 승인 건만 달력에 반영)
     approvedRides.forEach(r => {
       if (r.status !== 'APPROVED') return;
-      const dStr = (r.createdAt && r.createdAt.split('T')[0]) || r.rideDate || r.requestDate;
+      const dStr = r.rideDate || r.targetDate || r.requestDate || (r.createdAt ? toDateStr(new Date(r.createdAt)) : '');
       if (dStr) {
         const existing = map.get(dStr) || { hasHoliday: false, hasVacation: false, hasEvent: false, absences: 0, changes: 0, approvedCount: 0, hasStaffLeave: false };
         existing.approvedCount += 1;
@@ -1358,7 +1358,7 @@ export default function LogViewer({
                 <div className="space-y-3">
                   {filteredApprovedRides.map((ride, idx) => {
                     const busLabel = getRideBusLabel(ride);
-                    const rideDate = (ride.createdAt && ride.createdAt.split('T')[0]) || ride.rideDate || ride.requestDate || '-';
+                    const rideDate = ride.rideDate || ride.targetDate || ride.requestDate || (ride.createdAt ? toDateStr(new Date(ride.createdAt)) : '-');
                     const decTime = ride.decidedAt ? new Date(ride.decidedAt).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
 
                     return (

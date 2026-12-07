@@ -68,6 +68,12 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
     '땅콩', '견과류', '우유', '복숭아', '계란', '갑각류', '대두', '밀가루', '생선'
   ];
 
+  void _onNotificationReceived(Map<String, dynamic> _) {
+    if (!mounted) return;
+    _loadUnreadCount();
+    _loadAllData();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -75,6 +81,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
     LocalPush.instance.requestPermission();
     _loadAllData();
     _loadUnreadCount();
+    SocketService().onNotificationReceived(_onNotificationReceived);
     SocketService().onRoomUpdated((_) {
       if (mounted) _loadUnreadCount();
     }, key: 'home');
@@ -95,6 +102,8 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
 
   @override
   void dispose() {
+    SocketService().offNotificationReceived(_onNotificationReceived);
+    SocketService().offRoomUpdated('home');
     _allergyController.dispose();
     _notificationPollTimer?.cancel();
     final vehicleId = _routeData?.vehicleId;
@@ -392,13 +401,6 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
               ),
             );
           });
-
-          SocketService().onNotificationReceived((_) {
-            if (mounted) {
-              _loadUnreadCount();
-              _loadAllData();
-            }
-          });
         } catch (e) {
           debugPrint('[ParentHomeScreen] Socket listeners error: $e');
         }
@@ -446,6 +448,17 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
       _selectedChildIndex = index;
       _busLat = null;
       _busLng = null;
+      _lastBusUpdate = null;
+      _roadPath = null;
+      _roadProgress = 0;
+      _busSpeedKmh = null;
+      _nextStopName = null;
+      _nextStopStudentId = null;
+      _nextStopEtaSec = null;
+      _stopOrder = const [];
+      _isOperating = null;
+      _sawOperating = false;
+      _stopsBefore = null;
       if (_childInfo != null) {
         _allergyController.text = _childInfo!.allergies;
       }
@@ -913,30 +926,18 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
                             studentId: _childInfo?.id,
                           );
                           if (res['success'] == true) {
-                            if (!mounted) return;
-                            setState(() {
-                              if (_childInfo != null) {
-                                _children[_selectedChildIndex] = StudentModel(
-                                  id: _childInfo!.id,
-                                  name: _childInfo!.name,
-                                  realName: _childInfo!.realName,
-                                  address: _childInfo!.address,
-                                  boardingLocation: _childInfo!.boardingLocation,
-                                  latitude: _childInfo!.latitude,
-                                  longitude: _childInfo!.longitude,
-                                  allergies: allergiesText,
-                                  className: _childInfo!.className,
-                                  academyName: _childInfo!.academyName,
-                                  vehicleName: _childInfo!.vehicleName,
-                                  approvalStatus: _childInfo!.approvalStatus,
-                                );
-                              }
-                            });
                             if (!ctx.mounted) return;
                             Navigator.pop(ctx);
                             if (!mounted) return;
+                            _loadAllData();
                             ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(content: Text('알레르기 정보가 저장되었습니다.'), backgroundColor: Color(0xFF10B981)),
+                            );
+                          } else {
+                            setDialogState(() => isSaving = false);
+                            if (!mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(res['message']?.toString() ?? '알레르기 정보 저장에 실패했습니다.'), backgroundColor: const Color(0xFFEF4444)),
                             );
                           }
                         }

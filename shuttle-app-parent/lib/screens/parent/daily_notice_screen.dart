@@ -58,8 +58,9 @@ class _DailyNoticeScreenState extends State<DailyNoticeScreen> {
       // 알림장 피드: 학급 타겟팅 글 및 공지 우선 필터링
       if (mounted) {
         setState(() {
-          _notices = list;
-          for (final n in list) {
+          // 알림장 피드: 일반 게시물(POST) 제외하고 알림장(NOTICE) 및 1:1 개별 알림장만 표시
+          _notices = list.where((n) => n['postType']?.toString() != 'POST').toList();
+          for (final n in _notices) {
             if (n['isRead'] == true && n['id'] is int) _confirmedNoticeIds.add(n['id'] as int);
           }
           _isLoading = false;

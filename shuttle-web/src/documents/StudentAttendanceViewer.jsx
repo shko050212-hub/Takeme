@@ -74,7 +74,7 @@ export default function StudentAttendanceViewer({
       socket.off('studentStatusChanged', handleBoardStatusChanged);
       socket.off('studentStatusUpdated', handleBoardStatusChanged);
     };
-  }, [socket, attendanceDate]);
+  }, [socket, attendanceDate, academyId]);
 
   const getStudentBoardStatus = (st) => {
     if (!isViewingToday) return 'WAITING';
@@ -117,7 +117,7 @@ export default function StudentAttendanceViewer({
     const isDropped = bStatus === 'DROPPED';
     const att = attMap.get(Number(st.id)) || attMap.get(st.id);
     const isAbs = att?.status === 'ABSENT' || bStatus === 'ABSENT';
-    const isAttended = !isAbs && (att?.status === 'PRESENT' || (!att && st.raw?.attendanceStatus === 'PRESENT'));
+    const isAttended = !isAbs && (att?.status === 'PRESENT' || (isViewingToday && !att && (st.attendanceStatus === 'PRESENT' || st.raw?.attendanceStatus === 'PRESENT')));
 
     if (isBoarded) totalBoarded++;
     if (isDropped) totalDropped++;
@@ -129,7 +129,7 @@ export default function StudentAttendanceViewer({
   const getEstimatedLocation = (st, att) => {
     const bStatus = getStudentBoardStatus(st);
     const isAbs = att?.status === 'ABSENT' || bStatus === 'ABSENT';
-    const isAttended = !isAbs && (att?.status === 'PRESENT' || (!att && st.raw?.attendanceStatus === 'PRESENT'));
+    const isAttended = !isAbs && (att?.status === 'PRESENT' || (isViewingToday && !att && (st.attendanceStatus === 'PRESENT' || st.raw?.attendanceStatus === 'PRESENT')));
     const isLate = !isAbs && att?.status === 'LATE';
     const isEarlyLeave = !isAbs && att?.status === 'EARLY_LEAVE';
     const isBoarded = bStatus === 'BOARDED';

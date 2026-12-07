@@ -18,7 +18,9 @@ export class ParentController {
     @AuthEmail() email: string, 
     @Body('targetDate') targetDate: string,
     @Body('overrideType') overrideType: string,
-    @Body('reason') reason: string
+    @Body('reason') reason: string,
+    @Body('studentId') studentId?: number,
+    @Body('endDate') endDate?: string,
   ) {
     if (!email || !targetDate || !overrideType) {
       throw new BadRequestException('필수 정보가 누락되었습니다.');
@@ -29,7 +31,7 @@ export class ParentController {
       throw new BadRequestException('잘못된 신청 유형입니다.');
     }
 
-    return this.parentService.createOverride(email, targetDate, type, reason);
+    return this.parentService.createOverride(email, targetDate, type, reason, studentId ? Number(studentId) : undefined, endDate);
   }
 
   @Post('register-info')

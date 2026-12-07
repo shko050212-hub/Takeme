@@ -155,14 +155,17 @@ export class ParentService {
     return { success: true, studentId: student.id };
   }
 
-  async createOverride(email: string, targetDate: string, overrideType: OverrideType, reason: string) {
-    // 1. Find student linked to this parent email
-    const student = await this.studentRepository.createQueryBuilder('student')
+  async createOverride(email: string, targetDate: string, overrideType: OverrideType, reason: string, studentId?: number, endDate?: string) {
+    // 1. Find student linked to this parent email (다자녀인 경우 studentId로 정확히 지정)
+    const qb = this.studentRepository.createQueryBuilder('student')
       .leftJoinAndSelect('student.parentUser', 'parentUser')
       .leftJoinAndSelect('student.studentUser', 'studentUser')
       .leftJoinAndSelect('student.academy', 'academy')
-      .where('parentUser.email = :email OR studentUser.email = :email', { email })
-      .getOne();
+      .where('(parentUser.email = :email OR studentUser.email = :email)', { email });
+    if (studentId) {
+      qb.andWhere('student.id = :studentId', { studentId });
+    }
+    const student = await qb.getOne();
 
     if (!student) {
       throw new BadRequestException('연결된 원생 정보를 찾을 수 없습니다.');
@@ -241,6 +244,8 @@ export class ParentService {
       studentId: student.id,
       type: appType,
       targetDate,
+      startDate: targetDate,
+      endDate: endDate || targetDate,
       reason,
       newAddress: newAddress || undefined,
       newLatitude: latitude || undefined,
@@ -507,11 +512,31 @@ export class ParentService {
     }
 
     const isGohome = direction?.toUpperCase() === 'GOHOME' || direction?.toUpperCase() === 'AFTERNOON' || direction?.toUpperCase() === 'ALIGHTING';
-    // 등원 차량(assignedVehicle)과 하원 차량(assignedDepartureVehicle)이 따로 있다. 오전엔 등원 차, 오후엔 하원 차를 보여 주고,
-    // 한쪽만 배정된 원아는 있는 쪽 차를 쓴다 (예전엔 등원 차만 봐서 하원 차만 있는 원아는 '배정된 차량 없음'으로 나왔다)
-    const routeVehicle = student
+    const currentDir = isGohome ? 'AFTERNOON' : 'MORNING';
+    const localISOTime = kstDateString();
+    const overrides = await this.overrideRepository
+      .createQueryBuilder('ov')
+      .leftJoinAndSelect('ov.student', 'student')
+      .where('ov.startDate <= :today AND ov.endDate >= :today', { today: localISOTime })
+      .getMany();
+
+    // 오늘 승인된 일회성 탑승/탑승지 변경 오버라이드가 있으면 해당 임시 차량을 최우선 사용
+    let routeVehicle: Vehicle | null = student
       ? (isGohome ? (student.assignedDepartureVehicle || student.assignedVehicle) : (student.assignedVehicle || student.assignedDepartureVehicle))
       : null;
+    const myRideOverride = student
+      ? overrides.find(
+          ov =>
+            ov.student?.id === student!.id &&
+            (ov.overrideType === OverrideType.ONE_TIME_BOARDING || ov.overrideType === OverrideType.CHANGE_LOCATION) &&
+            (!ov.direction || ov.direction === 'ALL' || ov.direction === currentDir),
+        )
+      : null;
+    if (myRideOverride?.newVehicleId) {
+      const ovVehicle = await this.vehicleRepository.findOne({ where: { id: myRideOverride.newVehicleId } });
+      if (ovVehicle) routeVehicle = ovVehicle;
+    }
+
     if (!student || !routeVehicle) {
       return { routePoints: [], stops: [], academy: null, myChildStop: null, academyPickupPoints: [] };
     }
@@ -524,36 +549,46 @@ export class ParentService {
       ],
       relations: { academy: true }
     });
-
-    // 오늘 결석 또는 직접 픽업 원아 체크 (override 또는 boardStatus)
-    const localISOTime = kstDateString();
-    const overrides = await this.overrideRepository.find({
-      where: {
-        startDate: localISOTime,
-      },
-      relations: { student: true }
-    });
+    // 임시 탑승/차량 이동으로 이 차량에 배정된 내 아이가 목록에 없으면 포함
+    if (myRideOverride && !allStudents.some(s => s.id === student!.id)) {
+      allStudents.push(student);
+    }
 
     const excludedStudentIds = new Set<number>();
+    const overrideLocMap = new Map<number, { lat?: number; lng?: number; address?: string }>();
     for (const ov of overrides) {
       if (!ov.student?.id) continue;
-      if (ov.overrideType === OverrideType.ABSENCE) {
+      if (ov.direction && ov.direction !== 'ALL' && ov.direction !== currentDir) continue;
+      if (
+        ov.overrideType === OverrideType.ABSENCE ||
+        ov.overrideType === OverrideType.NO_SHUTTLE ||
+        (isGohome && (ov.overrideType === OverrideType.PICKUP || ov.overrideType === OverrideType.INDIVIDUAL_DISMISSAL))
+      ) {
         excludedStudentIds.add(ov.student.id);
-      } else if (isGohome && ov.overrideType === OverrideType.PICKUP) {
-        // 하원 시 보호자 직접 픽업은 하원 차량 미탑승 처리
-        excludedStudentIds.add(ov.student.id);
+      } else if (ov.overrideType === OverrideType.CHANGE_LOCATION || ov.overrideType === OverrideType.ONE_TIME_BOARDING) {
+        if (ov.newVehicleId && Number(ov.newVehicleId) !== Number(routeVehicle.id)) {
+          excludedStudentIds.add(ov.student.id);
+        } else if (ov.latitude != null && ov.longitude != null) {
+          overrideLocMap.set(ov.student.id, { lat: Number(ov.latitude), lng: Number(ov.longitude), address: ov.newAddress || undefined });
+        }
       }
     }
 
     // Extract valid locations
     const stops = allStudents
-      .filter(s => s.latitude && s.longitude && s.boardStatus !== 'ABSENT' && !excludedStudentIds.has(s.id))
+      .filter(s => {
+        const ovLoc = overrideLocMap.get(s.id);
+        const lat = ovLoc?.lat ?? s.latitude;
+        const lng = ovLoc?.lng ?? s.longitude;
+        return lat && lng && s.boardStatus !== 'ABSENT' && !excludedStudentIds.has(s.id);
+      })
       .map(s => {
         const isMyChild = s.id === student!.id;
+        const ovLoc = overrideLocMap.get(s.id);
         // 다른 원아의 이름은 학부모에게 보내지 않는다. 내 아이만 이름을, 다른 정류장은 주소(없으면 '다른 탑승지')만 보여 준다.
-        const otherStopText = (isGohome
+        const otherStopText = (ovLoc?.address || (isGohome
           ? (s.dropoffLocation || s.boardingLocation || s.address)
-          : (s.boardingLocation || s.address)) || '다른 탑승지';
+          : (s.boardingLocation || s.address))) || '다른 탑승지';
         const displayName = isMyChild
           ? `${s.adminDisplayName || s.name} (우리 아이 ${isGohome ? '하차지' : '탑승지'})`
           : otherStopText;
@@ -564,9 +599,9 @@ export class ParentService {
           ? (rawT['하원예상시간'] || rawT['예상하차시간'] || rawT['하원시간'])
           : (rawT['등원예상시간'] || rawT['예상탑승시간'] || rawT['등원시간'])) || null;
 
-        const stopAddress = isGohome 
+        const stopAddress = ovLoc?.address || (isGohome 
           ? (s.dropoffLocation || s.boardingLocation || s.address)
-          : (s.boardingLocation || s.address);
+          : (s.boardingLocation || s.address));
 
         return {
           id: s.id,
@@ -574,8 +609,8 @@ export class ParentService {
           rawName: isMyChild ? s.name : undefined,
           isMyChild,
           address: stopAddress,
-          latitude: parseFloat(s.latitude as any),
-          longitude: parseFloat(s.longitude as any),
+          latitude: parseFloat((ovLoc?.lat ?? s.latitude) as any),
+          longitude: parseFloat((ovLoc?.lng ?? s.longitude) as any),
           expectedTime,
         };
       });
@@ -646,14 +681,33 @@ export class ParentService {
 
     const dir = String(direction || '').toUpperCase();
     const isAfternoon = dir === 'AFTERNOON' || dir === 'RETURN' || dir === 'OUT' || dir === 'GOHOME' || dir === 'ALIGHTING';
-    const pathVehicle = isAfternoon
-      ? (student?.assignedDepartureVehicle || student?.assignedVehicle)
-      : (student?.assignedVehicle || student?.assignedDepartureVehicle);
-    if (!pathVehicle) {
+    const currentDir = isAfternoon ? 'AFTERNOON' : 'MORNING';
+    let pathVehicleId: number | null = (isAfternoon
+      ? (student?.assignedDepartureVehicle?.id || student?.assignedVehicle?.id)
+      : (student?.assignedVehicle?.id || student?.assignedDepartureVehicle?.id)) || null;
+    if (student?.id) {
+      const todayStr = kstDateString();
+      const myOverrides = await this.overrideRepository
+        .createQueryBuilder('ov')
+        .where('ov.studentId = :sid', { sid: student.id })
+        .andWhere('ov.startDate <= :today AND ov.endDate >= :today', { today: todayStr })
+        .getMany()
+        .catch(() => []);
+      const rideOv = myOverrides.find(
+        ov =>
+          (ov.overrideType === OverrideType.ONE_TIME_BOARDING || ov.overrideType === OverrideType.CHANGE_LOCATION) &&
+          ov.newVehicleId &&
+          (!ov.direction || ov.direction === 'ALL' || ov.direction === currentDir),
+      );
+      if (rideOv?.newVehicleId) {
+        pathVehicleId = Number(rideOv.newVehicleId);
+      }
+    }
+    if (!pathVehicleId) {
       return { path: [], progressIndex: 0 };
     }
 
-    return TeacherService.getRoutePathForVehicle(pathVehicle.id);
+    return TeacherService.getRoutePathForVehicle(pathVehicleId);
   }
 
   async createMessage(email: string, targetRoles: string[], message: string) {
@@ -941,7 +995,7 @@ export class ParentService {
       boardingLocation: effectiveBoardingLoc,
       dropoffLocation: effectiveDropoffLoc,
       allergies,
-      className: rawObj['반명'] || rawObj['반'] || '',
+      className: student.className || rawObj['반명'] || rawObj['반'] || '',
       academyName: student.academy?.name || rawObj['유치원명'] || '',
       vehicleName: effectiveVehicleName,
       inVehicleName: effectiveVehicleName,

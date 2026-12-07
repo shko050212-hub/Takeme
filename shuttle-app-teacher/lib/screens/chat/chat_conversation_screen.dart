@@ -67,18 +67,21 @@ class _ChatConversationScreenState extends State<ChatConversationScreen> {
       final msgRoomId = data['room']?['id'] ?? data['roomId'];
       if (msgRoomId != null && _toNumber(msgRoomId) == widget.roomId) {
         setState(() {
+          if (data['sender'] == null && data['senderName'] != null) {
+            data['sender'] = {
+              'id': data['senderId'],
+              'name': data['senderName'],
+            };
+          }
+          if (data['text'] == null && data['message'] != null) {
+            data['text'] = data['message'];
+          }
           final id = data['id'];
-          final exists = id != null && _messages.any((m) => m['id'] == id);
-          if (!exists) {
-            if (data['sender'] == null && data['senderName'] != null) {
-              data['sender'] = {
-                'id': data['senderId'],
-                'name': data['senderName'],
-              };
-            }
-            if (data['text'] == null && data['message'] != null) {
-              data['text'] = data['message'];
-            }
+          final existingIdx = id != null ? _messages.indexWhere((m) => m['id'] == id) : -1;
+          if (existingIdx != -1) {
+            // 결재 카드 승인/반려 등 동일 메시지 ID 업데이트 즉시 반영
+            _messages[existingIdx] = {..._messages[existingIdx], ...data};
+          } else {
             _messages.add(data);
           }
         });

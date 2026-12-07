@@ -6,7 +6,7 @@ import '../../services/api_service.dart';
 import '../../services/socket_service.dart';
 import '../../widgets/load_error_view.dart';
 import 'board_community_screen.dart';
-import 'class_board_screen.dart';
+import 'daily_notice_screen.dart';
 import 'change_request_modal.dart';
 
 class ParentChatRoomScreen extends StatefulWidget {
@@ -93,20 +93,23 @@ class _ParentChatRoomScreenState extends State<ParentChatRoomScreen> {
       final msgRoomId = data['room']?['id'] ?? data['roomId'];
       if (msgRoomId != null && _toNumber(msgRoomId) == widget.roomId) {
         setState(() {
+          if (data['sender'] == null && data['senderName'] != null) {
+            data['sender'] = {
+              'id': data['senderId'],
+              'name': data['senderName'],
+              'email': data['senderEmail'] ?? '',
+              'role': data['senderRole'] ?? '',
+            };
+          }
+          if (data['text'] == null && data['message'] != null) {
+            data['text'] = data['message'];
+          }
           final id = data['id'];
-          final exists = id != null && _messages.any((m) => m['id'] == id);
-          if (!exists) {
-            if (data['sender'] == null && data['senderName'] != null) {
-              data['sender'] = {
-                'id': data['senderId'],
-                'name': data['senderName'],
-                'email': data['senderEmail'] ?? '',
-                'role': data['senderRole'] ?? '',
-              };
-            }
-            if (data['text'] == null && data['message'] != null) {
-              data['text'] = data['message'];
-            }
+          final existingIdx = id != null ? _messages.indexWhere((m) => m['id'] == id) : -1;
+          if (existingIdx != -1) {
+            // 결재 카드 승인/반려 등 동일 메시지 ID 상태 업데이트 즉시 반영
+            _messages[existingIdx] = {..._messages[existingIdx], ...data};
+          } else {
             _messages.add(data);
           }
         });
@@ -635,7 +638,7 @@ class _ParentChatRoomScreenState extends State<ParentChatRoomScreen> {
                   (c) => (c?['name']?.toString().trim() ?? '') == name,
                   orElse: () => _children.isNotEmpty ? _children.first : null,
                 );
-                final matchedStudentId = int.tryParse('${matchedChild?['id'] ?? ''}');
+                final matchedStudentId = int.tryParse('${matchedChild?['studentId'] ?? matchedChild?['id'] ?? ''}');
                 final payload = {
                   'isAbsenceForm': true,
                   'formType': 'ABSENCE',
@@ -657,6 +660,8 @@ class _ParentChatRoomScreenState extends State<ParentChatRoomScreen> {
                   await ApiService().createOverride(
                     email: _myEmail ?? 'parent@takeme.com',
                     targetDate: startDate,
+                    endDate: endDate,
+                    studentId: matchedStudentId,
                     overrideType: 'ABSENCE',
                     reason: fullReason,
                   );
@@ -712,7 +717,7 @@ class _ParentChatRoomScreenState extends State<ParentChatRoomScreen> {
                 (c) => (c?['name']?.toString().trim() ?? '') == name,
                 orElse: () => _children.isNotEmpty ? _children.first : null,
               );
-              final matchedStudentId = int.tryParse('${matchedChild?['id'] ?? ''}');
+              final matchedStudentId = int.tryParse('${matchedChild?['studentId'] ?? matchedChild?['id'] ?? ''}');
               final text = '[연장 보육 / 개별 하원 신청서]\n- 원아명: $name\n- 픽업 예정 시간: ${timeCtrl.text.trim()}\n- 보호자 정보: ${parentCtrl.text.trim()}\n- 사유: ${reasonCtrl.text.trim()}\n- 셔틀 하차 제외: 신청 완료\n\n확인 및 승인 부탁드립니다.';
               final payload = {
                 'isAbsenceForm': true,
@@ -778,7 +783,7 @@ class _ParentChatRoomScreenState extends State<ParentChatRoomScreen> {
                 (c) => (c?['name']?.toString().trim() ?? '') == name,
                 orElse: () => _children.isNotEmpty ? _children.first : null,
               );
-              final matchedStudentId = int.tryParse('${matchedChild?['id'] ?? ''}');
+              final matchedStudentId = int.tryParse('${matchedChild?['studentId'] ?? matchedChild?['id'] ?? ''}');
               final text = '[학부모 직접 픽업 신청서]\n- 원아명: $name\n- 픽업 예정 시간: ${timeCtrl.text.trim()}\n- 보호자 정보: ${parentCtrl.text.trim()}\n- 사유: ${reasonCtrl.text.trim()}\n- 셔틀 미탑승(하차 제외) 안내\n\n확인 부탁드립니다.';
               final payload = {
                 'isAbsenceForm': true,
@@ -1010,7 +1015,7 @@ class _ParentChatRoomScreenState extends State<ParentChatRoomScreen> {
                       if (text.contains('알림장')) {
                         Navigator.push(
                           context,
-                          MaterialPageRoute(builder: (_) => const ClassBoardScreen()),
+                          MaterialPageRoute(builder: (_) => const DailyNoticeScreen()),
                         );
                       } else if (text.contains('게시물') || text.contains('게시글') || text.contains('활동 사진')) {
                         Navigator.push(

@@ -2075,6 +2075,22 @@ export default function Dashboard({ initialEducationLevel } = {}) {
 
   const socketRef = useRef(null);
   const [socketInstance, setSocketInstance] = useState(null);
+  const busesRef = useRef(buses);
+  const selectedAcademyIdRef = useRef(selectedAcademyId);
+  const loadInitialStateRef = useRef(null);
+  const recentArrivalAlertsRef = useRef(new Map());
+
+  useEffect(() => {
+    busesRef.current = buses;
+  }, [buses]);
+
+  useEffect(() => {
+    selectedAcademyIdRef.current = selectedAcademyId;
+  }, [selectedAcademyId]);
+
+  useEffect(() => {
+    loadInitialStateRef.current = loadInitialState;
+  });
 
   useEffect(() => {
     let token = localStorage.getItem('takeme_token');
@@ -2094,13 +2110,15 @@ export default function Dashboard({ initialEducationLevel } = {}) {
 
     socket.on('connect', () => {
       console.log('Manager socket connected:', socket.id);
-      if (buses && buses.length > 0) {
-        buses.forEach(b => {
+      const latestBuses = busesRef.current;
+      if (latestBuses && latestBuses.length > 0) {
+        latestBuses.forEach(b => {
           socket.emit('joinVehicleRoom', { vehicleId: Number(b.id) });
         });
       }
-      if (selectedAcademyId) {
-        socket.emit('joinAcademyRoom', { academyId: Number(selectedAcademyId) });
+      const latestAcademyId = selectedAcademyIdRef.current;
+      if (latestAcademyId) {
+        socket.emit('joinAcademyRoom', { academyId: Number(latestAcademyId) });
       }
     });
 
@@ -2177,8 +2195,12 @@ export default function Dashboard({ initialEducationLevel } = {}) {
             lng: parsedLng,
             remainingSeconds: data.remainingSeconds ?? prev[vidNum]?.remainingSeconds ?? null,
             remainingMeters: data.remainingMeters ?? prev[vidNum]?.remainingMeters ?? null,
-            nextStopName: data.nextStopName ?? prev[vidNum]?.nextStopName ?? null,
-            nextStopEtaSeconds: data.nextStopEtaSeconds ?? prev[vidNum]?.nextStopEtaSeconds ?? null,
+            nextStopName: data.isStaffPayload === true
+              ? (data.nextStopName ?? null)
+              : (data.nextStopName ?? prev[vidNum]?.nextStopName ?? null),
+            nextStopEtaSeconds: data.isStaffPayload === true
+              ? (data.nextStopEtaSeconds ?? null)
+              : (data.nextStopEtaSeconds ?? prev[vidNum]?.nextStopEtaSeconds ?? null),
             speedKmh: data.speedKmh ?? prev[vidNum]?.speedKmh ?? null,
             timestamp: data.timestamp
           }
@@ -2201,9 +2223,23 @@ export default function Dashboard({ initialEducationLevel } = {}) {
       console.warn('Manager socket auth error:', err);
     });
 
-    socket.on('directorAlert', handleIncomingDirectorAlert);
-    socket.on('globalDirectorAlert', handleIncomingDirectorAlert);
+    const handleDedupedDirectorAlert = (alertObj) => {
+      const arrVid = alertObj?.data?.kind === 'ACADEMY_ARRIVAL_SOON' ? alertObj?.data?.vehicleId : null;
+      if (arrVid) {
+        const key = `arr5m-${arrVid}`;
+        const lastAt = recentArrivalAlertsRef.current.get(key) || 0;
+        if (Date.now() - lastAt < 15000) return;
+        recentArrivalAlertsRef.current.set(key, Date.now());
+      }
+      handleIncomingDirectorAlert(alertObj);
+    };
+    socket.on('directorAlert', handleDedupedDirectorAlert);
+    socket.on('globalDirectorAlert', handleDedupedDirectorAlert);
     socket.on('academyArrivalSoon', (data) => {
+      const key = `arr5m-${data?.vehicleId || '0'}`;
+      const lastAt = recentArrivalAlertsRef.current.get(key) || 0;
+      if (Date.now() - lastAt < 15000) return;
+      recentArrivalAlertsRef.current.set(key, Date.now());
       handleIncomingDirectorAlert({
         id: `arr5m-${data?.vehicleId || Date.now()}`,
         category: 'GENERAL',
@@ -2249,7 +2285,7 @@ export default function Dashboard({ initialEducationLevel } = {}) {
         setStudents(prev => prev.map(s => s.id === stId ? { ...s, dailyApprovalStatus: req.decision, raw: { ...(s.raw || {}), approvalStatus: req.decision } } : s));
         setHighlightedStudentId(prev => prev === stId ? null : prev);
       }
-      loadInitialState(undefined, { silent: true });
+      loadInitialStateRef.current?.(undefined, { silent: true });
     });
 
     socket.on('childBoardStatusChanged', (data) => {
@@ -2264,7 +2300,7 @@ export default function Dashboard({ initialEducationLevel } = {}) {
     });
 
     socket.on('attendanceSubmitted', () => {
-      loadInitialState(undefined, { silent: true });
+      loadInitialStateRef.current?.(undefined, { silent: true });
     });
 
     socket.on('changeRequestCancelled', (data) => {
@@ -2298,19 +2334,19 @@ export default function Dashboard({ initialEducationLevel } = {}) {
           };
         }));
       }
-      loadInitialState(undefined, { silent: true });
+      loadInitialStateRef.current?.(undefined, { silent: true });
     });
     socket.on('routeUpdated', () => {
-      loadInitialState(undefined, { silent: true });
+      loadInitialStateRef.current?.(undefined, { silent: true });
     });
     socket.on('studentStatusChanged', () => {
-      loadInitialState(undefined, { silent: true });
+      loadInitialStateRef.current?.(undefined, { silent: true });
     });
 
     return () => {
       socket.off('emergencyAlert');
-      socket.off('directorAlert', handleIncomingDirectorAlert);
-      socket.off('globalDirectorAlert', handleIncomingDirectorAlert);
+      socket.off('directorAlert', handleDedupedDirectorAlert);
+      socket.off('globalDirectorAlert', handleDedupedDirectorAlert);
       socket.off('academyArrivalSoon');
       setSocketInstance(null);
       socket.off('changeRequestCreated');
@@ -4468,6 +4504,7 @@ const parseKindergartenExcelSheet = (sheet) => {
         let outside6kmCount = 0;
         let manualAssignedCount = 0;
         let updatedStudents = [...students];
+        const pendingSaves = [];
         const targetAcademyId = selectedAcademyId || currentUser?.academyId;
         const editedBusObj = updatedBuses.find(b => b.id === editingZoneBusId);
 
@@ -4509,7 +4546,7 @@ const parseKindergartenExcelSheet = (sheet) => {
                   assignedDepartureVehicle: nextOutBusId ? editedBusObj : null,
                   needsExtraBus: false
                 };
-                fetch(`${API_BASE_URL}/routing/student/${st.id}${targetAcademyId ? `?academyId=${targetAcademyId}` : ''}`, {
+                pendingSaves.push(fetch(`${API_BASE_URL}/routing/student/${st.id}${targetAcademyId ? `?academyId=${targetAcademyId}` : ''}`, {
                   method: 'PUT',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
@@ -4519,7 +4556,7 @@ const parseKindergartenExcelSheet = (sheet) => {
                     skipZoneExpansion: true,
                     academyId: targetAcademyId
                   })
-                }).catch(err => console.error('Manual zone auto-assign save error:', err));
+                }).catch(err => console.error('Manual zone auto-assign save error:', err)));
                 manualAssignedCount++;
               } else {
                 updatedStudents[i] = {
@@ -4529,6 +4566,18 @@ const parseKindergartenExcelSheet = (sheet) => {
                   assignedVehicle: null,
                   needsExtraBus: true
                 };
+                if (st.assignedBusId || st.assignedDepartureBusId) {
+                  pendingSaves.push(fetch(`${API_BASE_URL}/routing/student/${st.id}${targetAcademyId ? `?academyId=${targetAcademyId}` : ''}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      assignedVehicleId: null,
+                      assignedDepartureVehicleId: null,
+                      skipZoneExpansion: true,
+                      academyId: targetAcademyId
+                    })
+                  }).catch(err => console.error('Capacity exceeded unassign save error:', err)));
+                }
                 extraBusRequiredCount++;
               }
             }
@@ -4539,7 +4588,7 @@ const parseKindergartenExcelSheet = (sheet) => {
           const sixKm = checkSixKmRule(st, updatedBuses, academy, academyRadiusKm);
           if (sixKm.isOutside6km) {
             if (st.assignedBusId || st.assignedDepartureBusId) {
-              fetch(`${API_BASE_URL}/routing/student/${st.id}${targetAcademyId ? `?academyId=${targetAcademyId}` : ''}`, {
+              pendingSaves.push(fetch(`${API_BASE_URL}/routing/student/${st.id}${targetAcademyId ? `?academyId=${targetAcademyId}` : ''}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -4548,7 +4597,7 @@ const parseKindergartenExcelSheet = (sheet) => {
                   skipZoneExpansion: true,
                   academyId: targetAcademyId
                 })
-              }).catch(err => console.error('Outside-radius unassign save error:', err));
+              }).catch(err => console.error('Outside-radius unassign save error:', err)));
             }
             updatedStudents[i] = {
               ...st,
@@ -4604,11 +4653,11 @@ const parseKindergartenExcelSheet = (sheet) => {
                 turfPolygon: newTurfPoly
               } : b);
 
-              fetch(`${API_BASE_URL}/routing/vehicle/${targetBus.id}`, {
+              pendingSaves.push(fetch(`${API_BASE_URL}/routing/vehicle/${targetBus.id}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ polygonCoordinates: expandedPoints })
-              }).catch(err => console.error('Auto-expand vehicle save error:', err));
+              }).catch(err => console.error('Auto-expand vehicle save error:', err)));
 
               const nextInBusId = stBType === 'AFTERNOON_ONLY' ? null : targetBus.id;
               const nextOutBusId = stBType === 'MORNING_ONLY' ? null : targetBus.id;
@@ -4621,7 +4670,7 @@ const parseKindergartenExcelSheet = (sheet) => {
                 needsExtraBus: false
               };
 
-              fetch(`${API_BASE_URL}/routing/student/${st.id}${targetAcademyId ? `?academyId=${targetAcademyId}` : ''}`, {
+              pendingSaves.push(fetch(`${API_BASE_URL}/routing/student/${st.id}${targetAcademyId ? `?academyId=${targetAcademyId}` : ''}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -4630,7 +4679,7 @@ const parseKindergartenExcelSheet = (sheet) => {
                   skipZoneExpansion: true,
                   academyId: targetAcademyId
                 })
-              }).catch(err => console.error('Student vehicle reassign save error:', err));
+              }).catch(err => console.error('Student vehicle reassign save error:', err)));
 
               expandedVehiclesCount++;
             } else {
@@ -4641,9 +4690,25 @@ const parseKindergartenExcelSheet = (sheet) => {
                 assignedDepartureBusId: null,
                 assignedVehicle: null
               };
+              if (st.assignedBusId || st.assignedDepartureBusId) {
+                pendingSaves.push(fetch(`${API_BASE_URL}/routing/student/${st.id}${targetAcademyId ? `?academyId=${targetAcademyId}` : ''}`, {
+                  method: 'PUT',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    assignedVehicleId: null,
+                    assignedDepartureVehicleId: null,
+                    skipZoneExpansion: true,
+                    academyId: targetAcademyId
+                  })
+                }).catch(err => console.error('No-nearby-bus unassign save error:', err)));
+              }
               extraBusRequiredCount++;
             }
           }
+        }
+
+        if (pendingSaves.length > 0) {
+          await Promise.all(pendingSaves);
         }
 
         setBuses(updatedBuses);
@@ -8646,8 +8711,8 @@ const parseKindergartenExcelSheet = (sheet) => {
           </div>
         )}
 
-        {/* Top Active Operating Status Pill Banner */}
-        {(activeTab === 'status' || activeTab === 'buses') && Object.entries(operatingBuses).some(([_, isOp]) => isOp) && (
+        {/* Top Active Operating Status Pill Banner (소속 기관 차량만 기준) */}
+        {(activeTab === 'status' || activeTab === 'buses') && buses.some(b => operatingBuses[b.id]) && (
           <div className="absolute top-4 left-16 z-[1000] bg-emerald-600/95 backdrop-blur-sm text-white px-4 py-2 rounded-xl shadow-xl flex items-center gap-2 border border-emerald-400 text-xs font-bold animate-pulse">
             <span className="w-2.5 h-2.5 rounded-full bg-white animate-ping"></span>
             <span>

@@ -34,6 +34,8 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
 
   // Track active operating vehicles in memory: vehicleId -> isOperating
   public operatingVehicles: Map<number, boolean> = new Map();
+  // 운행 종료 직후 늦게 도착하는 GPS 패킷이 차량을 다시 '운행 중'으로 부활시키지 않도록 마지막 종료 시각 기록
+  private recentStopAt: Map<number, number> = new Map();
   // 최신 버스 위치 메모리 캐시: vehicleId -> latest payload (학부모용, nextStopName 제외)
   public latestVehicleLocations: Map<number, any> = new Map();
   // 최신 버스 위치 교직원용 캐시: vehicleId -> nextStopName/ETA 포함
@@ -227,8 +229,12 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
   async broadcastOperationStatus(vehicleId: number, isOperating: boolean, busNumber?: string, targetAcademyId?: number) {
     this.operatingVehicles.set(vehicleId, isOperating);
     if (!isOperating) {
+      this.recentStopAt.set(vehicleId, Date.now());
       this.latestVehicleLocations.delete(vehicleId);
+      this.latestStaffVehicleLocations.delete(vehicleId);
       this.latestStopOrders.delete(vehicleId);
+    } else {
+      this.recentStopAt.delete(vehicleId);
     }
     await this.vehicleRepository.update({ id: vehicleId }, { isOperating }).catch(() => {});
 
@@ -240,7 +246,17 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       timestamp: new Date().toISOString(),
     };
     if (this.server) {
-      this.server.to(room).emit('vehicleOperatingStatus', payload);
+      let academyId = targetAcademyId;
+      if (!academyId) {
+        const v = await this.vehicleRepository.findOne({ where: { id: vehicleId }, relations: { academy: true } });
+        academyId = v?.academy?.id;
+      }
+
+      if (academyId) {
+        this.server.to(room).to(academyStaffRoom(academyId)).emit('vehicleOperatingStatus', payload);
+      } else {
+        this.server.to(room).emit('vehicleOperatingStatus', payload);
+      }
 
       if (isOperating) {
         const lastLoc = this.latestVehicleLocations.get(vehicleId);
@@ -248,20 +264,11 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
           this.server.to(room).emit('locationUpdated', lastLoc);
         }
       } else {
-        // 운행 종료 시: 차량 방의 모든 클라이언트에게 버스 위치 및 경로 제거 브로드캐스트
-        this.server.to(room).emit('routePathUpdated', { vehicleId, path: [], progressIndex: 0 });
-        this.server.to(room).emit('stopOrderUpdated', { vehicleId, order: [] });
-        this.server.to(room).emit('locationUpdated', { vehicleId, lat: null, lng: null, isOperating: false });
-      }
-
-      let academyId = targetAcademyId;
-      if (!academyId) {
-        const v = await this.vehicleRepository.findOne({ where: { id: vehicleId }, relations: { academy: true } });
-        academyId = v?.academy?.id;
-      }
-      if (academyId) {
-        // 기관 관제 화면(원장·교직원)용. 학부모는 자기 아이 차량 방으로만 받는다.
-        this.server.to(academyStaffRoom(academyId)).emit('vehicleOperatingStatus', payload);
+        // 운행 종료 시: 차량 방과 교직원 방 모두 버스 위치/경로/순서 제거 브로드캐스트
+        const clearTarget = academyId ? this.server.to(room).to(academyStaffRoom(academyId)) : this.server.to(room);
+        clearTarget.emit('routePathUpdated', { vehicleId, path: [], progressIndex: 0 });
+        clearTarget.emit('stopOrderUpdated', { vehicleId, order: [] });
+        clearTarget.emit('locationUpdated', { vehicleId, lat: null, lng: null, isOperating: false, isStaffPayload: true, nextStopName: null });
       }
     }
   }
@@ -281,16 +288,19 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
    */
   broadcastChangeRequestCreated(academyId: number, data: any) {
     if (!this.server || !academyId) return;
-    // 관리자(원장·데스크) 및 교직원/교사 전체에게 실시간 알림 및 상태 변경 이벤트 전송
-    this.server.to(academyAdminRoom(academyId)).emit('changeRequestCreated', data);
-    this.server.to(academyStaffRoom(academyId)).emit('changeRequestCreated', data);
-    this.server.to(academyStaffRoom(academyId)).emit('studentStatusChanged', data);
-    this.server.to(`academy_${academyId}`).emit('studentStatusChanged', data);
+    // 관리자(원장·데스크) 및 교직원/교사에게만 전송 (학부모가 참여하는 academy_{id}/vehicle_{id}로 타 원아 PII 유출 차단, 체이닝으로 중복 방지)
+    this.server
+      .to(academyAdminRoom(academyId))
+      .to(academyStaffRoom(academyId))
+      .emit('changeRequestCreated', data);
+    this.server
+      .to(academyAdminRoom(academyId))
+      .to(academyStaffRoom(academyId))
+      .emit('studentStatusChanged', data);
 
     const vId = data.vehicleId || data.targetVehicleId;
     if (vId) {
-      this.server.to(`vehicle_${vId}`).emit('changeRequestCreated', data);
-      this.server.to(`vehicle_${vId}`).emit('studentStatusChanged', data);
+      // 차량 방에는 원아 PII 없는 경로 갱신 신호만 전송
       this.server.to(`vehicle_${vId}`).emit('routeNeedsRefresh', { vehicleId: vId });
     }
 
@@ -311,11 +321,12 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
    */
   broadcastStudentStatusChanged(academyId: number, data: any) {
     if (!this.server || !academyId) return;
-    this.server.to(academyStaffRoom(academyId)).emit('studentStatusChanged', data);
-    this.server.to(academyAdminRoom(academyId)).emit('studentStatusChanged', data);
-    this.server.to(`academy_${academyId}`).emit('studentStatusChanged', data);
+    // 교직원/관리자 방에만 원아 상태 변경 전송 (체이닝으로 중복 방지, 학부모 PII 유출 차단)
+    this.server
+      .to(academyStaffRoom(academyId))
+      .to(academyAdminRoom(academyId))
+      .emit('studentStatusChanged', data);
     if (data.vehicleId) {
-      this.server.to(`vehicle_${data.vehicleId}`).emit('studentStatusChanged', data);
       this.server.to(`vehicle_${data.vehicleId}`).emit('routeNeedsRefresh', { vehicleId: data.vehicleId });
     }
   }
@@ -443,7 +454,6 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
 
   /** 차량선생님이 탑승 완료 후 기사 앱에 "출발하셔도 됩니다" 신호 전송 (해당 차량 방에만 전송) */
   broadcastDepartSignal(vehicleId: number, stopName?: string) {
-    const room = `vehicle_${vehicleId}`;
     const cleanStopName = stopName && stopName.trim().length > 0 ? stopName.trim() : null;
     const payload = {
       vehicleId,
@@ -452,7 +462,8 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       timestamp: new Date().toISOString(),
     };
     if (this.server) {
-      this.server.to(room).emit('driverDepartSignal', payload);
+      // 학부모가 포함된 vehicle_{id} 대신 해당 차량 기사·차량교사에게만 전송
+      void this.emitToVehicleStaff(vehicleId, 'driverDepartSignal', payload);
     }
   }
 
@@ -527,6 +538,13 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       timestamp: new Date().toISOString(),
       data,
     };
+    const allBoardedPayload = {
+      ...data,
+      busNumber: data.vehicleName,
+      title: alertPayload.title,
+      message: alertPayload.message,
+      timestamp: alertPayload.timestamp,
+    };
     if (data.academyId) {
       this.server
         .to(academyAdminRoom(data.academyId))
@@ -535,31 +553,22 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       this.server
         .to(academyStaffRoom(data.academyId))
         .to(academyAdminRoom(data.academyId))
-        .emit('allStudentsBoarded', {
-          ...data,
-          title: alertPayload.title,
-          message: alertPayload.message,
-          timestamp: alertPayload.timestamp,
-        });
+        .emit('allStudentsBoarded', allBoardedPayload);
       this.server.to(SUPER_ADMIN_ROOM).emit('globalDirectorAlert', alertPayload);
     }
 
-    // 2. 기사용 앱 전용 알림: 차량 룸(vehicle_{id})으로 TTS 음성 및 출발 신호 전송
+    // 2. 기사용 앱 전용 알림: 해당 차량 기사·차량교사에게만 TTS 음성 및 출발 신호 전송 (학부모 노출 및 중복 emit 차단)
     if (data.vehicleId) {
-      const room = `vehicle_${data.vehicleId}`;
-      // 기사 네비게이션 TTS 음성 안내
-      this.server.to(room).emit('driverTTS', {
+      void this.emitToVehicleStaff(data.vehicleId, 'driverTTS', {
+        vehicleId: data.vehicleId,
         message: `${data.vehicleName} 모든 원아가 탑승을 완료했습니다. 안전 운행해 주세요.`,
       });
-      // 기사 네비게이션 "출발 가능" 배너 알림 (isAllBoarded: true로 첫 하차 정류장 스킵 방지)
-      this.server.to(room).emit('driverDepartSignal', {
+      void this.emitToVehicleStaff(data.vehicleId, 'driverDepartSignal', {
         vehicleId: data.vehicleId,
         isAllBoarded: true,
         message: `${label} 전원 탑승 완료 (${data.totalCount}명)! 출발하셔도 됩니다.`,
         direction: data.direction,
       });
-      // 일반 이벤트
-      this.server.to(room).emit('allStudentsBoarded', data);
     }
   }
 
@@ -767,15 +776,10 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     // 위치는 그 차를 운행하는 사람(기사·차량선생님)만 보낼 수 있다 (가짜 위치 방지)
     if (!(await this.canControlVehicle(client, vehicleId))) return;
 
-    // Mark vehicle as operating (이전에 운행 중이 아니었다면 차량 방 학부모 앱에도 '운행 중'을 알린다)
-    const wasOperating = this.operatingVehicles.get(vehicleId) === true;
-    this.operatingVehicles.set(vehicleId, true);
-    if (!wasOperating) {
-      this.server.to(`vehicle_${vehicleId}`).emit('vehicleOperatingStatus', {
-        vehicleId,
-        isOperating: true,
-        timestamp: new Date().toISOString(),
-      });
+    // 운행 종료 직후(15초 이내) 지연 도착한 GPS 패킷이 차량을 다시 '운행 중'으로 부활시키지 않도록 무시
+    const stoppedAt = this.recentStopAt.get(vehicleId);
+    if (stoppedAt && Date.now() - stoppedAt < 15000 && this.operatingVehicles.get(vehicleId) === false) {
+      return;
     }
 
     const vehicle = await this.vehicleRepository.findOne({
@@ -783,6 +787,24 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       relations: { academy: true }
     });
     const academyId = vehicle?.academy?.id;
+
+    // Mark vehicle as operating (DB에서도 운행 중 상태가 아니면 좀비 부활 차단)
+    const wasOperating = this.operatingVehicles.get(vehicleId) === true;
+    if (!wasOperating && vehicle && vehicle.isOperating === false) {
+      // 종료된 차량의 잔여 패킷은 무시 (명시적 start-operation / driverOperationStatus로만 재개)
+      return;
+    }
+    this.operatingVehicles.set(vehicleId, true);
+    if (!wasOperating) {
+      const statusTarget = academyId
+        ? this.server.to(`vehicle_${vehicleId}`).to(academyStaffRoom(academyId))
+        : this.server.to(`vehicle_${vehicleId}`);
+      statusTarget.emit('vehicleOperatingStatus', {
+        vehicleId,
+        isOperating: true,
+        timestamp: new Date().toISOString(),
+      });
+    }
 
     const room = `vehicle_${vehicleId}`;
     const payload = {
@@ -794,12 +816,14 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       nextStopName: data?.nextStopName ?? null,
       nextStopEtaSeconds: data?.nextStopEtaSeconds ?? null,
       speedKmh: data?.speedKmh ?? null,
+      isStaffPayload: true,
       timestamp: new Date().toISOString(),
     };
 
     // 차량 방에는 학부모도 있으므로 다음 정류장의 원아 '이름'은 빼고 원아 번호만 보낸다 (학부모 앱은 내 아이 번호와 비교)
     const publicPayload = {
       ...payload,
+      isStaffPayload: false,
       nextStopName: null,
       nextStopStudentId: Number(data?.nextStopStudentId) || null,
     };
@@ -812,13 +836,6 @@ export class LocationGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     this.server.to(room).emit('locationUpdated', publicPayload);
     if (academyId) {
       this.server.to(academyStaffRoom(academyId)).emit('locationUpdated', payload);
-      if (!wasOperating) {
-        this.server.to(academyStaffRoom(academyId)).emit('vehicleOperatingStatus', {
-          vehicleId,
-          isOperating: true,
-          timestamp: new Date().toISOString(),
-        });
-      }
     }
 
     // 도착 2분 전 / 유치원 도착 5분 전 지오펜싱 / 유치원 도착 알림 (TakeMe 알림+푸시는 routingService 가 발송, 여기서는 실시간 화면용 소켓 브로드캐스트)

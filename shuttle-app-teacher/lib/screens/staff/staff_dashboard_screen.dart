@@ -85,6 +85,8 @@ class _StaffDashboardScreenState extends State<StaffDashboardScreen> {
 
     _operatingStatusCallback = (Map<String, dynamic> data) {
       if (!mounted) return;
+      final vId = int.tryParse('${data['vehicleId'] ?? ''}');
+      if (_vehicleId != null && vId != null && vId != _vehicleId) return;
       // 방 접속 시 최초 수신되는 초기 상태인 경우 토스트를 띄우지 않고 상태만 기록
       if (data['initial'] == true) {
         _lastIsOperating = data['isOperating'] == true;
@@ -124,6 +126,8 @@ class _StaffDashboardScreenState extends State<StaffDashboardScreen> {
 
     _locationUpdatedCallback = (Map<String, dynamic> data) {
       if (!mounted) return;
+      final vId = int.tryParse('${data['vehicleId'] ?? ''}');
+      if (_vehicleId != null && vId != null && vId != _vehicleId) return;
       final isOperating = data['isOperating'];
       if (isOperating == false) {
         setState(() {
@@ -149,6 +153,8 @@ class _StaffDashboardScreenState extends State<StaffDashboardScreen> {
 
     _routePathUpdatedCallback = (Map<String, dynamic> data) {
       if (!mounted) return;
+      final vId = int.tryParse('${data['vehicleId'] ?? ''}');
+      if (_vehicleId != null && vId != null && vId != _vehicleId) return;
       final path = data['path'];
       setState(() {
         if (path is List && path.isNotEmpty) {
@@ -161,9 +167,10 @@ class _StaffDashboardScreenState extends State<StaffDashboardScreen> {
       });
     };
 
-    SocketService().on('studentStatusChanged', handleRefresh);
-    SocketService().on('changeRequestCreated', handleRefresh);
-    SocketService().on('changeRequestDecided', handleRefresh);
+    // 중앙 멀티 리스너를 덮어쓰지 않도록 전용 등록 메서드 사용
+    _staffRefreshCallback = (Map<String, dynamic> _) => handleRefresh(null);
+    SocketService().onStudentStatusChanged(_staffRefreshCallback!);
+    SocketService().onChangeRequestUpdated(_staffRefreshCallback!);
     SocketService().on('routeUpdated', handleRefresh);
     SocketService().on('routeNeedsRefresh', handleRefresh);
     SocketService().onVehicleOperatingStatus(_operatingStatusCallback!);
@@ -171,11 +178,14 @@ class _StaffDashboardScreenState extends State<StaffDashboardScreen> {
     SocketService().onRoutePathUpdated(_routePathUpdatedCallback!);
   }
 
+  Function(Map<String, dynamic>)? _staffRefreshCallback;
+
   @override
   void dispose() {
-    SocketService().off('studentStatusChanged');
-    SocketService().off('changeRequestCreated');
-    SocketService().off('changeRequestDecided');
+    if (_staffRefreshCallback != null) {
+      SocketService().offStudentStatusChanged(_staffRefreshCallback!);
+      SocketService().offChangeRequestUpdated(_staffRefreshCallback!);
+    }
     SocketService().off('routeUpdated');
     SocketService().off('routeNeedsRefresh');
     if (_operatingStatusCallback != null) {
@@ -422,20 +432,16 @@ class _StaffDashboardScreenState extends State<StaffDashboardScreen> {
         );
       } else {
         _flutterTts.speak('${student.name} 원아 탑승 완료');
-        // 해당 정류장에 남은 대기 원아가 없으면 기사님께 정류장 완료 및 출발 신호 전송
-        final stop = _activeDirection == 'AFTERNOON'
-            ? (student.dropoffLocation ?? student.boardingLocation)
-            : student.boardingLocation;
-        if (stop != null && stop.isNotEmpty) {
-          final atStop = _students.where((s) {
-            final sStop = _activeDirection == 'AFTERNOON'
-                ? (s.dropoffLocation ?? s.boardingLocation)
-                : s.boardingLocation;
-            return sStop == stop;
-          }).toList();
-          final hasWaiting = atStop.any((s) => s.id != student.id && _canBoard(s));
-          if (atStop.isNotEmpty && !hasWaiting) {
-            unawaited(ApiService().sendReadyToDepart(stopName: stop));
+        // 등원(MORNING)일 때만 해당 정류장 탑승 완료 시 기사님께 출발 신호 전송
+        // (하원은 유치원에서 전원 탑승 후 allStudentsBoarded로 출발하므로 1명 탑승 시 조기 출발 신호 차단)
+        if (_activeDirection != 'AFTERNOON') {
+          final stop = student.boardingLocation;
+          if (stop != null && stop.isNotEmpty) {
+            final atStop = _students.where((s) => s.boardingLocation == stop).toList();
+            final hasWaiting = atStop.any((s) => s.id != student.id && _canBoard(s));
+            if (atStop.isNotEmpty && !hasWaiting) {
+              unawaited(ApiService().sendReadyToDepart(stopName: stop));
+            }
           }
         }
       }
@@ -832,10 +838,13 @@ class _StaffDashboardScreenState extends State<StaffDashboardScreen> {
               final done = waitingList.length - failed.length;
               if (done > 0) {
                 _flutterTts.speak('$done명 전원 탑승 완료');
-                try {
-                  await ApiService().sendReadyToDepart();
-                } catch (e) {
-                  debugPrint('[Staff] sendReadyToDepart error: $e');
+                // 하원 일괄 탑승은 백엔드 allStudentsBoarded가 안전하게 출발 신호를 전송하므로 중복 sendReadyToDepart(stopName 없음)로 첫 하차 정류장 스킵 방지
+                if (_activeDirection != 'AFTERNOON') {
+                  try {
+                    await ApiService().sendReadyToDepart();
+                  } catch (e) {
+                    debugPrint('[Staff] sendReadyToDepart error: $e');
+                  }
                 }
               }
               if (!mounted) return;

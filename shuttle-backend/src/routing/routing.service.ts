@@ -156,12 +156,19 @@ export class RoutingService implements OnModuleInit {
     // 당일 결석/픽업/개별하원/셔틀미이용/타차량변경 오버라이드 조회 (pending 오계산으로 5분전 알림 미발동 방지)
     const todayOverrides = await this.scheduleOverrideRepository.createQueryBuilder('ov')
       .leftJoinAndSelect('ov.student', 'student')
-      .where('ov.overrideDate = :date OR (ov.startDate <= :date AND ov.endDate >= :date)', { date })
+      .leftJoinAndSelect('student.parentUser', 'parentUser')
+      .leftJoinAndSelect('student.schedules', 'schedules')
+      .where('ov.startDate <= :date AND ov.endDate >= :date', { date })
       .getMany()
-      .catch(() => []);
+      .catch((err) => {
+        console.error('[checkArrivalAndNotify] scheduleOverride query failed:', err?.message || err);
+        return [] as ScheduleOverride[];
+      });
 
     const excludedStudentIds = new Set<number>();
     const currentDir = isMorning ? 'MORNING' : 'AFTERNOON';
+    const overrideCoordByStudentId = new Map<number, { lat: number; lng: number }>();
+    const existingStudentIds = new Set(students.map(s => s.id));
     for (const ov of todayOverrides) {
       const sid = ov.student?.id;
       if (!sid) continue;
@@ -173,29 +180,47 @@ export class RoutingService implements OnModuleInit {
         ov.overrideType === OverrideType.NO_SHUTTLE
       ) {
         excludedStudentIds.add(sid);
-      } else if (
-        (ov.overrideType === OverrideType.CHANGE_LOCATION || ov.overrideType === OverrideType.ONE_TIME_BOARDING) &&
-        ov.newVehicleId &&
-        Number(ov.newVehicleId) !== Number(vehicleId)
-      ) {
-        excludedStudentIds.add(sid);
+      } else if (ov.overrideType === OverrideType.CHANGE_LOCATION || ov.overrideType === OverrideType.ONE_TIME_BOARDING) {
+        if (ov.newVehicleId && Number(ov.newVehicleId) !== Number(vehicleId)) {
+          excludedStudentIds.add(sid);
+        } else {
+          if (ov.latitude != null && ov.longitude != null) {
+            overrideCoordByStudentId.set(sid, { lat: Number(ov.latitude), lng: Number(ov.longitude) });
+          }
+          if (ov.newVehicleId && Number(ov.newVehicleId) === Number(vehicleId) && !existingStudentIds.has(sid) && ov.student) {
+            existingStudentIds.add(sid);
+            students.push(ov.student);
+          }
+        }
       }
     }
 
     // 아직 들르지 않은 정류장: 등원은 실제 탑승 대상 중 대기 원아, 하원은 탑승 완료 원아
     const pending = students.filter(st => {
-      if (!st.latitude || !st.longitude || st.isNotRiding) return false;
+      const ovCoord = overrideCoordByStudentId.get(st.id);
+      if (ovCoord) {
+        st.latitude = ovCoord.lat;
+        st.longitude = ovCoord.lng;
+      }
+      if (!st.latitude || !st.longitude) return false;
+      const isMovedInOneTime = overrideCoordByStudentId.has(st.id) || todayOverrides.some(
+        ov => ov.student?.id === st.id &&
+              ov.overrideType === OverrideType.ONE_TIME_BOARDING &&
+              (!ov.direction || ov.direction === 'ALL' || ov.direction === currentDir) &&
+              (!ov.newVehicleId || Number(ov.newVehicleId) === Number(vehicleId)),
+      );
+      if (st.isNotRiding && !isMovedInOneTime) return false;
       if (excludedStudentIds.has(st.id)) return false;
       const rawObj = (st.raw && typeof st.raw === 'object' ? st.raw : {}) as Record<string, any>;
       const bType = String(rawObj['탑승구분'] || '').trim().toUpperCase();
-      if (isMorning && (bType === 'AFTERNOON_ONLY' || bType === '하원만' || bType === 'NONE' || bType === '미탑승')) {
+      if (!isMovedInOneTime && isMorning && (bType === 'AFTERNOON_ONLY' || bType === '하원만' || bType === 'NONE' || bType === '미탑승')) {
         return false;
       }
-      if (!isMorning && (bType === 'MORNING_ONLY' || bType === '등원만' || bType === 'NONE' || bType === '미탑승')) {
+      if (!isMovedInOneTime && !isMorning && (bType === 'MORNING_ONLY' || bType === '등원만' || bType === 'NONE' || bType === '미탑승')) {
         return false;
       }
       // 요일별 스케줄 미탑승일 제외
-      if (Array.isArray(st.schedules) && st.schedules.length > 0) {
+      if (!isMovedInOneTime && Array.isArray(st.schedules) && st.schedules.length > 0) {
         const schedType = isMorning ? 'BOARDING' : 'ALIGHTING';
         const daySched = st.schedules.find(sc => sc.dayOfWeek === dayKey && sc.type === schedType);
         if (daySched && daySched.isRiding === false) return false;
@@ -2451,16 +2476,12 @@ export class RoutingService implements OnModuleInit {
     const todayStr = kstDateString();
     let targetDateStr = dateQuery || todayStr;
     if (!dateQuery) {
-      const nowKst = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Seoul' }));
-      const dayOfWeek = nowKst.getDay(); // 0: Sun, 6: Sat
+      const nowKst = new Date(Date.now() + 9 * 3600 * 1000);
+      const dayOfWeek = nowKst.getUTCDay(); // 0: Sun, 6: Sat
       if (dayOfWeek === 0) {
-        const nextMon = new Date(nowKst);
-        nextMon.setDate(nowKst.getDate() + 1);
-        targetDateStr = nextMon.toISOString().slice(0, 10);
+        targetDateStr = kstDateString(new Date(Date.now() + 1 * 86400000));
       } else if (dayOfWeek === 6) {
-        const nextMon = new Date(nowKst);
-        nextMon.setDate(nowKst.getDate() + 2);
-        targetDateStr = nextMon.toISOString().slice(0, 10);
+        targetDateStr = kstDateString(new Date(Date.now() + 2 * 86400000));
       }
     }
     const expiredStudents: Student[] = [];
@@ -3166,7 +3187,7 @@ export class RoutingService implements OnModuleInit {
     const vehicle = await this.vehicleRepository.findOne({ where: { id: vehicleId }, relations: { academy: true } });
     if (!vehicle) throw new BadRequestException('차량을 찾을 수 없습니다.');
 
-    vehicle.polygonCoordinates = JSON.stringify(polygonCoordinates);
+    vehicle.polygonCoordinates = polygonCoordinates as any;
     await this.vehicleRepository.save(vehicle);
 
     // 수동 확장된 구역 내부로 새로 들어온 요일별 커스텀 미배정 슬롯(구역 외 미배정 포함) 자동 배정
@@ -3233,7 +3254,10 @@ export class RoutingService implements OnModuleInit {
     });
 
     await this.operationLogRepository.save(log);
-    
+    if (vehicle.academy?.id) {
+      this.notifyRouteUpdated(vehicle.academy.id);
+    }
+
     return { success: true };
   }
 
@@ -3852,16 +3876,10 @@ export class RoutingService implements OnModuleInit {
     const targetAcademyId = data?.academyId || academyId;
     let academy = await this.getAcademy(targetAcademyId, userId);
 
-    let student = await this.studentRepository.findOne({
+    const student = await this.studentRepository.findOne({
       where: academy ? { id: studentId, academy: { id: academy.id } } : { id: studentId },
       relations: { assignedVehicle: true, assignedDepartureVehicle: true, academy: true }
     });
-    if (!student) {
-      student = await this.studentRepository.findOne({
-        where: { id: studentId },
-        relations: { assignedVehicle: true, assignedDepartureVehicle: true, academy: true }
-      });
-    }
     if (!student) throw new NotFoundException('원아를 찾을 수 없습니다.');
     if (student.academy) {
       academy = student.academy;
@@ -4378,7 +4396,7 @@ export class RoutingService implements OnModuleInit {
       const pointsToHull: [number, number][] = [...existingPoints, [lat, lng]];
       const expandedPolygon = this.generateZonePolygon(pointsToHull);
       if (expandedPolygon && expandedPolygon.length >= 3) {
-        vehicle.polygonCoordinates = JSON.stringify(expandedPolygon);
+        vehicle.polygonCoordinates = expandedPolygon as any;
         await this.vehicleRepository.save(vehicle);
         zoneExpanded = true;
       }
@@ -5411,6 +5429,8 @@ export class RoutingService implements OnModuleInit {
     if (visibility && visibility !== 'ALL_INCL') {
       if (visibility === 'ALL') {
         qb.andWhere('post.visibility = :v', { v: 'ALL' });
+      } else if (visibility === 'INDIVIDUAL') {
+        qb.andWhere('post.visibility = :v', { v: 'INDIVIDUAL' });
       } else if (visibility === 'CLASS') {
         qb.andWhere('post.visibility = :v', { v: 'CLASS' });
       }
@@ -5616,6 +5636,13 @@ export class RoutingService implements OnModuleInit {
     // 공개 범위: 'ALL' | 'CLASS' | 'INDIVIDUAL'(1:1 개별 알림장)
     const visibility = isIndividual ? 'INDIVIDUAL' : (body.visibility === 'CLASS' ? 'CLASS' : 'ALL');
 
+    if (userId) {
+      const caller = await this.userRepository.findOne({ where: { id: userId } });
+      if (caller && (caller.role === UserRole.PARENT || caller.role === UserRole.STUDENT)) {
+        throw new ForbiddenException('학부모·학생 계정은 알림장/게시물을 등록할 수 없습니다.');
+      }
+    }
+
     if (isIndividual) {
       if (!targetStudentId || isNaN(targetStudentId)) {
         throw new BadRequestException('1:1 개별 알림장의 대상 원아(targetStudentId)가 필요합니다.');
@@ -5625,6 +5652,9 @@ export class RoutingService implements OnModuleInit {
         relations: { academy: true },
       });
       if (!targetStudent) throw new BadRequestException('대상 원아를 찾을 수 없습니다.');
+      if (academy?.id && targetStudent.academy?.id && Number(targetStudent.academy.id) !== Number(academy.id)) {
+        throw new ForbiddenException('타 기관 원아에게 개별 알림장을 보낼 수 없습니다.');
+      }
       targetStudentName = targetStudentName || targetStudent.adminDisplayName || targetStudent.name;
       targetClass = targetClass || getStudentClassName(targetStudent) || null;
     }
@@ -5691,8 +5721,11 @@ export class RoutingService implements OnModuleInit {
     }
 
     if (academy?.id) {
-      const alertMsg = saved.postType === 'NOTICE' ? '새 알림장이 등록되었습니다.' : '새 게시물이 등록되었습니다.';
-      this.notifyRouteUpdated(academy.id, alertMsg);
+      // 1:1 개별 알림장은 대상 학부모/담당 반 비공개이므로 전 교직원 공통 알림 문자열 생략
+      if (saved.visibility !== 'INDIVIDUAL') {
+        const alertMsg = saved.postType === 'NOTICE' ? '새 알림장이 등록되었습니다.' : '새 게시물이 등록되었습니다.';
+        this.notifyRouteUpdated(academy.id, alertMsg);
+      }
       void this.pushNewBoardPost(saved, academy.id, userId);
     }
     return this.hydratePostMedia(saved);
@@ -5717,16 +5750,27 @@ export class RoutingService implements OnModuleInit {
       throw new ForbiddenException('타 기관의 게시글은 수정할 수 없습니다.');
     }
 
-    if (!isAdmin && userId && post.authorUserId && post.authorUserId !== userId) {
+    if (!isAdmin && (!userId || !post.authorUserId || Number(post.authorUserId) !== Number(userId))) {
       throw new ForbiddenException('작성자 본인 또는 기관 관리자만 수정할 수 있습니다.');
     }
     if (body.title !== undefined) post.title = body.title;
     if (body.content !== undefined) post.content = body.content;
     if (body.imageUrl !== undefined) (post as any).imageUrl = toStoredMediaRef(body.imageUrl) || null;
-    if (body.images !== undefined) post.images = toStoredMediaRefs(body.images);
+    if (body.images !== undefined) {
+      post.images = toStoredMediaRefs(body.images);
+      // images만 수정되고 imageUrl이 누락된 경우 첫 번째 사진으로 썸네일 동기화
+      if (body.imageUrl === undefined) {
+        (post as any).imageUrl = post.images.length > 0 ? post.images[0] : null;
+      }
+    }
     if (body.visibility !== undefined) {
-      if (post.visibility === 'INDIVIDUAL' || body.visibility === 'INDIVIDUAL') {
+      if (post.visibility === 'INDIVIDUAL') {
         // 1:1 개별 알림장은 수정 시에도 절대로 ALL(원 전체 공개)로 강등되지 않도록 고정
+        post.visibility = 'INDIVIDUAL';
+      } else if (body.visibility === 'INDIVIDUAL') {
+        if (!post.targetStudentId) {
+          throw new BadRequestException('대상 원아가 없는 일반 게시글은 개별 알림장으로 전환할 수 없습니다.');
+        }
         post.visibility = 'INDIVIDUAL';
       } else {
         post.visibility = body.visibility === 'CLASS' ? 'CLASS' : 'ALL';
@@ -5745,7 +5789,8 @@ export class RoutingService implements OnModuleInit {
       throw new BadRequestException('나의 반 공개는 반 정보가 필요합니다.');
     }
     if (body.postType !== undefined) {
-      post.postType = body.postType === 'NOTICE' ? 'NOTICE' : 'POST';
+      // 1:1 개별 알림장은 항상 NOTICE 유지 (POST 전환으로 인한 유실 방지)
+      post.postType = post.visibility === 'INDIVIDUAL' ? 'NOTICE' : (body.postType === 'NOTICE' ? 'NOTICE' : 'POST');
       await this.mediaAssetRepository.update(
         { postId: post.id },
         { sourceType: post.postType === 'NOTICE' ? 'NOTICE' : 'BOARD' }
@@ -5766,7 +5811,7 @@ export class RoutingService implements OnModuleInit {
       throw new ForbiddenException('타 기관의 게시글은 삭제할 수 없습니다.');
     }
 
-    if (!isAdmin && userId && post.authorUserId && post.authorUserId !== userId) {
+    if (!isAdmin && (!userId || !post.authorUserId || Number(post.authorUserId) !== Number(userId))) {
       throw new ForbiddenException('작성자 본인 또는 기관 관리자만 삭제할 수 있습니다.');
     }
     const relatedMedia = await this.mediaAssetRepository.find({ where: { postId: id } });
@@ -6885,9 +6930,13 @@ export class RoutingService implements OnModuleInit {
     return { success: true, record: rec };
   }
 
-  async resetAllAbsentStudents() {
+  async resetAllAbsentStudents(academyId?: number) {
+    const where: any = { boardStatus: 'ABSENT' };
+    if (academyId) {
+      where.academy = { id: academyId };
+    }
     const res = await this.studentRepository.update(
-      { boardStatus: 'ABSENT' },
+      where,
       { boardStatus: 'WAITING' },
     );
     return {

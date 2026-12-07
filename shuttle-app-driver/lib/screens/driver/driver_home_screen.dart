@@ -129,6 +129,8 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> with WidgetsBinding
       if (!mounted) return;
       _loadUnreadCount();
       if (data is Map) {
+        final vId = int.tryParse('${data['vehicleId'] ?? data['targetVehicleId'] ?? data['targetVehicle']?['id'] ?? ''}');
+        if (_nav.vehicleId != null && vId != null && vId != _nav.vehicleId) return;
         final studentName = data['studentName']?.toString() ?? '원아';
         final status = data['status']?.toString();
         if (status == 'APPROVED') {
@@ -163,11 +165,23 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> with WidgetsBinding
 
     _eventSocket!.on('allStudentsBoarded', (data) {
       if (!mounted) return;
+      if (data is Map) {
+        final vId = int.tryParse('${data['vehicleId'] ?? ''}');
+        if (_nav.vehicleId != null && vId != null && vId != _nav.vehicleId) return;
+      }
       _onAllStudentsBoardedEvent(data);
     });
 
     _eventSocket!.on('driverDepartSignal', (data) {
       if (!mounted) return;
+      if (data is Map) {
+        final vId = int.tryParse('${data['vehicleId'] ?? ''}');
+        if (_nav.vehicleId != null && vId != null && vId != _nav.vehicleId) return;
+        // 전원 탑승 완료 신호일 때만 하원 대기 다이얼로그를 닫고 자동 출발
+        if (data['isAllBoarded'] != true) return;
+      } else {
+        return;
+      }
       _onAllStudentsBoardedEvent(data);
     });
   }
